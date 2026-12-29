@@ -109,6 +109,9 @@ test('文字报告：推荐写法通过；旧写法 x0/y0/x1/y1 换算成 box �
   const legacy = checkTexts({ value: [{ id: 'title', text: '北冥', x0: 10, y0: 20, x1: 110, y1: 60 }] });
   assert.deepEqual(legacy.entries[0].box, [10, 20, 100, 40]);
   assert.ok(legacy.problems.some(p => /旧写法/.test(p)) && legacy.problems.some(p => /缺 alpha/.test(p)) && legacy.problems.some(p => /缺 font/.test(p)));
+  // 自己一笔笔画的字没有字体可写：写了 drawn: true 就不催它补 font，读回来也看得到
+  const drawn = checkTexts({ value: [{ id: 'title', text: '木', box: [10, 20, 100, 40], alpha: 1, drawn: true }] });
+  assert.deepEqual([drawn.problems, drawn.entries[0].drawn], [[], true]);
   assert.match(checkTexts({ value: 42 }).problems[0], /应返回数组/);
   assert.match(checkTexts({ error: 'boom' }).problems[0], /抛错：boom/);
   assert.match(checkTexts({ missing: true }).problems[0], /没有 window\.TEXTS/);

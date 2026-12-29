@@ -91,23 +91,32 @@ globalThis.__threert = { setup() { __BEIMING_PT_MOD__.setup(); }, setState() { $
   } finally { await fsRetryRm(dir, { recursive: true, force: true }); }
 });
 
-test('场景代码在一帧里算太久：渲染程序会掐断，检查时先说是哪一帧；偶尔慢一帧不算', async () => {
+test('场景代码在一帧里算太久：渲染程序会掐断，检查时先说是哪一帧；没在算的、渲染程序不限时的、偶尔慢一下的不算', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pt-slow-'));
-  const inspect = async (name, when) => {
+  // busy：实打实地算，一份约 4 毫秒；sleep：停在那里没在算，机器忙时被系统打断就是这样。渲染程序每帧跑两遍场景代码，只有后一遍（seek）限 50 毫秒
+  const inspect = async (name, { first = '', second = '' }, once = '') => {
     const file = path.join(dir, `${name}.js`);
     fs.writeFileSync(file, `globalThis.__BEIMING_FILM_BOOT__ = {"fps":24,"film":{"id":"slow","output":{"frameCount":6}}};
-const scene = { traverse() {} };
+const scene = { traverse() {} }, busy = n => { let x = 1; for (let i = 0; i < n * 1e6; i++) x = (x * 31 + i) | 0; scene.x = x; }, sleep = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+let frame = 0, calls = 0;
 globalThis.__BEIMING_PT_MOD__ = { setup: () => ({ scene }) };
-globalThis.__threert = { setup() { __BEIMING_PT_MOD__.setup(); }, setState(json) { const { frame } = JSON.parse(json), end = Date.now() + (${when}); while (Date.now() < end); }, seek() {}, sync() {} };
+globalThis.__threert = { setup() { __BEIMING_PT_MOD__.setup(); }, setState(json) { ({ frame } = JSON.parse(json)); ${first} }, seek() { calls++; ${once} ${second} }, sync() {} };
 `);
-    return (await inspectScene(file)).slow;
+    const { slow, fromStart } = await inspectScene(file);
+    assert.equal(fromStart, Boolean(once), name);
+    return slow && [slow.frame, slow.count, slow.ms > 12];
   };
+  const spawn = '__engine.particlesSpawn(1, []);';   // 有粒子的片子只能正着量一遍
   try {
-    assert.equal(await inspect('fine', '0'), null);
-    assert.equal(await inspect('once', 'frame === 3 ? 60 : 0'), null);
-    const slow = await inspect('slow', 'frame === 4 ? 90 : frame > 2 ? 45 : 0');
-    assert.deepEqual([slow.frame, slow.count], [4, 3]);
-    assert.ok(slow.ms >= 88, `${slow.ms} 毫秒`);
+    assert.equal(await inspect('fine', {}), null);
+    assert.equal(await inspect('preempted', { second: 'sleep(40);' }), null, '被系统打断的时间不算');
+    assert.equal(await inspect('preempted-once', { second: 'sleep(40);' }, spawn), null, '只量一遍的也不算');
+    assert.equal(await inspect('first-run', { first: 'busy(10);' }), null, '前一遍算好存着、后一遍直接用的，渲染程序不会掐断');
+    assert.equal(await inspect('hiccup', { second: 'if (calls === 4) busy(10);' }), null, '偶尔慢一下的不算：倒着量那遍落在别的帧');
+    assert.equal(await inspect('hiccup-once', { second: 'if (calls === 4) busy(10);' }, spawn), null, '只量一遍的，一帧慢分不清，不说');
+    assert.deepEqual(await inspect('single', { second: 'if (frame === 3) busy(10);' }), [3, 1, true], '两遍都慢，只有一帧也要说');
+    assert.deepEqual(await inspect('slow', { second: 'if (frame > 2) busy(frame === 4 ? 20 : 10);' }), [4, 3, true]);
+    assert.deepEqual(await inspect('slow-once', { second: 'if (frame > 2) busy(frame === 4 ? 20 : 10);' }, spawn), [4, 3, true]);
   } finally { await fsRetryRm(dir, { recursive: true, force: true }); }
 });
 

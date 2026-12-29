@@ -113,7 +113,6 @@ function execPathtraceAsync(args, timeoutMs = 10_000) {
 }
 
 function rejectPendingServe(state, err) {
-  if (!state) return;
   for (const entry of [...state.pending.values()]) entry.reject(err);
   state.pending.clear();
 }
@@ -145,10 +144,11 @@ async function ensureServeProcess() {
     try { serveRl.close(); } catch { /* 忽略 */ }
     void reaper.killAndReap(child);
   };
-  child.stderr?.on('data', (c) => { state.stderrTail = (state.stderrTail + String(c)).slice(-2048); });
-  child.stdin?.on('error', (e) => failServe(`pathtrace serve stdin 错误：${e.message}`));
-  child.stdout?.on('error', (e) => failServe(`pathtrace serve stdout 错误：${e.message}`));
-  child.stderr?.on('error', (e) => failServe(`pathtrace serve stderr 错误：${e.message}`));
+  child.stderr?.on('data', (c) => {   // 自写的着色代码写错了，渲染程序去掉它们照样画、照样应答成功：图是错的，不能交
+    state.stderrTail = (state.stderrTail + String(c)).slice(-2048); const [, why] = state.stderrTail.split('drawn without them: ');
+    if (why) failServe(`自写的着色代码有语法错，改好下面标出的那一行再渲（也可能是它上一行少了分号或括号）：${why.replace(/, expected .*/g, '').trim().slice(0, 600)}`);
+  });
+  for (const k of ['stdin', 'stdout', 'stderr']) child[k]?.on('error', (e) => failServe(`pathtrace serve ${k} 错误：${e.message}`));
   child.once('error', (e) => failServe(`无法启动 pathtrace serve：${e.message}`));
   child.once('exit', (code, signal) => {
     reaper.untrack(child);
@@ -164,7 +164,7 @@ async function ensureServeProcess() {
     try { msg = JSON.parse(trimmed); } catch (e) { failServe(`pathtrace serve 输出非法 JSON：${e.message}`); return; }
     if (!isPlainObject(msg)) return;
     if (msg.ready === true && msg.id === undefined) { state.readyInfo = msg; return; }
-    if (state.pending.has(msg.id)) state.pending.get(msg.id).resolve(msg);
+    setImmediate(() => state.pending.get(msg.id)?.resolve(msg));   // 晚一步交，等同一时刻的错误输出先读到
   });
   return state;
 }

@@ -5,6 +5,7 @@
 //   duration   不透明度 ≥ opaqueAlpha 的连续停留 ≥ max(minHoldSec, 字数×perUnitSec)（硬门）；导演规范的 字数÷4.5＋1.5 秒为软项
 //   contrast   选每条文字最不透明的一帧，开、关文字各截一张无损图：差别大的像素是字，其余是背景；相对亮度对比 < 3:1 硬失败，< 4.5:1 软项
 //   glyphs     每个字按 CSS 字体匹配规则逐家族查 cmap：落到系统字体（含 sans-serif 等通用族）即失败；字体没加载完也算失败。
+//              条目没写 font：加载的字体里也没有的字同样失败；有、但认不出是哪款写的，和写了 drawn: true 的（自己一笔笔画的、贴的字图）一样只请人看那一帧。
 //              D 路线没有网页字体：拿开、关文字的两张图和同一款字体画的参考形状逐字比对，画面上没有报的那行字即失败
 //   cjk-break  每条文字（\n 分出的每一行）行首不是收尾标点、行尾不是开头标点（规则表来自 engine/overlay/cjk.js；软项）
 // 页面没有 TEXTS 时，用探针记下的画字调用与 DOM 文字代替（「推导模式」，停留时长只给软项）。
@@ -138,11 +139,13 @@ export async function runTexts({ pageDir, profile, film = null, step = 1, readyT
         let tr = tracks.get(key);
         if (!tr) {
           const sameId = [...tracks.values()].some(x => x.id === it.id);
-          tr = { key, id: sameId ? `${it.id}:${it.text}` : it.id, text: it.text, frames: new Map(), fonts: new Set(), alphaKnown: false, peak: 0 };
+          tr = { key, id: sameId ? `${it.id}:${it.text}` : it.id, text: it.text, frames: new Map(), fonts: new Set(), live: new Map(), drawn: false, alphaKnown: false, peak: 0 };
           tracks.set(key, tr);
         }
         tr.frames.set(s.f, { box: it.box, alpha, font });
         if (font) tr.fonts.add(font);
+        for (const w of it.live) tr.live.set(JSON.stringify(w), w);
+        if (it.drawn) tr.drawn = true;
         if (alpha !== null) { tr.alphaKnown = true; tr.peak = Math.max(tr.peak, alpha); }
       }
     }
@@ -289,38 +292,70 @@ export async function runTexts({ pageDir, profile, film = null, step = 1, readyT
       }
       if (r.loaded === false) for (const ch of r.text) if (!SKIP_CP(ch.codePointAt(0))) miss(ch, r.text, r.font, 'document.fonts.check 为 false：画字时字体还没加载');
     }
-    // TEXTS 里有、但这一帧没记到画字调用的文字：报了 font 就照查。没报的分两种：页面（含开页时）用字体写过，
-    // 加载的网页字体里又没有，写它的只能是系统字体，照缺字拦；一次都没写过的是自己一笔笔画的（或贴的图），没东西可比，只请人看
-    const inked = new Map(inv.inked ?? []);   // 旧的渲染记录里没有这一项
-    for (const r of runFonts) for (const ch of r.text) if (!inked.has(ch)) inked.set(ch, r.font);
-    for (const tr of tracks.values()) {
-      if (tr.fonts.size) {
-        for (const font of tr.fonts) {
-          const spec = parseFontSpec(font);
-          for (const ch of tr.text) { const cp = ch.codePointAt(0); if (SKIP_CP(cp)) continue; checked++; const why = resolveChar(cp, spec); if (why) miss(ch, tr.text, font, why); }
-        }
-        // 报的字体是对的，写字时用的不一定：画字的字体名写错了，先用系统字体写进离屏画布、再贴上来，逐帧记录里看不到
-        for (const ch of tr.text) {
-          const used = inked.get(ch), why = used && !SKIP_CP(ch.codePointAt(0)) && resolveChar(ch.codePointAt(0), parseFontSpec(used));
-          if (why) miss(ch, tr.text, used, why);
-        }
-      } else {
-        const chars = [...tr.text].filter(ch => !SKIP_CP(ch.codePointAt(0))), f = pickFrame(tr);
-        checked += chars.length;
-        // 用字体写过的按写它的那款字体判：字在子集里也不算数，写的时候可能用的是系统字体
-        const why = ch => inked.has(ch) && resolveChar(ch.codePointAt(0), parseFontSpec(inked.get(ch)));
-        const lost = chars.filter(ch => !unionHas(ch.codePointAt(0))), typed = chars.filter(why);
-        for (const ch of typed) miss(ch, tr.text, inked.get(ch), why(ch));
-        const own = (inv.inked ? chars : lost).filter(ch => !inked.has(ch));
-        if (f !== null && own.length && !typed.length) finding(gl, { key: `unfonted@${tr.id}`, target: tr.id, status: 'warn', frames: [f, f + 1],
-          message: `「${tr.text}」没报字体，页面也没用字体画过它，没法自动核对：请人看第 ${f} 帧是不是这行字`, hint: '自己画的笔画，看过没错就不用管；用字体画的，在 TEXTS 里给它写上 font' });
+    // 开页以来写过的字：[写了什么, 用的字体, 那时字体到没到]。写进离屏画布、之后只贴图的字，逐帧记录里没有，只能查这里；
+    // 可它没有位置，和画面上哪一行对得上只能靠文字认：写的是这一行、它的一段（片名常常一个字一个字写）、包着它的一句（「· 06:00 ·」），
+    // 都可能就是它，也可能是道具、招牌上碰巧一样的几个字。所以分三档：肯定是它、又是系统字体的才拦；
+    // 对的、错的都写过，分不清画面上是哪一次的，请人看那一帧；这一行每帧现写着、看得见字体是对的，别处写什么都不关它的事。
+    // 旧的渲染记录是逐字记的、每个字只有第一款，更旧的没有这一项，都照样读
+    const bare = s => s.toLowerCase().replace(/\s/gu, ''), glyphsOf = s => [...s].filter(ch => !SKIP_CP(ch.codePointAt(0)));
+    const writing = ([said, font, loaded]) => {
+      const spec = parseFontSpec(font), good = new Set(), lost = new Map();
+      for (const ch of glyphsOf(said)) {
+        const why = resolveChar(ch.codePointAt(0), spec) ?? (loaded === false ? '写这几个字的时候字体还没加载完，画出来是系统字体' : null);
+        if (why) lost.set(ch.toLowerCase(), why); else good.add(ch.toLowerCase());
       }
+      return { said, text: bare(said), font, good, lost };
+    };
+    const once = new Map();   // 同一句、同一款字体只算一次；分几段渲的记录里，有一段是字体到了才写的就算写对
+    for (const w of [...(inv.inked ?? []), ...runFonts.map(r => [r.text, r.font, r.loaded])]) {
+      const k = `${w[0]}\n${w[1].replace(/[\d.]+px/, '')}`;
+      if (!once.has(k) || once.get(k)[2] === false) once.set(k, w);
     }
-    gl.value = misses.size ? `${misses.size} 个字缺字形：${[...misses.keys()].slice(0, 20).join('')}` : gl.findings.length ? `查了 ${checked} 个字形，${gl.findings.length} 行没报字体，要人看` : `查了 ${checked} 个字形，都在网页字体里`;
+    const all = [...once.values()].map(writing).filter(w => w.text), suspect = all.filter(w => w.lost.size);
+    const lines = new Set([...tracks.values()].map(tr => bare(tr.text))), named = [...tracks.values()].filter(tr => tr.fonts.size).map(tr => bare(tr.text));
+    for (const tr of tracks.values()) {
+      const chars = glyphsOf(tr.text), line = bare(tr.text), f = pickFrame(tr), at = f !== null && { frames: [f, f + 1] };
+      if (!chars.length) continue;
+      for (const font of tr.fonts) {
+        const spec = parseFontSpec(font);
+        for (const ch of chars) { checked++; const why = resolveChar(ch.codePointAt(0), spec); if (why) miss(ch, tr.text, font, why); }
+      }
+      const has = (ws, as) => { const set = new Set(ws.flatMap(w => [...w[as].keys()])); return ch => set.has(ch.toLowerCase()); };
+      const akin = w => line.includes(w.text) || w.text.includes(line);
+      let wrong = suspect.filter(w => akin(w) && (w.text === line || !lines.has(w.text)));   // 和别的行一字不差的，是那一行的事
+      if (wrong.length && chars.every(has([...tr.live.values()].map(writing), 'good'))) wrong = [];
+      const good = wrong.length ? has(all.filter(akin), 'good') : () => true, lost = has(wrong, 'lost'), exact = wrong.filter(w => w.text === line);
+      const sure = exact.length && ([...line].length > 1 || !good(line)) ? exact
+        : !tr.drawn && chars.every(ch => good(ch) || lost(ch)) && chars.some(ch => !good(ch)) ? wrong : [];
+      // 有一个字除了这一句再没写对过，这一句就是它的，写错的字整句都报
+      for (const w of sure.filter(x => x.text === line || chars.some(ch => x.lost.has(ch.toLowerCase()) && !good(ch)))) for (const ch of chars) { const why = w.lost.get(ch.toLowerCase()); if (why) miss(ch, w.said, w.font, why); }
+      const doubt = wrong.length && !sure.length ? `${wrong.slice(0, 3).map(w => `「${w.said.slice(0, 20)}」用 ${w.font}`).join('、')}${wrong.length > 3 ? ` 等 ${wrong.length} 处` : ''} 写过，${[...wrong[0].lost.values()][0]}` : '';
+      if (tr.drawn) {
+        if (at) finding(gl, { key: `byhand@${tr.id}`, target: tr.id, status: 'warn', ...at, message: `「${tr.text}」是自己画的，没有字体可比：请人看第 ${f} 帧是不是这行字，没错就不用管${doubt && `（另外，${doubt}）`}` });
+        continue;
+      }
+      if (sure.length) continue;
+      if (!tr.fonts.size) {
+        checked += chars.length;
+        // 没报字体的，要有人作证才算查过：用字体写过这一行，或者一段一段拼得出来；报了字体的行里也有的那几段算它们的，不能替这一行作证
+        const said = has(all.filter(w => line.includes(w.text) && !named.some(n => n.includes(w.text))), 'good');
+        const unsure = chars.filter(ch => !said(ch)), nowhere = unsure.some(ch => !unionHas(ch.codePointAt(0)));   // 加载的字体里都没有，就只能是系统字体
+        if (nowhere || (inv.inked && unsure.length && at)) {
+          finding(gl, { key: `unfonted@${tr.id}`, target: tr.id, ...at, ...(!nowhere && { status: 'warn' }),
+            message: nowhere ? `「${tr.text}」没报字体，加载的网页字体里也没有这几个字，画面上可能是系统字体` : `「${tr.text}」没报字体，也认不出是哪款字体写的：请人看第 ${f} 帧字形对不对${doubt && `（${doubt}）`}`,
+            hint: '用字体写的（WebGL 里的字、SVG 的 <text> 也算），在 window.TEXTS 返回的这一条里写上 font；自己一笔笔画的、贴的字图，写上 drawn: true，质检就只请人看这一帧' });
+          continue;
+        }
+      }
+      if (doubt && at) finding(gl, { key: `mixed@${tr.id}`, target: tr.id, status: 'warn', ...at, message: `「${tr.text}」里有几个字用系统字体写过：${doubt}。分不清写的是这一行，还是别处碰巧一样的字：请人看第 ${f} 帧字形对不对`,
+        hint: '按那款字体的名字能找到是哪一句写的。写的就是这一行，换成报上来的字体；是道具、招牌上的字，不影响这一行，也换成作品自己的字体更稳：系统字体换一台电脑就变样' });
+    }
+    const [byHand, unsaid, mixed] = ['byhand@', 'unfonted@', 'mixed@'].map(k => gl.findings.filter(f => f.key.startsWith(k)).length);
+    gl.value = [misses.size && `${misses.size} 个字缺字形：${[...misses.keys()].slice(0, 20).join('')}`, unsaid && `${unsaid} 行没报字体`, byHand && `${byHand} 行是自己画的，要人看`, mixed && `${mixed} 行有几个字另用系统字体写过，要人看`].filter(Boolean).join('；') || `查了 ${checked} 个字形，都在网页字体里`;
     gl.evidence = { faces: faces.map(f => ({ family: f.label, weight: f.range.join('–'), style: f.style, status: f.status, glyphs: f.cps ? f.cps.size : null, problem: f.problem, src: f.src })), checkedChars: checked };
     for (const m of misses.values()) {
       finding(gl, { key: `glyph@${m.ch}`, target: m.ch, message: `「${m.ch}」（U+${m.cp.toString(16).toUpperCase().padStart(4, '0')}）${[...m.why][0]}；出现在「${[...m.texts][0]}」，字体 ${[...m.fonts][0]}`, detail: { why: [...m.why][0] },
-        hint: '把这些字加进作品自己的字体子集（作品目录下的 fonts/，从带许可的原始字体离线子集化）；不要改共享的 fonts/ 子集，也不要依赖系统字体。字是自己一笔笔画的、没用字体，就别在 TEXTS 里写 font' });
+        hint: '写这几个字的地方没用作品自己的字体（名字写错、写在字体加载完之前也是）：先改那里。字体对、里面缺这几个字：加进作品自己的字体子集（作品目录下的 fonts/，从带许可的原始字体离线子集化）；不要改共享的 fonts/ 子集，也不要依赖系统字体。字是自己一笔笔画的、没用字体，就别在 TEXTS 里写 font，写 drawn: true' });
     }
     settle(gl);
 

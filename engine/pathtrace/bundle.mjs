@@ -507,9 +507,13 @@ async function openScene(bundlePath, code, end, boot, onCall, logs, onSetup) {
   const enter = async (method, ...args) => { host[method](...args); await promiseJobs(); host.sync(); };
   await enter('setup', boot.film.id, boot.film.pathtrace?.seed);
   return {
+    // 返回后一遍算了多少毫秒：渲染程序每帧把场景代码跑两遍，前一遍给 1 秒，只有后一遍限 50 毫秒。机器忙时会被系统打断，那段不算，所以也看处理器时间
     async frame(frame, hideTexts = false) {
       await enter('setState', JSON.stringify({ frame, hideTexts }), frame);
+      const t0 = performance.now(), cpu0 = process.cpuUsage();   // determinism-ok: 只量用时给 film check 提醒，不进画面
       await enter('seek', frame / boot.fps, 0);
+      const { user, system } = process.cpuUsage(cpu0);
+      return Math.min(performance.now() - t0, (user + system) / 1000);   // determinism-ok: 同上
     },
   };
 }
@@ -606,12 +610,14 @@ export function inspectScene(bundlePath) {
   return inspected.get(key);
 }
 
-// 渲染程序每帧只给场景代码 50 毫秒，超了整条停住。它和这里差不多快：63 毫秒的被掐断，69、93 毫秒的没有；一百来份真场景最慢 1.9 毫秒
-// shortcut: 量的是这台机器这一刻的快慢，一帧偶尔慢是机器忙，两帧以上才算；渲染程序哪天给得更久，改这个数
-const SLOW_MS = 25;
-function slowFrames(cost) {
+// 场景代码一帧算过这么多毫秒（openScene 的 frame 量的），渲染程序就可能掐断它。一百来份真场景都不到 1 毫秒
+// shortcut: 渲染程序的引擎比这里慢，慢多少看写法：循环里反复取 Math 的差不多，自己写的噪声函数慢三倍，只做加减乘除、改物体属性的慢几十倍。
+//   最后这种在那边要 50 毫秒，在这里只有一两毫秒，量不出来，只能靠 film check 试渲每个镜头的第一帧；渲染程序哪天给得更久，改这个数
+const SLOW_MS = 12;
+// 只量过一遍的，一帧慢可能是垃圾回收，两帧以上才算
+function slowFrames(cost, once) {
   const over = [...cost.keys()].filter(f => cost[f] > SLOW_MS);
-  if (over.length < 2) return null;
+  if (over.length < (once ? 2 : 1)) return null;
   const frame = over.reduce((a, b) => (cost[b] > cost[a] ? b : a));
   return { frame, ms: Math.round(cost[frame]), count: over.length };
 }
@@ -619,11 +625,7 @@ function slowFrames(cost) {
 async function inspectCode(bundlePath, code) {
   const { end, readBoot } = splitBoot(code);
   const logs = [], found = new Map(), models = new Map(), full = recorder();
-  const cost = [], timed = async (scene, f) => {   // 正着倒着两遍，取快的那遍
-    const t0 = performance.now();   // determinism-ok: 只量用时给 film check 提醒，不进画面
-    await scene.frame(f);
-    cost[f] = Math.min(cost[f] ?? Infinity, performance.now() - t0);   // determinism-ok: 同上
-  };
+  const cost = [], timed = async (scene, f) => { cost[f] = Math.min(cost[f] ?? Infinity, await scene.frame(f)); };   // 正着倒着两遍，取快的那遍
   let scans = 0, built = null;
   const scan = () => {
     scans++;
@@ -634,7 +636,7 @@ async function inspectCode(bundlePath, code) {
     noEffect: [...[...found.values()].filter(h => !h.always || h.times === scans).map(({ what, instead }) => ({ what, instead })), ...noEffectNotes(logs)],
     posts: [...full.posts].map(p => JSON.parse(p)),
     models: [...models.values()],
-    slow: slowFrames(cost),
+    slow: slowFrames(cost, fromStart),
   });
   let count;
   try { count = readBoot().film.output.frameCount; } catch { return result(false); }   // 不是打包出来的场景包
@@ -651,9 +653,9 @@ async function inspectCode(bundlePath, code) {
     }
     if (full.oneShot) return result(true);
     const back = recorder(), again = await openScene(bundlePath, code, end, readBoot(), back.onCall);
-    for (let f = count - 1; f > 0; f--) {
+    for (let f = count - 1; f >= 0; f--) {   // 第 0 帧不比，只再量一遍用时
       await timed(again, f);
-      if (seen(back) !== at[f]) return result(true);
+      if (f && seen(back) !== at[f]) return result(true);
     }
     return result(false);
   } catch {

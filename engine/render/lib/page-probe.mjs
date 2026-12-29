@@ -37,13 +37,18 @@ export const PROBE = cfg => {
     Wrapped.prototype = NFF.prototype;
     Object.defineProperty(window, 'FontFace', { value: Wrapped, writable: true, configurable: true });
   }
+  // 写这几个字的这一刻，字体到没到：还没放进页面的字体，document.fonts.check 也说「能用」，要自己再认一遍名字
+  const ready = (font, str) => { try { return document.fonts.check(font, str) && [...document.fonts].some(f => font.toLowerCase().includes(f.family.toLowerCase().replace(/["']/g, ''))); } catch { return null; } };
   const idOf = c => { if (!c) return 0; let id = QA.ids.get(c); if (!id) { id = QA.next++; QA.ids.set(c, id); } return id; };
   for (const Ctx of [window.CanvasRenderingContext2D, window.OffscreenCanvasRenderingContext2D].filter(Boolean)) {
     for (const name of ['fillText', 'strokeText']) {
       const orig = Ctx.prototype[name];
       Ctx.prototype[name] = function (text, x, y) {
-        // 开页时就写进离屏画布、之后只贴图的字不在逐帧记录里：每个字用哪种字体写过，从开页起一直记
-        for (const ch of String(text)) if (!QA.inked.has(ch)) QA.inked.set(ch, this.font);
+        // 开页时就写进离屏画布、之后只贴图的字不在逐帧记录里：写过什么、用的哪款字体、那时字体到没到，从开页起一直记。
+        // 同样的字换了字体再写也要记；字号每帧都可能变，不算换字体；字体到了以后又写过一遍的，按后来那遍记。
+        // engine/offscreen/canvas.mjs 里是同一种记法（那边字体总是先装好）
+        const ink = `${text}\n${this.font.replace(/[\d.]+px/, '')}`, was = QA.inked.get(ink);
+        if (!was || was[2] === false) QA.inked.set(ink, [String(text), this.font, ready(this.font, String(text))]);
         if (QA.rec) {
           const str = String(text);
           try {
@@ -214,6 +219,6 @@ export async function fontInventory(h) {
     for (const sh of document.styleSheets) { try { walk(sh.cssRules, sh.href || document.baseURI); } catch { errors.push(`读不到样式表 ${sh.href}（跨域）`); } }
     const set = [];
     document.fonts.forEach(ff => set.push({ family: ff.family, weight: ff.weight, style: ff.style, unicodeRange: ff.unicodeRange, status: ff.status }));
-    return { faces, set, errors, inked: [...QA.inked] };
+    return { faces, set, errors, inked: [...QA.inked.values()] };
   });
 }

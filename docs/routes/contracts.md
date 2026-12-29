@@ -36,7 +36,7 @@
 | `window.DUR` | 必选。有限正数（秒），且 `round(DUR × fps)` 必须等于 film.json 的 `output.frameCount`。从 film.json 推出：`window.DUR = pageTiming(film).DUR`（`engine/production/timeline.js`） |
 | `window.render(t)` | 必选。`t` 是秒（= 帧号 / fps）；结果只由 `t` 决定（任意帧单独渲与顺序渲一致）；可以同步执行或返回 Promise，受单帧超时约束 |
 | `window.READY` | 必选。资源加载完、着色器编译完后置为 `true`，须在就绪超时之内 |
-| `window.TEXTS(t)` | 推荐。返回该时刻画面上的文字 `[{ text, box: [x, y, w, h], alpha, font }]`（像素框、0–1 不透明度），给 QA 查安全区、停留时长、对比度与缺字 |
+| `window.TEXTS(t)` | 推荐。返回该时刻画面上的文字 `[{ text, box: [x, y, w, h], alpha, font }]`（像素框、0–1 不透明度；自己画的字写 `drawn: true`、不写 `font`），给 QA 查安全区、停留时长、对比度与缺字 |
 | `window.EV`、`window.TIMELINE` | 可选。声画事件表与节拍表，`engine/render/events.mjs` 导出成 `events.json` / `timeline.json`；作品有 film.json 时它们必须与 film.json 的事件一致（或直接从 film.json 生成） |
 | `window.__RENDER` | 由渲染器注入：`{ fps, width, height, profile }`；页面据此按档位排版，不自己写死帧率 |
 | `window.BEIMING_CONTRACT` | 可选，页面约定的版本号，缺省按 1 处理 |

@@ -111,7 +111,7 @@ export async function openOffscreen({ root, pageDir, width, height, fps, film = 
     if (shimThree) wrapThreeRenderer(gpu.THREE, host.renderer, state);
 
     let work;
-    const inked = new Map();   // 每个字用哪种字体写过：加载作品时就写进画布的也算
+    const inked = new Map();   // 写过什么字、用的哪款字体：加载作品时就写进画布的也算
     try {
       clearRegisteredFonts();
       globalThis.__BMQA_OFFSCREEN = { rec: false, hide: false, runs: [], inked };
@@ -239,7 +239,7 @@ export async function fontInventoryOffscreen(h) {
       status: 'loaded',
     });
   }
-  return { faces, set, errors, inked: [...h.inked] };
+  return { faces, set, errors, inked: [...h.inked.values()] };
 }
 
 export async function screenshotSetOffscreen(h, f) {

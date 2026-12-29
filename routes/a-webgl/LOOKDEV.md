@@ -155,7 +155,7 @@ const OFF = { outline: false, kuwahara: false, bloom: false, paper: false, vigne
 const look = createLook(renderer, W, H, { ss: previs ? 1 : 2, msaa: 4 });
 const paint = STYLE.makePost?.({ renderer, W, H }) ?? ((scene, camera, p) => look.render(scene, camera, p));
 
-const words = [];   // 画面上的字：{ id, text, font, box, from, to, draw(画布, 从 from 起第几帧) }
+const words = [];   // 画面上的字：{ id, text, font, box, from, to, draw(画布, 从 from 起第几帧) }；自己一笔笔画的不写 font，写 drawn: true
 const shots = [];
 for (const s of FILM.shots) {
   const b = await (await import(new URL(s.module, import.meta.url).href)).build({ shot: s, fps, renderer, W, H, K, DW, DH, words });
@@ -185,7 +185,7 @@ await film.run({
     if (s) { ctx.globalAlpha = 1 - (f - s.in + 1) / (XF + 1); ctx.drawImage(keep.canvas, 0, 0); ctx.globalAlpha = 1; }
     for (const w of showing(f)) { ctx.save(); w.draw(ctx, f - w.from); ctx.restore(); }
   },
-  texts: t => showing(frameOf(t, fps)).map(({ id, text, font: family, box }) => ({ id, text, font: family, box: typeof box === 'function' ? box() : box })),
+  texts: t => showing(frameOf(t, fps)).map(({ id, text, font: family, drawn, box }) => ({ id, text, font: family, drawn, box: typeof box === 'function' ? box() : box })),
   warm: FILM.shots.map(s => (s.in + 1) / fps),
 });
 ```
@@ -797,19 +797,19 @@ words.push({ ...title, from, box: [X, Y, L.width, L.height], draw: (ctx, f) => d
 
 `effect` 能写：`bounce` 弹出来、`typewriter` 打字、`tracking` 字距收拢、`flip` 翻牌、`scramble` 乱码变成字、`neon` 霓虹闪亮、`inkBleed` 墨洇、`wave` 波浪、`blurFocus` 由糊变清、`maskWipe` 擦出、`pieceAssemble` 碎片拼成、`pieceReveal` 一块块显出来。
 
-不用字体，自己一笔一笔画（字库里没有的写法、手写签名、图形一样的字）。`film.json` 的 `texts` 写成 `[]`，只在这里报上去，不写 `font`：
+不用字体，自己一笔一笔画（字库里没有的写法、手写签名、图形一样的字）。`film.json` 的 `texts` 写成 `[]`，只在这里报上去，不写 `font`，写上 `drawn: true`：
 
 ```js
 // main.js 换掉片名那一段；每一笔是一条线，坐标在 200×200 的格子里
 const from = FILM.events.find(e => e.id === 'title-in').frame, X = 130 * K, Y = 90 * K, S = 1.2 * K;
 const PEN = ['M20 62 L180 58', 'M100 12 L100 190', 'M98 64 C84 120 54 158 16 180', 'M102 64 C116 120 146 158 186 180'].map(d => {   // 「木」的四笔
   const el = document.createElementNS('http://www.w3.org/2000/svg', 'path'); el.setAttribute('d', d); return { line: new Path2D(d), len: el.getTotalLength() }; });
-words.push({ id: 'title', text: '木', from, box: [X, Y, 200 * S, 200 * S], draw: (ctx, f) => {
+words.push({ id: 'title', text: '木', drawn: true, from, box: [X, Y, 200 * S, 200 * S], draw: (ctx, f) => {
   ctx.translate(X, Y); ctx.scale(S, S); ctx.strokeStyle = '#2a2d52'; ctx.lineWidth = 17; ctx.lineCap = 'round';
   PEN.forEach(({ line, len }, i) => { const u = ss(seg(f, i * 8, i * 8 + 7)); if (u > 0) { ctx.setLineDash([len * u, len + 40]); ctx.stroke(line); } }); } });   // 一笔 7 帧，歇 1 帧
 ```
 
-质检认不出这样画的字写得对不对，会请人看一眼。
+质检认不出这样画的字写得对不对，会请人看一眼。漏了 `drawn: true`、作品的字体里又没有这几个字，会被拦：它分不清是你画的，还是用了字体却没报。贴上来的字图（书法、标志）也写 `drawn: true`。以前照这份手册写的 `main.js`，`texts:` 那一行要照上面补上 `drawn`。
 
 ### 旁白、字幕：自动断行
 

@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fsRetryRm } from '../../core/foundation/atomic-fs.mjs';
+import { filmForPicture } from '../../core/foundation/film-json.mjs';
 import { pageTrees } from '../../engine/render/build.mjs';
 import { nativeKey, nativeSteps, prepare } from '../../tools/film/lib/native-steps.mjs';
 import { writeEffectiveFilm } from '../../tools/film/lib/effective.mjs';
@@ -44,4 +45,12 @@ test('只改给人看的字，画面缓存键不变；改片名、改作品里�
   film.title = '试片';
   write('assets/字幕.md', '画面里要念的字\n');
   assert.deepEqual(changed(), Object.keys(before).filter(k => k !== '换档位出片'), '素材目录里的 .md 可能进画面');
+});
+
+test('不算画面的只有文档位置、流程标记、镜头说明三样：film.json 里别的字段改了都要重渲', () => {
+  const { shots, ...top } = JSON.parse(fs.readFileSync(new URL('../../engine/production/film.schema.json', import.meta.url), 'utf8')).properties;
+  const filled = fields => Object.fromEntries(Object.keys(fields).map(k => [k, `写了 ${k}`]));
+  const film = { ...filled(top), shots: [filled(shots.items.properties)] }, { docs, flow, ...rest } = film, [{ purpose, ...shot }] = film.shots;
+  assert.ok(docs && flow && purpose && rest.style && rest.events && rest.output && rest.audio && shot.in && shot.out);
+  assert.deepEqual(filmForPicture(film), { ...rest, shots: [shot] });
 });

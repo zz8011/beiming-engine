@@ -5,12 +5,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { findingsOf, forecastText, pageTexts, soundPrecheck, animaticPicture, hiddenTextProblems } from '../../tools/film/lib/early-checks.mjs';
+import { findingsOf, forecastText, pageTexts, soundPrecheck, animaticPicture, animaticSound, hiddenTextProblems } from '../../tools/film/lib/early-checks.mjs';
 import { fsRetryRm } from '../../core/foundation/atomic-fs.mjs';
 import { unhiddenTexts } from '../../engine/pathtrace/bundle.mjs';
 import { mix } from '../../engine/render/build.mjs';
 import { prepare } from '../../tools/film/lib/native-steps.mjs';
-import { deliverSteps } from '../../tools/film/lib/deliver.mjs';
+import { deliverSteps, forecast } from '../../tools/film/lib/deliver.mjs';
 import { runSteps } from '../../tools/film/lib/pipeline.mjs';
 import { exec } from '../../tools/film/lib/proc.mjs';
 
@@ -90,7 +90,7 @@ test('被叫停的渲染进程收尾时说的话不进终端，免得排在真�
   assert.deepEqual(said.filter(s => /signal/.test(s)), []);
 });
 
-test('网页文字：抽帧查到毛病就逐帧重查，说的数和成片质检一样；现在量不出对比度的只说还不知道', async () => {
+test('网页文字：抽帧查到会拦的就逐帧重查，说的数和成片质检一样；只是提醒的不重查，写明是抽帧量的；现在量不出对比度的只说还不知道', async () => {
   const steps = [];
   const found = await pageTexts(async (cmd, args) => {
     const step = args[args.indexOf('--step') + 1];
@@ -99,16 +99,80 @@ test('网页文字：抽帧查到毛病就逐帧重查，说的数和成片质�
   }, { filmFile: 'f', pageDir: 'p', size: [1920, 1080], profile: { id: 'web-1080p24' }, fps: 24 });
   assert.deepEqual(steps, ['4', '1']);
   assert.deepEqual(found.map(f => [f.level, f.message]), [['fail', '停留 1'], ['info', '没测到，够不够要到成片质检才知道']]);
+  const brief = [];
+  const warned = await pageTexts(async (cmd, args) => { brief.push(args[args.indexOf('--step') + 1]); return envelope([check('texts.duration', note('停留偏短'))]); },
+    { filmFile: 'f', pageDir: 'p', size: [1920, 1080], fps: 24 });
+  assert.deepEqual(brief, ['4']);
+  assert.deepEqual(warned.map(f => [f.level, f.message]), [['warn', '停留偏短'], ['info', '停留时长的准数（上面是隔 4 帧量的，最多差 0.2 秒）到成片质检才有']]);
   let why = '';
   assert.equal(await pageTexts(async () => ({ code: 1, stdout: JSON.stringify({ error: { message: '页面崩了' } }) }), { filmFile: 'f', pageDir: 'p', size: [1920, 1080], fps: 24 }, { onMiss: m => { why = m; } }), null);
   assert.equal(why, '页面崩了');
 });
 
-test('小样画面：半分辨率下位置对不上的提醒不报；没有混音不查声画', async () => {
+test('停留时长刚过下限、没超出抽帧误差的，也逐帧重查：抽帧说够、一帧一帧数却不够的不漏说；离得远的、批准过可以短的不多等一遍', async () => {
+  const ask = async opaqueSec => {
+    const steps = [], found = await pageTexts(async (cmd, args) => {
+      steps.push(args[args.indexOf('--step') + 1]);
+      return envelope([{ ...check('texts.duration', ...(steps.at(-1) === '1' ? [bad('只停了 0.71 秒')] : [])), evidence: { rows: [{ opaqueSec, needSec: 0.8 }] } }]);
+    }, { filmFile: 'f', pageDir: 'p', size: [1920, 1080], fps: 24 });
+    return [steps.join(), found.map(f => f.message).join()];
+  };
+  assert.deepEqual(await ask(0.833), ['4,1', '只停了 0.71 秒']);
+  assert.deepEqual(await ask(1), ['4', '']);
+  assert.deepEqual(await ask(0.5), ['4', ''], '低于下限、又没有报会拦的，就是批准过的');
+});
+
+test('小样最后那句话：「除了对比度」只在对比度没量到的时候说', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'early-say-'));
+  try {
+    fs.writeFileSync(path.join(dir, 'index.html'), '');
+    const say = async found => {
+      const told = [], ctx = buildCtx(async (cmd, args) => envelope(args[1] === 'texts' ? [found] : []), {
+        kind: 'animatic', film: { dir, pageDir: dir, route: 'a', events: [] }, run: { dir, work: dir }, art: { animatic: 'a.mp4' },
+        profile: { id: 'web-1080p24', width: 1920, height: 1080 }, fps: 24, log: m => told.push(m), warn: (id, m) => told.push(m),
+      });
+      await forecast.run(ctx);
+      return told.join();
+    };
+    assert.match(await say(check('texts.contrast', note('没测到', { key: 'unmeasured@a' }))), /画面异常、文字（除了对比度）没查出会被拦的/);
+    assert.match(await say(check('texts.duration', note('停留偏短'))), /画面异常、文字没查出会被拦的/);
+  } finally { await fsRetryRm(dir, { recursive: true, force: true }); }
+});
+
+test('小样最后一步也查声画：B 用素材准备出的混音，别的用配乐那一步的；有对白表、还没有混音的不查，也不说查过', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'early-sync-'));
+  try {
+    const wav = path.join(dir, 'mix.wav'), own = path.join(dir, 'media', 'mix.wav');
+    fs.mkdirSync(path.dirname(own));
+    const step = async (route, art, off = true) => {
+      const heard = [], told = [], ctx = buildCtx(async (cmd, args) => { if (args[1] === 'sync') heard.push(args[2]); return envelope(args[1] === 'sync' && off ? [check('sync.events', bad('声音早了 68.4 ms'))] : []); }, {
+        kind: 'animatic', film: { dir, pageDir: dir, route, events: [], ...(route === 'b' && { native: { audio: {} } }) }, run: { dir, work: dir }, art: { animatic: 'a.mp4', ...art },
+        profile: { id: 'web-1080p24', width: 1920, height: 1080 }, fps: 24, log: m => told.push(m), warn: (id, m) => told.push(m),
+      });
+      return [heard, (await forecast.run(ctx)).wouldBlock, /声画/.test(told.join())];
+    };
+    assert.deepEqual(await step('c', { mix: wav }), [[], [], false], '混音文件还没有');
+    for (const f of [wav, own]) fs.writeFileSync(f, 'x');
+    assert.deepEqual(await step('c', { mix: wav }), [[wav], ['声音早了 68.4 ms'], false]);
+    assert.deepEqual(await step('c', { mix: wav }, false), [[wav], [], true], '没查出来的，说声画也查过');
+    assert.deepEqual(await step('b', {}), [[own], ['声音早了 68.4 ms'], false]);
+    fs.writeFileSync(path.join(dir, 'dialogue.json'), '{}');
+    assert.deepEqual(await step('c', { mix: wav }), [[], [], false], '有对白表时小样是替身配音');
+  } finally { await fsRetryRm(dir, { recursive: true, force: true }); }
+});
+
+test('小样画面：半分辨率下位置对不上的提醒不报；声画拿混音本身查，不听小样里压过的声音，没有混音就不查', async () => {
   let asked = null;
-  const found = await animaticPicture({ ...buildCtx(async (cmd, args) => { asked = args; return envelope([check('delivery.size', bad('半分辨率')), check('visual.black', bad('黑场')), check('visual.edge-line', note('竖边'))]); }), art: { animatic: 'a.mp4' } }, { sync: false });
+  const found = await animaticPicture({ ...buildCtx(async (cmd, args) => { asked = args; return envelope([check('delivery.size', bad('半分辨率')), check('visual.black', bad('黑场')), check('visual.edge-line', note('竖边'))]); }), art: { animatic: 'a.mp4' } });
   assert.deepEqual(found.map(f => f.message), ['黑场']);
   assert.match(asked[asked.indexOf('--skip') + 1], /texts.*sync/);
+  const wav = path.join(os.tmpdir(), `early-sound-${process.pid}.wav`);
+  fs.writeFileSync(wav, 'x');
+  try {
+    const sound = await animaticSound(buildCtx(async (cmd, args) => { asked = args; return envelope([check('sync.events', bad('声音早了 68.4 ms'))]); }), wav);
+    assert.deepEqual([asked.slice(1, 3), sound.map(f => f.message)], [['sync', wav], ['声音早了 68.4 ms']]);
+  } finally { await fsRetryRm(wav, { force: true }); }
+  assert.equal(await animaticSound(buildCtx(async () => assert.fail('没有混音，不该查')), null), null);
 });
 
 // 假场景包：宿主按 hideTexts 决定字看不看得见。hide=false 就是「没按 ctx.hideTexts 藏字」

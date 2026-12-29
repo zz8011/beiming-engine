@@ -24,6 +24,8 @@ import {
   timingSnapshot, isoLocal, isPlaceholderQuote,
 } from '../../../engine/production/review.js';
 import { flowStatus, usesFlow } from '../../../engine/production/flow.js';
+import { isPathInside } from '../../../core/foundation/atomic-fs.mjs';
+import { realRelInside } from '../../../engine/production/brief.js';
 import { EXIT, FilmError } from './exit.mjs';
 import { ROOT, rel, sha256File } from './repo.mjs';
 import { jobOf } from './rundir.mjs';
@@ -205,15 +207,8 @@ export async function assertPreviousFinalReviewed(film, profileId) {
   throw new FilmError(EXIT.CONTRACT, 'previous-final-unreviewed', p.message, p.hint);
 }
 
-const isStrictSubpath = r => Boolean(r) && r !== '..' && !r.startsWith(`..${path.sep}`) && !r.startsWith('../') && !path.isAbsolute(r);
-
 /** 真实存在且 realpath 严格位于 root 内的路径转 POSIX 仓内相对路径；不存在、越界（含符号链接逃逸、Windows 跨盘符）返回 null。 */
-export function repoRelIfInside(p, root = ROOT) {
-  let target, base;
-  try { target = fs.realpathSync(p); base = fs.realpathSync(root); } catch { return null; }
-  const r = path.relative(base, target);
-  return isStrictSubpath(r) ? r.split(path.sep).join('/') : null;
-}
+export const repoRelIfInside = (p, root = ROOT) => realRelInside(root, p);
 
 /** --source 的文字 → { kind, ref, at }。kind 缺省 session；at 缺省是录入时间（用户刚在会话里说的）。 */
 export function sourceOf(ref, { kind = 'session', at = null } = {}, now = new Date()) {
@@ -227,8 +222,8 @@ export function sourceOf(ref, { kind = 'session', at = null } = {}, now = new Da
       if (!inside) throw new FilmError(EXIT.USAGE, 'source-outside-repo', `--source 指向仓库外的文件，不能写入随作品提交的审片记录：${path.basename(ref)}`, '把出处文件放到仓库内再引用，或改写非路径文字出处');
       out = inside;
     } else {
-      const lex = path.relative(path.resolve(ROOT), path.resolve(ref));
-      if (isStrictSubpath(lex)) out = lex.split(path.sep).join('/');
+      const abs = path.resolve(ref);
+      if (isPathInside(ROOT, abs)) out = rel(abs);
     }
   }
   return { kind, ref: out, at: at || isoLocal(now) };

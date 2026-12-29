@@ -36,7 +36,7 @@ beiming film qa films/my-film                          # 补跑/重跑机器 QA�
 
 - **Python**：统一出片命令 `beiming film build` 会经 `node tools/env/py.mjs` 自动选用仓库 `.venv` 里的 Python，无需手动设 `BEIMING_PY`。独立运行 `mix.py` 时执行 `node tools/env/py.mjs films/<名字>/mix.py`；若仍使用兼容旧入口 `engine/render/build.mjs`，可先运行 `node tools/env/py.mjs --which` 查看解释器路径。
 - **片名字体**：模版自带马善政毛笔楷书的全部简体字（GB 2312 的 6763 个汉字，见 [fonts/](fonts/README.md)），页面只下载片名用到的那几片。片名里有繁体字或生僻字时，渲染日志会报 `[字体缺字]`，QA 的 `texts.glyphs` 不会通过。解决办法：把含这些字的 OFL 字体放进作品的 `fonts/` 目录，登记到 `film.js` 的 `FONTS` 最前面；或者改用简体字。
-- **片名自己一笔笔画**（不用字体，和画面同一种笔触）：`TEXTS` 里照样报 `text`、`box`、`alpha`，不写 `font`。机器没有字形可比，质检会记一条提醒，写明请人看第几帧。
+- **片名自己一笔笔画**（不用字体，和画面同一种笔触）：`film.js` 的 `TEXTS` 里照样报 `text`、`box`、`alpha`，不写 `font`，写上 `drawn: true`：`out.push({ ...textBox('title', TITLE, box, z, 1), drawn: true })`。机器没有字形可比，质检会记一条提醒，写明请人看第几帧；漏了 `drawn: true`、作品的字体里又没有这几个字，会被拦，它分不清是你画的，还是用了字体却没报。
 - **只要声音和拍点核对、不渲画面**：`beiming film build films/my-film --to cuecheck`（兼容旧入口 `engine/render/build.mjs --skip-video` 也等价转调至此）。
 - **三道闸**（D08）：新片的 look（样张）每部都要用户点头；animatic 平时由看片把关，C 的短片完整出一遍只要十几秒，直接拿工作版当小样就行；用户要逐步审片时加 `--delivery-mode review`，两道都拿到用户认可才放行终渲。具体做法见 [routes/README.md](../README.md)「一部作品怎么做」第 4 步。
 - **改哪里**：模版每一处示范了哪条工艺，见 [template/README.md](template/README.md)。
@@ -158,7 +158,7 @@ films/<名字>/
   - `window.render(t)`：必须确定。不读 `Date.now()`，不用无种子随机，不依赖上一帧的状态，任意帧都能单独、乱序重渲。
   - `window.READY = true`：资源就绪后置上。
   - `window.FPS`：页面量化用的帧率。模版取 film.json 的帧率，渲染器默认按它出片，`--fps` 与它不一致时直接报错。
-  - `window.TEXTS(t)`（可选）：返回 `[{ id, text, box:[x,y,w,h], x0, y0, x1, y1, alpha, font, missing }]`。
+  - `window.TEXTS(t)`（可选）：返回 `[{ id, text, box:[x,y,w,h], x0, y0, x1, y1, alpha, font, missing }]`；自己一笔笔画的字不写 `font`，写 `drawn: true`。
 - **C 路线附加**：`window.EV = [{t, type, ...}]`，`t` 以秒计、保留 6 位小数，带 `cue` 的是画面打点；`window.TIMELINE = { fps, secs, dur, cues, t, act }`。
 - **film.json**（附录 C6 的 v2）：
   - 时间只写在 `output.frameCount`、`output.fps`、`tempo: [{ id, t0, bpm, meter }]`、`cues: { 名字: [段落, 小节, 拍, 拍内分数] }` 里，`timeline.js` 从它们推导一切。

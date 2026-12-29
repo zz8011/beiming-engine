@@ -5,7 +5,7 @@
 //   window.render(t)  必选。把画面画到时刻 t，可同步也可返回 Promise；必须确定——同一个 t 永远画出同一张图，任意帧可单独重渲
 //   window.READY      必选。资源（贴图、字体、着色器）全部就绪后置 true
 //   window.FPS        可选。页面量化一拍二 / 一拍三用的帧率；没声明按引擎默认 24。与渲染帧率不一致 → 退出码 4
-//   window.TEXTS(t)   推荐。返回该时刻画面上的文字 [{ text, box, alpha, font }]，供 QA 检查
+//   window.TEXTS(t)   推荐。返回该时刻画面上的文字 [{ text, box, alpha, font }]，供 QA 检查；自己画的字写 drawn: true、不写 font
 //   window.EV / TIMELINE   可选。声画事件表 / 节拍表（engine/render/events.mjs 导出）
 //   window.BEIMING_CONTRACT   可选，缺省 1；本渲染器只认 1
 //   window.__RENDER   渲染器注入（页面脚本运行之前）：{ fps, width, height, profile, frameCount, contract }

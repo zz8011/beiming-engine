@@ -69,10 +69,12 @@ export async function statusCommand(opts, positionals) {
   }
   else next = flow ? '已交付（负责人已认可）。再改的话，改完重新出一版给负责人看' : '已交付（用户已认可）。改动后要重新走 animatic / final 闸。';
   const fs = deliveryState(lastFinal?.run);
+  // 新片的小样由看片把关，不等负责人；负责人自己说过话的，照旧显示他的话
+  const watched = g => (flow && g === 'animatic' && gates[g].state === 'missing' ? `看片把关  ${flow.sampleWatched ? '有人看过' : '还没有人看过'}` : null);
   const lines = [
     `${film.title}（${film.relDir}，${film.routeInfo.brand}）· ${film.width}×${film.height}@${film.fps} · ${film.frameCount} 帧${film.profileId ? ` · 档位 ${film.profileId}` : ''}`,
     '闸门：',
-    ...GATES.map(g => `  ${GATE_LABEL[g].padEnd(14)} ${gates[g].required ? '必审' : '可选'}  ${STATE_LABEL[gates[g].state] || gates[g].state}${gates[g].at ? `  ${gates[g].at}` : ''}${gates[g].quote ? `  「${gates[g].quote}」` : ''}${['stale', 'rejected'].includes(gates[g].state) && gates[g].reason ? `  ${gates[g].reason}` : ''}`),
+    ...GATES.map(g => `  ${GATE_LABEL[g].padEnd(14)} ${watched(g) ?? `${gates[g].required ? '必审' : '可选'}  ${STATE_LABEL[gates[g].state] || gates[g].state}`}${gates[g].at ? `  ${gates[g].at}` : ''}${gates[g].quote ? `  「${gates[g].quote}」` : ''}${['stale', 'rejected'].includes(gates[g].state) && gates[g].reason ? `  ${gates[g].reason}` : ''}`),
     '最近运行：',
     ...['stills', 'animatic', 'build', 'render'].map(k => `  ${k.padEnd(9)} ${latest[k] ? `${latest[k].id}  ${latest[k].status}${latest[k].final ? '（终渲）' : ''}  技术 ${latest[k].technical || '-'}` : '—'}`),
     failedLast ? `最近一次失败：${failedLast.id}（${failedLast.kind}，${failedLast.status}）${failedLast.error?.message ? `：${failedLast.error.message}` : ''}` : null,

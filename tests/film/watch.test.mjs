@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
+import { readWatch } from '../../engine/production/flow.js';
 import { parseIssues, placeIssues } from '../../tools/film/lib/issues.mjs';
 import { frameChanges } from '../../tools/film/lib/media.mjs';
 import { exec } from '../../tools/film/lib/proc.mjs';
@@ -105,6 +106,9 @@ test('旧画面对到新画面：镜头头尾和两版都登记了的事件对�
   assert.equal(at(150, drop(150), []), 136, '新版没登记这个事件，照旧按比例');
   // 事件挪到别的镜头、前后次序反了：不拿来对
   assert.deepEqual([at(150, drop(150), drop(30)), at(200, [{ id: 'a', frame: 120 }, { id: 'b', frame: 200 }], [{ id: 'a', frame: 180 }, { id: 'b', frame: 100 }])], [136, 220]);
+  // 帧率换算以后，毛病的帧号会正好落在镜头末尾外面，一帧的镜头头尾会变成同一帧：前一种算最后一帧，后一种算第一帧
+  assert.deepEqual([at(240, drop(150), drop(118)), at(300, drop(150), drop(118))], [239, 239]);
+  assert.deepEqual([frameMap({ in: 5, out: 5 }, { in: 8, out: 20 })(5), frameMap({ in: 5, out: 9 }, { in: 8, out: 8 })(6)], [8, 8]);
 });
 
 test('动作最大的一刻：整幅画面一起变暗（结尾淡出）不算动作', { skip }, async () => {
@@ -215,6 +219,31 @@ test('答卷不合格逐条退回，没交第一遍拿不到第二遍；看完�
   s.refused('contract.answers-stale', 'answer', '--file', kept);
 });
 
+test('画风参照只收作品目录里的图：需求里写了却在外面的，提醒是哪张、拷进来；认可过的样张也不许指到外面，后来删掉的不算', { skip }, async () => {
+  const s = setup(), secret = path.join(path.dirname(s.real), 'tmp-outside', 'secret.png'), brief = path.join(s.dir, 'brief.md');
+  fs.mkdirSync(path.dirname(secret), { recursive: true });
+  fs.writeFileSync(secret, '外面的');
+  fs.writeFileSync(path.join(s.dir, 'ref.png'), '里面的');
+  fs.writeFileSync(brief, fs.readFileSync(brief, 'utf8').replace('## 画风\n', `## 画风\n\n参考 ref.png 和 ${secret}\n`));
+  const stills = s.run({ job: 'stills', at: [30] }), still = n => path.join(stills.dir, 'stills', n);
+  fs.mkdirSync(still(''));
+  for (const n of ['S2.png', 'gone.png']) fs.writeFileSync(still(n), '样张');
+  let leaked = true;
+  try { fs.symlinkSync(secret, still('leak.png')); } catch { leaked = false; /* Windows 没开权限时建不了软链 */ }
+  assert.equal(runCli(['review', 'approve', 'look', s.rel, '--run', stills.id, '--quote', '就这个画风', ...SAID]).code, 0);
+
+  await fsRetryRm(still('gone.png'), { force: true });
+  const r = s.run({ job: 'build' }), { warnings } = s.review('watch', '--run', r.id).json;
+  assert.deepEqual(warnings.map(x => x.code), ['style-ref-unusable']);
+  assert.ok(warnings[0].message.includes(secret) && !warnings[0].message.includes('ref.png'), warnings[0].message);
+  assert.match(warnings[0].message, /拷进作品目录/);
+  assert.equal(warnings[0].message.includes('stills/leak.png'), leaked, '认可过的样张给不出去，也要说');
+  assert.doesNotMatch(warnings[0].message, /gone\.png/, '删掉的本来就给不了，没有图可拷');
+  s.good('answer', '--file', s.fill(r, 'first'));
+  const style = path.join(ROOT, read(path.join(r.dir, 'work/watch.json')).dir, 'second/style');
+  assert.deepEqual(fs.readdirSync(style).map(f => fs.readFileSync(path.join(style, f), 'utf8')), ['样张', '里面的']);
+});
+
 test('标「改了」要有新画面：没重出、只改说明、拿工作版对动态预演都不收；声音只对说声音的毛病算数', { skip }, () => {
   const s = setup(), first = s.run();
   s.watch(first, a => { s.say(a, 'S2', 4, { frame: 30 }); s.say(a, 'S3', 3); s.say(a, 'S3', 4); });
@@ -233,6 +262,42 @@ test('标「改了」要有新画面：没重出、只改说明、拿工作版�
   assert.equal(s.good(...fixed('W2')).settles[0].changed, 'sound');
   s.refused('contract.settle-unchanged', ...fixed('W1'));
   assert.equal(s.good('settle', 'W1', '--as', 'not-a-problem', '--note', '断口在下一镜').next.includes('W1'), false);
+});
+
+test('只给还开着的毛病记着落：已经有着落的不再收，说清楚现在是什么状态；负责人改口说不改，随时记得上', { skip }, () => {
+  const s = setup();
+  s.watch(s.run(), a => { s.say(a, 'S3', 4); s.say(a, 'S2', 4, { frame: 30 }); s.say(a, 'S3', 8); });
+  const settle = { fixed: id => [id, '--as', 'fixed', '--note', '重做了'], no: id => [id, '--as', 'not-a-problem', '--note', '故意的'], keep: id => [id, '--as', 'keep', '--quote', '那条不改了', ...SAID] };
+  const closed = (id, state, ...as) => { for (const k of as) assert.ok(s.refused('contract.issue-closed', 'settle', ...settle[k](id)).message.includes(`${id} 已经有着落了：${state}`), `${id} ${k}`); };
+  s.run({ picture: { S3: 'b' } });
+  s.good('settle', ...settle.fixed('W1,W3'));   // 参考意见开着的也可以记
+  s.good('settle', ...settle.no('W2'));
+  s.run({ picture: { S2: 'c', S3: 'c' } });   // 又改过、又重出了，也不用再记一次
+  for (const id of ['W1', 'W3']) closed(id, '改了，等确认', 'fixed', 'no');
+  closed('W2', '解释过，不是毛病', 'fixed', 'no');
+  s.good('settle', ...settle.keep('W1,W2'));
+  for (const id of ['W1', 'W2']) closed(id, '负责人说不改', 'fixed', 'no', 'keep');
+});
+
+test('任务里列过的旧毛病：写明答题时不算它，忘了的，退回时说清改哪边；小样那一行写由看片把关、看过没有', { skip }, () => {
+  const s = setup(), first = s.run(), row = () => runCli(['status', s.rel]).stdout.split('\n').find(l => l.includes('动态预演'));
+  const task = (r, stage) => fs.readFileSync(path.join(ROOT, read(path.join(r.dir, 'work/watch.json')).dir, stage, 'task.md'), 'utf8');
+  assert.match(row(), /看片把关 +还没有人看过/);
+  s.watch(first, a => s.say(a, 'S3', 4));
+  assert.match(row(), /看片把关 +有人看过/);
+  s.good('settle', 'W1', '--as', 'not-a-problem', '--note', '断口在下一镜');
+  const next = s.run({ picture: { S2: 'b' } });
+  s.good('watch', '--run', next.id);
+  assert.match(task(next, 'first'), /画面底边要是有一条带刻度的线，那是试看版用来标时间的/);
+  s.good('answer', '--file', s.fill(next, 'first'));
+  assert.match(task(next, 'second'), /已经有结论的，不用再提\n\n逐镜答题时不算它们：那一题只有这里的毛病，就答「是」/);
+  assert.match(s.refused('contract.answers-incomplete', 'answer', '--file', s.fill(next, 'second', a => { a.shots[2].answers[4] = '否'; })).message, /只有任务里列过的旧毛病，就改答「是」/);
+  const final = s.run({ job: 'build', final: true });
+  s.good('watch', '--run', final.id);
+  assert.doesNotMatch(task(final, 'first'), /刻度/, '正式版上没有那条线，有了就是毛病');
+  assert.equal(runCli(['review', 'reject', 'animatic', s.rel, '--quote', '第三镜太暗', '--issues', 'S3: 太暗', ...SAID]).code, 0);
+  assert.match(row(), /「第三镜太暗」/, '负责人自己说过话的，照旧显示他的话');
+  assert.doesNotMatch(row(), /看片把关/);
 });
 
 test('换个档位、编码、声音重出一版不能当「改了」的凭据；那一版带了选项，重出也要带', { skip }, () => {
@@ -284,6 +349,54 @@ test('和原来那一版没法比的，照写的记，但要先有人看过才�
     s.watch(now, a => { Object.assign(a.rechecks[0], { answer, why: '两边一样' }); });
     assert.equal(flow().issues[0].state, state, what);
   }
+});
+
+test('那一版的运行记录在、却坏了：说清楚坏的是哪个文件，不当成没法比放过去', { skip }, () => {
+  const s = setup(), first = s.run();
+  s.watch(first, a => s.say(a, 'S3', 4));
+  const seen = s.run({ job: 'stills', at: [100] });
+  assert.equal(runCli(['review', 'reject', 'look', s.rel, '--run', seen.id, '--quote', '第三镜太暗', '--issues', 'S3: 太暗', ...SAID]).code, 0);
+  const again = s.run({ picture: { S3: 'b' } });
+  s.run({ job: 'stills', picture: { S3: 'b' }, at: [100] });
+  for (const [id, r, name, hollow] of [['W1', first, 'run.json', '[]'], ['W1', again, 'run.json', '{}'], ['H1', seen, 'frames.json', '{"frames":[{}]}']]) {
+    const file = path.join(r.dir, name), was = fs.readFileSync(file, 'utf8');
+    for (const text of [was.slice(0, 9), hollow]) {   // 写到一半断了的；读得出、里面却空了的
+      fs.writeFileSync(file, text);
+      const { message } = s.refused('contract.run-record-broken', 'settle', id, '--as', 'fixed', '--note', '重做了');
+      assert.ok(message.includes(`${r.id}/${name} 坏了`), message);
+    }
+    fs.writeFileSync(file, was);
+  }
+  // 出片命令写的记录有结果、却没有镜头表：是坏了，不因为它写着命令就放过
+  const whole = path.join(again.dir, 'run.json'), was = fs.readFileSync(whole, 'utf8');
+  fs.writeFileSync(whole, JSON.stringify({ ...JSON.parse(was), command: 'film build', expected: {} }));
+  assert.match(s.refused('contract.run-record-broken', 'settle', 'W1', '--as', 'fixed', '--note', '重做了').message, /run\.json 坏了/);
+  fs.writeFileSync(whole, was);
+  // 直接敲底层渲染命令调过画面，那份记录本来就没有镜头表：不是坏了
+  const hand = path.join(s.real, 'out/20261228-180000-abcdef12');
+  fs.mkdirSync(hand);
+  fs.writeFileSync(path.join(hand, 'run.json'), JSON.stringify({ kind: 'render-run', command: 'engine/render/film.mjs', status: 'passed', expected: { frames: 192 } }));
+  assert.deepEqual(s.good('settle', 'W1,H1', '--as', 'fixed', '--note', '重做了').settles.map(x => x.changed), ['picture', 'picture'], '修好就能记');
+});
+
+test('看片登记缺了字段，当没打包过：看状态、交答卷都照常说下一步，再打包就好', { skip }, async () => {
+  const s = setup(), r = s.run(), file = path.join(r.dir, 'work/watch.json');
+  s.good('watch');
+  const had = read(file), answers = s.fill(r, 'first');
+  assert.deepEqual(readWatch(r.dir), had);
+  const later = { ...had, stage: 'second', first: { shots: [], retell: '讲了一遍', unclear: [] }, second: { asked: [], rechecks: [], gone: [] } };
+  fs.writeFileSync(file, JSON.stringify(later));
+  assert.deepEqual(readWatch(r.dir), later);
+  const lost = (s, k) => [k, { ...s, [k]: undefined }], inner = ['first', 'second'].flatMap(at => Object.keys(later[at]).map(k => [`${at}.${k}`, { ...later, [at]: { ...later[at], [k]: undefined } }]));
+  for (const [what, state] of [...['packet', 'dir', 'run', 'kind', 'stage', 'images'].map(k => lost(had, k)), ...['images', 'first', 'second'].map(k => lost(later, k)), ...inner, ['第三遍', { ...had, stage: '第三遍' }]]) {
+    fs.writeFileSync(file, JSON.stringify(state));
+    assert.equal(readWatch(r.dir), null, `少了 ${what}`);
+  }
+  for (const text of ['', '[]', 'null']) { fs.writeFileSync(file, text); assert.equal(readWatch(r.dir), null, text); }
+  assert.match(runCli(['status', s.rel, '--json']).json.data.next, /这一版小样没有人看过，另找一个没参与制作的代理看片/);
+  assert.match(s.refused('contract.answers-stale', 'answer', '--file', answers).hint, /review watch/);
+  assert.notEqual(s.good('watch').packet, had.packet);
+  await fsRetryRm(path.join(ROOT, had.dir), { recursive: true, force: true });   // 登记换成新的了，原来那份材料收尾时认不出来
 });
 
 test('返修到头：正式版看过三次还没确认改好的，只认负责人的话；负责人没说到的那几条，之后也不能由助手说不是毛病', { skip }, () => {
@@ -347,7 +460,10 @@ test('复看：新旧两版左右并排；看不出区别就重新打开，再�
   const st = read(path.join(second.dir, 'work/watch.json')), [pair] = st.second.rechecks;
   assert.equal(pair.file, 'pairs/W1.jpg');
   assert.ok(fs.existsSync(path.join(ROOT, st.dir, 'second', pair.file)));
-  assert.doesNotMatch(fs.readFileSync(path.join(ROOT, st.dir, 'second/task.md'), 'utf8'), /新|旧图|改过的那/, '不说哪边是新的');
+  const asked = fs.readFileSync(path.join(ROOT, st.dir, 'second/task.md'), 'utf8');
+  assert.doesNotMatch(asked, /新|旧图|改过的那/, '不说哪边是新的');
+  assert.match(asked, /这里列着的不用再写进 issues，逐镜答题时也不算它们/);
+  assert.match(s.refused('contract.answers-incomplete', 'answer', '--file', s.fill(second, 'second', a => { a.shots[2].answers[4] = '否'; })).message, /只有任务里列过的旧毛病，就改答「是」/);
   assert.match(s.refused('contract.answers-incomplete', 'answer', '--file', s.fill(second, 'second', a => { a.rechecks[0].answer = '看不出区别'; })).message, /W1 答了「看不出区别」，没写为什么/);
   const done = s.good('answer', '--file', s.fill(second, 'second', a => { Object.assign(a.rechecks[0], { answer: '看不出区别', why: '两边的断口一样毛' }); }));
   assert.deepEqual(done.rechecks, [{ id: 'W1', ok: false, how: '修前修后并排', why: '两边的断口一样毛' }]);

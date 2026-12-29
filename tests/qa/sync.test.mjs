@@ -63,6 +63,22 @@ test('准点处有清楚的一下就认它，旁边更响的脚步不算它错�
   assert.equal(findOnset(synth({ hits: [step, { ...bell, amp: 0.7 }] }), SR, 1.0, ok).louder, undefined);
 });
 
+test('准点处那一下抬升满 12 分贝才先认它：11.9 分贝、旁边有 30 分贝的，判的还是旁边那一下', () => {
+  const ok = { okEarly: 0.0104, okLate: 0.0417 }, step = { at: 0.91, amp: 0.0168, freq: 3000, len: 0.02 };
+  const at = (amp, ...more) => findOnset(synth({ noise: 0.0001, pad: 0.05, hits: [...more, { at: 1.0, amp, freq: 2000, attack: 0.002 }] }), SR, 1.0, ok);
+  const faint = 0.00117, clear = 0.00124;
+  assert.deepEqual([at(faint).riseDb, at(clear).riseDb], [11.9, 12.4], '旁边没有别的声音时，准点处这两下要落在门槛两边，例子才有意义');
+  const wrong = at(faint, step), right = at(clear, step);
+  assert.ok(Math.abs(wrong.t - 0.91) <= 0.002 && wrong.riseDb > 30, JSON.stringify(wrong));
+  assert.ok(Math.abs(right.t - 1.0) <= 0.002 && Math.abs(right.louder.t - 0.91) <= 0.002, JSON.stringify(right));
+});
+
+test('一样响的连敲两下、事件登记在第二下：它被第一下的余音垫着，抬升只有第一下的零头，也算准', () => {
+  const knock = { amp: 0.4, freq: 900, len: 0.15, attack: 0.002 };
+  const on = findOnset(synth({ hits: [{ ...knock, at: 0.91 }, { ...knock, at: 1.0 }] }), SR, 1.0, { okEarly: 0.0104, okLate: 0.0417 });
+  assert.ok(Math.abs(on.t - 1.0) <= 0.002 && on.riseDb < 0.25 * on.louder.riseDb, JSON.stringify(on));
+});
+
 test('准点处有大小两声：都准时，不提醒另有更响的', () => {
   const ok = { okEarly: 0.0104, okLate: 0.0417 }, on = findOnset(synth({ hits: [{ at: 1.0, amp: 0.01, freq: 800, attack: 0.002 }, { at: 1.03, amp: 0.9, freq: 3000, len: 0.02 }] }), SR, 1.0, ok);
   assert.ok(on.t >= 0.99 && on.t <= 1.0417, JSON.stringify(on));

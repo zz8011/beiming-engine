@@ -111,7 +111,7 @@ films/<名字>/
 - `style { id, version, lock, baseline }`、`audio`、`deliveries`、`assets`、`credits`、`aigc`（含 AI 生成画面时写明，D11）、`gates`。不要加没有消费者的时间字段。
 
 **页面约定 v1**（附录 C5；模版的 `main.js` 已兑现）
-- `window.DUR` = frameCount ÷ fps；`window.FPS`；`window.render(t)` 确定；`window.READY`；`window.TEXTS(t)` → `[{ id, text, box: [x, y, w, h], alpha, font }]`；另给 `window.TIMELINE`（镜头表与事件表，单位：帧）。
+- `window.DUR` = frameCount ÷ fps；`window.FPS`；`window.render(t)` 确定；`window.READY`；`window.TEXTS(t)` → `[{ id, text, box: [x, y, w, h], alpha, font }]`（自己一笔笔画的字、贴上来的字图不写 `font`，写 `drawn: true`）；另给 `window.TIMELINE`（镜头表与事件表，单位：帧）。
 - 渲染器注入的 `window.__RENDER.fps` 与 film.json 不一致时页面直接报错（一拍二会变成 2、3 帧交替）；画幅比不对也报错，不偷偷拉伸。
 - 禁止：渲染路径里用 `Math.random`、`Date.now`、`performance.now`；渲染时读回 GPU 画布；访问外网。随机一律 `mulberry(种子)`，按固定顺序取数。
 

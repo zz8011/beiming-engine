@@ -415,7 +415,7 @@ export function validateFilm(input, opts = {}) {
     err('fonts-invalid', 'fonts', 'fonts 必须是 [{ family, source, ... }] 数组');
   }
   if (f.texts !== undefined && (!Array.isArray(f.texts) || f.texts.some(item => !isObj(item) || !isStr(item.id) || typeof item.text !== 'string' || !isStr(item.font)))) {
-    err('texts-invalid', 'texts', 'texts 必须是 [{ id, text, font, ... }] 数组', '一条没写 font：补上 fonts 里登记的那个 family。不用字体、自己一笔笔画出来的字不登记在这里（整部都是就写 []），只在页面的 words 里报');
+    err('texts-invalid', 'texts', 'texts 必须是 [{ id, text, font, ... }] 数组', '一条没写 font：补上 fonts 里登记的那个 family。不用字体、自己一笔笔画出来的字不登记在这里（整部都是就写 []），只在页面的 words 里报，写上 drawn: true');
   }
   if (f.standalone !== undefined && !isObj(f.standalone)) {
     err('standalone-invalid', 'standalone', 'standalone 必须是对象');

@@ -18,6 +18,12 @@ except ImportError:
     HAS_PIL = False
 
 
+def picture(path):
+    """读一张图就把文件关掉：Windows 上还开着的文件删不掉，临时目录收不了尾。"""
+    with Image.open(path) as im:
+        return im.copy()
+
+
 @unittest.skipUnless(HAS_PIL, '缺少 Pillow')
 class WatchSheetsTests(unittest.TestCase):
     def draw(self, tmp, sizes, even, strip):
@@ -30,7 +36,7 @@ class WatchSheetsTests(unittest.TestCase):
         n = cs.watch_sheets({'sheets': [{'out': str(out), 'shot': 'S1', 'frames': [7, 7], 'code': 'AB34', 'cells': cells, 'crop': cells[0],
                                          'even': cells[:1] * even, 'strip': cells[:1] * strip}]})
         self.assertEqual(n, (1, 0))
-        return Image.open(out)
+        return picture(out)
 
     def test_wide_two_by_two_tall_four_in_a_row(self):
         with tempfile.TemporaryDirectory(prefix='watch-sheet-') as tmp:
@@ -52,9 +58,9 @@ class WatchSheetsTests(unittest.TestCase):
             self.assertEqual(cs.watch_sheets({'pairs': [{'out': str(out), 'id': 'W1', 'code': 'KM48', 'left': {'file': str(a), 'strip': []}, 'right': {'file': str(b), 'strip': []},
                                                          'page': {'left': str(Path(tmp) / 'l.jpg'), 'right': str(Path(tmp) / 'r.jpg')}}]}), (0, 1))
             for name in ('l.jpg', 'r.jpg'):   # 给送审页的两张：只有画面，没有上面那行字和码
-                self.assertEqual(Image.open(Path(tmp) / name).size, (800, 450 + 8))
-            self.assertLess(abs(Image.open(Path(tmp) / 'r.jpg').getpixel((400, 200))[0] - 90), 6)
-            im = Image.open(out)
+                self.assertEqual(picture(Path(tmp) / name).size, (800, 450 + 8))
+            self.assertLess(abs(picture(Path(tmp) / 'r.jpg').getpixel((400, 200))[0] - 90), 6)
+            im = picture(out)
             self.assertEqual(im.size, (1624, 44 + 450 + 8))
             row = [im.getpixel((x, 250))[0] for x in range(300, 340)]
             self.assertLess(max(row) - min(row), 30, '大图先缩到小图那么大：细节多的一边不占便宜')

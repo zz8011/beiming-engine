@@ -183,8 +183,13 @@ test('出了两个档位的正式版：每个档位各看各的、各给负责�
   assert.match(s.status().next, new RegExp(`^把成片给负责人看.*--run ${master.runId}`));
   approve(master);
   assert.equal(s.status().next, null);
-  s.settle([{ id: 'W1', as: 'fixed', note: '顺手改了', run: s.run('build'), changed: 'picture' }]);
-  assert.deepEqual(lines().map(x => x[2]), ['之后又改过，要重出', '之后又改过，要重出']);
+  const fix = id => s.settle([{ id, as: 'fixed', note: '改了', run: s.run('build'), changed: 'picture' }]);
+  fix('W1');
+  assert.equal(s.status().next, null, '负责人都认可了，顺手改一条参考意见，不用再出一遍');
+  s.add({ gate: 'look', decision: 'reject', ...said('整体再亮一点'), issues: [{ id: 'H1', scope: 'film', problem: '整体再亮一点', priority: 'P1' }] });
+  s.look();
+  fix('H1');
+  assert.deepEqual(lines().map(x => x[2]), ['之后又改过，要重出', '之后又改过，要重出'], '负责人的话，在哪一关说的都算');
   assert.match(s.status().next, /^正式出片：beiming film build \S+ --final$/);
   s.watch('final', s.final());
   assert.match(s.status().next, /^正式出片：beiming film build \S+ --final --profile master-1080p24$/);
@@ -197,6 +202,8 @@ test('两个档位只看过一个就改了：另一个那一版已经过时，�
   s.final(master);
   s.watch('final', web, [wrong('W1')]);
   fix('W1');
+  s.watch('work', s.run('build'), [], [{ id: 'W1', ok: false }]);   // 中间拿工作版又看过一次，还没好
+  fix('W1');
   assert.match(s.status().next, /^正式出片：\S+ film build \S+ --final$/);
   s.watch('final', s.final(), [], [{ id: 'W1', ok: true }]);
   assert.match(s.status().next, new RegExp(`^正式出片：.* --profile ${master}$`));
@@ -207,6 +214,30 @@ test('两个档位只看过一个就改了：另一个那一版已经过时，�
   s.watch('final', s.final(), [], [{ id: 'W2', ok: false }]);
   assert.match(s.status().blocks.final.message, /正式版看了 3 次，还有 1 条毛病没确认改好，要负责人定/);
 }, flowFilm({ deliveries: ['web-1080p24', 'master-1080p24'] })));
+
+test('正式版没人看过，记一句「改了」不能让它过时、跳过看片直接重出：只有正式版上看出来的、负责人提的才算', () => {
+  const two = flowFilm({ deliveries: ['web-1080p24', 'master-1080p24'] });
+  const prepare = (s, issues) => {
+    s.look();
+    s.watch('work', s.run('build'), issues);
+    const fix = id => s.settle([{ id, as: 'fixed', note: '改了', run: s.run('build'), changed: 'picture' }]);
+    fix('W1');
+    return { fix, web: s.final(), master: s.final('master-1080p24'), unseen: profile => /还没有人看过/.test(s.status({ profile }).blocks.final?.message) };
+  };
+  using(s => {
+    const { fix, web, unseen } = prepare(s, [wrong('W1'), wrong('W2', { priority: 'P2', certain: false })]);
+    for (const id of ['W2', 'W1']) { fix(id); assert.ok(unseen('web-1080p24') && unseen('master-1080p24'), `${id} 是小样上看出来的`); }
+    s.watch('final', web, [wrong('W3', { priority: 'P2', certain: false })], [{ id: 'W1', ok: true }]);
+    fix('W3');
+    assert.ok(unseen('master-1080p24'), 'W3 是参考意见');
+  }, two);
+  using(s => {   // 小样上提的，正式版上再看还没好：和正式版上看出来的一样算，另一个档位那一版不用再看
+    const { fix, web } = prepare(s, [wrong('W1')]);
+    s.watch('final', web, [], [{ id: 'W1', ok: false }]);
+    fix('W1');
+    assert.equal(s.status({ profile: 'master-1080p24' }).blocks.final, null);
+  }, two);
+});
 
 test('删了镜头才算改好的，镜头又加回来，毛病跟着回来', () => using(s => {
   s.watch('work', s.run('build'), [wrong('W1')]);

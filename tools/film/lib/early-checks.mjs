@@ -51,12 +51,19 @@ export async function pageTexts(exec, { filmFile, pageDir, size, profile, offscr
   // 每秒抽 6 帧：十秒的片子十秒左右查完
   const step = Math.max(1, Math.round(fps / 6));
   const run = n => qaChecks(exec, ['texts', '--film', filmFile, '--page', pageDir, '--size', `${size[0]}x${size[1]}`, '--step', String(n), ...(offscreen ? ['--offscreen'] : []), ...profileArgs(profile)], o);
-  let checks = await run(step);
-  // 抽帧量的停留时长会差几帧：一有会拦的或时长问题就逐帧重查，说的数和成片质检一样，也不会因为抽帧误拦
-  const recheck = checks?.some(c => c.id !== 'page' && (c.findings || []).some(f => f.status === 'fail' || (c.id === 'texts.duration' && f.status === 'warn')));
-  if (step > 1 && recheck) checks = (await run(1)) ?? checks;
-  return checks && [...findingsOf(checks, skipPageText), ...checks.flatMap(c => (c.findings || []).filter(unmeasured)
-    .map(f => ({ level: 'info', check: c.id, message: `${f.message}，够不够要到成片质检才知道` })))];
+  let checks = await run(step), rough = step > 1;
+  // 抽帧量的停留时长会差几帧：有会拦的、或者过了下限却没超出这点误差的，才逐帧重查，说的数和成片质检一样，不误拦也不漏说。
+  // 只是提醒的不重查：重的片子一帧要一百多毫秒，十秒的片子会白等一分多钟，而且每查一次等一次
+  const near = c => c.id === 'texts.duration' && (c.evidence?.rows || []).some(r => r.opaqueSec >= r.needSec && r.opaqueSec - r.needSec < (step - 1) / fps);
+  if (rough && checks?.some(c => c.id !== 'page' && (near(c) || (c.findings || []).some(f => f.status === 'fail')))) {
+    const exact = await run(1);
+    if (exact) { checks = exact; rough = false; }
+  }
+  if (!checks) return checks;
+  const found = findingsOf(checks, skipPageText);
+  return [...found, ...checks.flatMap(c => (c.findings || []).filter(unmeasured)
+    .map(f => ({ level: 'info', check: c.id, message: `${f.message}，够不够要到成片质检才知道` }))),
+    ...(rough && found.some(f => f.check === 'texts.duration') ? [{ level: 'info', check: 'texts.duration', message: `停留时长的准数（上面是隔 ${step} 帧量的，最多差 ${(step / fps).toFixed(1)} 秒）到成片质检才有` }] : [])];
 }
 
 /** D 路线场景里的字：不看像素能查的几项（停留、安全区、出画、行首行尾）。
@@ -88,21 +95,29 @@ const eventArgs = ctx => {
   return !ctx.film.events.length && fs.existsSync(file) ? ['--events', file] : [];
 };
 
+const filmFileOf = ctx => ctx.filmEffective?.path || path.join(ctx.film.dir, 'film.json');
+/** 声画拿混音本身查：小样里的声音压得狠，压在门槛边上的起音会翻过来，说「会被拦」，整片却没事。 */
+const soundChecks = (ctx, wav) => qaChecks(ctx.exec, ['sync', wav, '--film', filmFileOf(ctx), ...eventArgs(ctx), ...profileArgs(ctx.profile)], ctx.signal ? { signal: ctx.signal } : {});
+
 /** 出整片：混音做完就查声画，有会被拦的当场停下，不等画面渲完。跳过成片质检的两种情况这里也跳过。 */
 export async function soundPrecheck(ctx, wav) {
   if (ctx.kind !== 'build' || ctx.opts.noQa || ctx.sizeWork || !wav || !fs.existsSync(wav)) return;
-  const checks = await qaChecks(ctx.exec, ['sync', wav, '--film', ctx.filmEffective?.path || path.join(ctx.film.dir, 'film.json'), ...eventArgs(ctx), ...profileArgs(ctx.profile)], ctx.signal ? { signal: ctx.signal } : {});
+  const checks = await soundChecks(ctx, wav);
   const { fail: bad = [], warn: notes = [] } = Object.groupBy(checks ? findingsOf(checks) : [], f => f.level);
   for (const f of notes) ctx.warn('sound-picture-look', f.message);   // 成片质检只说有几条要留意，这里逐条说
   if (bad.length) ctx.fail(4, 'sound-picture-sync', `声音和画面没对上，画面没有接着渲：${bad.map(f => f.message).join('；')}`, `改完先跑 beiming film mix ${ctx.film.relDir} 单独查声音`);
 }
 
-/** 小样的画面异常和声画。半分辨率下边缘线、露底的位置和成片对不上（只是给人看的提醒），不在小样里报。 */
-export async function animaticPicture(ctx, { sync }) {
-  const skip = ['delivery', 'texts', 'plates', 'projection', 'layer-a', 'sweep', ...(sync ? [] : ['sync'])];
-  const checks = await qaChecks(ctx.exec, ['report', ctx.art.animatic, '--film', ctx.filmEffective?.path || path.join(ctx.film.dir, 'film.json'),
-    '--skip', skip.join(','), '--no-sheet', '--out', path.join(ctx.run.work, 'forecast'), ...(sync ? eventArgs(ctx) : []), ...profileArgs(ctx.profile)]);
-  return checks && findingsOf(checks.filter(c => /^(visual|sync)\./.test(c.id)), c => c.id === 'visual.edge-line' || c.id === 'visual.edge-clear');
+/** 小样的画面异常。半分辨率下边缘线、露底的位置和成片对不上（只是给人看的提醒），不在小样里报。 */
+export async function animaticPicture(ctx) {
+  const checks = await qaChecks(ctx.exec, ['report', ctx.art.animatic, '--film', filmFileOf(ctx),
+    '--skip', 'delivery,texts,plates,projection,layer-a,sweep,sync', '--no-sheet', '--out', path.join(ctx.run.work, 'forecast'), ...profileArgs(ctx.profile)]);
+  return checks && findingsOf(checks.filter(c => c.id.startsWith('visual.')), c => c.id === 'visual.edge-line' || c.id === 'visual.edge-clear');
+}
+/** 小样的声画。没有混音就没得查。 */
+export async function animaticSound(ctx, wav) {
+  const checks = wav && fs.existsSync(wav) ? await soundChecks(ctx, wav) : null;
+  return checks && findingsOf(checks);
 }
 
 export function forecastText(found, looked) {

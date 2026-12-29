@@ -23,7 +23,7 @@ const familyKey = family => family.trim().toLowerCase();
 export function assertGlyphCoverage(texts, registeredGlyphSets = []) {
   const missing = new Set();
   for (const item of Array.isArray(texts) ? texts : [texts]) {
-    const text = typeof item === 'string' ? item : item?.alpha <= 0 ? '' : item?.text;
+    const text = typeof item === 'string' ? item : item?.alpha <= 0 || item?.drawn === true ? '' : item?.text;
     for (const ch of text ?? '') {
       if (!invisible.test(ch) && !registeredGlyphSets.some(set => set.has(ch.codePointAt(0)))) missing.add(ch);
     }

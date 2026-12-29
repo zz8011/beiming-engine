@@ -17,7 +17,7 @@
 按键：空格 / K 播放暂停 · ← → 逐帧（会暂停）· Shift + ← → 上一个 / 下一个切点 · Home / End · M 静音 · F 全屏 · I 片子信息。
 进度条下方是镜头分段与切点；右下角是时间码（时:分:秒:帧）与帧号——审片意见按帧号或时间写（beiming film review … --issues "72: …；00:47 …"）。
 送审：--meta 里有 review 段的（走看片流程的作品，tools/film/lib/review-page.mjs 写），旁边多一栏：谁看过这一版、还有什么要自己定；
-  点一条就停在那一帧。手机上排在视频下面，视频留在屏幕顶上。没有 review 段的页面不变。
+  点一条就停在那一帧。手机上排在视频下面，视频留在屏幕顶上。没有 review 段的页面不变。修前修后的图（pairs）只收输出页同一个文件夹里的 JPG。
 退出码：0 成功；1 读写失败；2 用法错误；3 缺 ffprobe 且没有别的画幅来源。出错只打印一行原因。stdout / stderr 一律 UTF-8。
 ffprobe 认环境变量 FFPROBE（与 tools/env/lib/ffmpeg.mjs 同一口径）。
 """
@@ -26,6 +26,7 @@ import base64
 import html
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -91,6 +92,22 @@ def read_film(arg):
     return out
 
 
+def positive(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and 0 < v < float('inf')
+
+
+def picture(folder, name):
+    """修前修后的一张图 → 内嵌地址（页面单独拿走也看得到）。只收页面那个文件夹里的 JPG：清单里写绝对路径、../、指到外面的软链，都不能把别处的文件带进网页。"""
+    try:
+        f = (folder / name).resolve()
+        data = f.read_bytes() if f.is_relative_to(folder.resolve()) and f.is_file() else b''
+    except Exception:
+        data = b''
+    if not data.startswith(b'\xff\xd8\xff'):
+        die(f'修前修后的图 {name} 用不了：要是 {folder} 里读得到的 JPG', 2)
+    return 'data:image/jpeg;base64,' + base64.b64encode(data).decode('ascii')
+
+
 def strict_parser(**kw):
     """命令约定库（tools/lib/cli.py）的严格解析器：中文报错、不接受选项缩写；--help 打印本文件开头的说明（中文）。"""
     sys.path.insert(0, str(Path(__file__).resolve().parent / 'lib'))
@@ -148,19 +165,23 @@ def main(argv):
         meta.update({k: v for k, v in m.items() if v is not None})
     if a.title:
         meta['title'] = a.title
+    if 'fps' in meta and not positive(meta['fps']):
+        die(f'帧率 fps 要写成正数，现在写的是 {meta["fps"]!r}', 2)
+    if 'frames' in meta and not (positive(meta['frames']) and isinstance(meta['frames'], int)):
+        die(f'总帧数 frames 要写成正整数，现在写的是 {meta["frames"]!r}', 2)
 
     pr = probe(src)
     if pr:
         meta['width'], meta['height'], dur, pfps = pr
         if dur > 0:
             meta['duration'] = dur
-        if not meta.get('fps') and pfps > 0:
+        if 'fps' not in meta and pfps > 0:
             meta['fps'] = round(pfps, 3)
     for k in ('width', 'height', 'duration'):
-        if not (isinstance(meta.get(k), (int, float)) and meta[k] > 0):
+        if not positive(meta.get(k)):
             die(f'不知道视频的{ {"width": "宽", "height": "高", "duration": "时长"}[k] }：ffprobe 读不出 {src.name}，--meta / --film 里也没有（装 FFmpeg 或传 --film）', 3)
-    meta['fps'] = meta.get('fps') or 24
-    meta.setdefault('frames', round(meta['duration'] * meta['fps']))
+    meta.setdefault('fps', 24)
+    meta.setdefault('frames', max(1, round(meta['duration'] * meta['fps'])))
     meta['title'] = str(meta.get('title') or src.stem)
     shots = [s for s in (meta.get('shots') or []) if isinstance(s, dict) and isinstance(s.get('in'), int) and isinstance(s.get('out'), int)]
     meta['shots'] = shots
@@ -180,18 +201,15 @@ def main(argv):
         reel = ''
         video_src = os.path.relpath(src.resolve(), dst.resolve().parent).replace(os.sep, '/')
 
-    try:
-        for p in (meta.get('review') or {}).get('pairs', []):   # 修前修后的图总是内嵌：页面单独拿走也看得到
-            for k in ('before', 'after'):
-                p[k] = 'data:image/jpeg;base64,' + base64.b64encode((dst.parent / p[k]).read_bytes()).decode('ascii')
-    except OSError as e:
-        die(f'读不了修前修后的图：{e}', 1)
+    for p in (meta.get('review') or {}).get('pairs', []):
+        for k in ('before', 'after'):
+            p[k] = picture(dst.parent, p.get(k))
     public = {k: meta.get(k) for k in ('title', 'film', 'run', 'kind', 'final', 'profile', 'fps', 'frames', 'width', 'height', 'duration', 'shots', 'cuts', 'aigc', 'review')}
-    page = (HTML.replace('__TITLE__', html.escape(meta['title']))
-            .replace('__W__', str(int(meta['width']))).replace('__H__', str(int(meta['height'])))
-            .replace('__META__', json.dumps(public, ensure_ascii=False).replace('</', '<\\/'))
-            .replace('__SRCATTR__', f' src="{html.escape(video_src, quote=True)}"' if video_src else '')
-            .replace('__B64__', reel))
+    # < 和 > 都写成编码：文字里的 </script>、<!-- 会让浏览器在错的地方结束这段脚本
+    slots = {'TITLE': html.escape(meta['title']), 'W': str(int(meta['width'])), 'H': str(int(meta['height'])),
+             'META': json.dumps(public, ensure_ascii=False).replace('<', '\\u003c').replace('>', '\\u003e'),
+             'SRCATTR': f' src="{html.escape(video_src, quote=True)}"' if video_src else '', 'B64': reel}
+    page = re.sub(f'__({"|".join(slots)})__', lambda m: slots[m[1]], HTML)   # 一遍填完：填进去的话里碰巧有 __B64__ 这样的字，不会再被填一次
     try:
         dst.parent.mkdir(parents=True, exist_ok=True)
         tmp = dst.with_name(dst.name + '.partial')
@@ -284,7 +302,9 @@ body.review{display:grid;grid-template:"stage notice" auto "stage side" minmax(0
     for (let i = 0; i < s.length; i++) u8[i] = s.charCodeAt(i);
     v.src = URL.createObjectURL(new Blob([u8], { type: 'video/mp4' }));
   }
+  // 拼进 innerHTML 的每个值都要过 esc，数字也一样；图片只认内嵌的
   const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+  const img = (src, alt) => (String(src).startsWith('data:image/') ? `<img src="${esc(src)}" alt="${esc(alt)}">` : '');
   const KIND = { build: '工作版出片', animatic: '动态预演', stills: '风格关键帧', render: '帧段' };
   const kind = M.final ? '终渲' : (KIND[M.kind] || M.kind);
   // 送审页旁边那一栏已经写明是哪一种、谁看过，画面上不再压运行号；要看按 I
@@ -299,8 +319,8 @@ body.review{display:grid;grid-template:"stage notice" auto "stage side" minmax(0
     sh.appendChild(el);
   }
   if (!(M.shots || []).length) sh.style.display = 'none';
-  info.innerHTML = `<b>${esc(M.title)}</b><br>${esc(M.film || '')} ${esc(M.run || '')}<br>${M.width}×${M.height} · ${fps} fps · ${frames} 帧 · ${(frames / fps).toFixed(2)} 秒${M.profile ? ' · ' + esc(M.profile) : ''}`
-    + ((M.shots || []).length ? '<table>' + M.shots.map(s => `<tr><td>${esc(s.id)}</td><td>${s.in}–${s.out - 1}</td><td>${tc(s.in)}</td></tr>`).join('') + '</table>' : '');
+  info.innerHTML = `<b>${esc(M.title)}</b><br>${esc(M.film || '')} ${esc(M.run || '')}<br>${esc([`${M.width}×${M.height}`, `${fps} fps`, `${frames} 帧`, `${(frames / fps).toFixed(2)} 秒`, M.profile].filter(Boolean).join(' · '))}`
+    + ((M.shots || []).length ? '<table>' + M.shots.map(s => `<tr>${[s.id, `${s.in}–${s.out - 1}`, tc(s.in)].map(t => `<td>${esc(t)}</td>`).join('')}</tr>`).join('') + '</table>' : '');
   function tc(f) { const s = Math.floor(f / fps), p = n => String(n).padStart(2, '0'); return `${p(Math.floor(s / 3600))}:${p(Math.floor(s / 60) % 60)}:${p(s % 60)}:${p(f % fps)}`; }
   // 送审那一栏
   const R = M.review;
@@ -308,10 +328,10 @@ body.review{display:grid;grid-template:"stage notice" auto "stage side" minmax(0
     document.body.classList.add('review');
     const notice = document.createElement('header'), side = document.createElement('aside');
     notice.className = 'notice'; side.className = 'side';
-    const line = x => { const t = `<b>${esc(x.where)}</b>${esc(x.text)}${x.more ? `<small>${esc(x.more)}</small>` : ''}`; return `<li>${Number.isInteger(x.frame) ? `<button type="button" class="at" data-frame="${x.frame}">${t}</button>` : `<div class="at">${t}</div>`}</li>`; };
+    const line = x => { const t = `<b>${esc(x.where)}</b>${esc(x.text)}${x.more ? `<small>${esc(x.more)}</small>` : ''}`; return `<li>${Number.isInteger(x.frame) ? `<button type="button" class="at" data-frame="${esc(x.frame)}">${t}</button>` : `<div class="at">${t}</div>`}</li>`; };
     notice.innerHTML = R.head.map(x => `<p${x.warn ? ' class="warn"' : ''}>${esc(x.text)}</p>`).join('');
     side.innerHTML = R.groups.map(g => `<h2>${esc(g.title)}</h2><ul>${g.items.map(line).join('')}</ul>`).join('')
-      + ((R.pairs || []).length ? '<h2>修前修后</h2>' + R.pairs.map(p => `<figure><figcaption>${esc(p.caption)}</figcaption><b>修前</b><img src="${p.before}" alt="修前：${esc(p.caption)}"><b>修后</b><img src="${p.after}" alt="修后：${esc(p.caption)}"></figure>`).join('') : '')
+      + ((R.pairs || []).length ? '<h2>修前修后</h2>' + R.pairs.map(p => `<figure><figcaption>${esc(p.caption)}</figcaption><b>修前</b>${img(p.before, `修前：${p.caption}`)}<b>修后</b>${img(p.after, `修后：${p.caption}`)}</figure>`).join('') : '')
       + ((R.purposes || []).length ? '<h2>看过小样以后又改过的镜头说明</h2>' + R.purposes.map(p => `<dl><dt>${esc(p.shot)} 原来</dt><dd>${esc(p.was)}</dd><dt>${esc(p.shot)} 现在</dt><dd>${esc(p.now)}</dd></dl>`).join('') : '')
       + (R.unchecked ? `<h2>没人查过的</h2><p>${esc(R.unchecked)}</p>` : '');
     side.onclick = e => {
@@ -325,7 +345,7 @@ body.review{display:grid;grid-template:"stage notice" auto "stage side" minmax(0
   const frameNow = () => Math.min(frames - 1, Math.max(0, Math.floor(v.currentTime * fps + 1e-4)));
   const seekFrame = f => { f = Math.min(frames - 1, Math.max(0, f)); v.currentTime = (f + 0.5) / fps; };
   const label = () => { pp.textContent = v.paused ? (v.ended ? '重播' : '播放') : '暂停'; };
-  const draw = () => { const f = frameNow(); fill.style.width = ((v.currentTime / (v.duration || frames / fps)) * 100) + '%'; tm.innerHTML = `<b>${tc(f)}</b> / ${tc(frames)} · F${f}`; };
+  const draw = () => { const f = frameNow(); fill.style.width = ((v.currentTime / (v.duration || frames / fps)) * 100) + '%'; tm.innerHTML = `<b>${esc(tc(f))}</b>${esc(` / ${tc(frames)} · F${f}`)}`; };
   const toggle = () => { if (v.paused) { if (v.ended) v.currentTime = 0; v.play(); } else v.pause(); };
   for (const e of ['play', 'pause', 'ended']) v.addEventListener(e, label);   // 结束后停在最后一帧
   v.addEventListener('timeupdate', draw); v.addEventListener('seeked', draw); v.addEventListener('loadedmetadata', draw);

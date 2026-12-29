@@ -13,13 +13,13 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fsRetryRm } from '../../../core/foundation/atomic-fs.mjs';
-import { styleOf } from '../../../engine/production/brief.js';
+import { fileInside, styleOf } from '../../../engine/production/brief.js';
 import { ONE_OFF, WATCH_FILE, oneOff, remake, whereOf, watchCanJudge } from '../../../engine/production/flow.js';
 import { WATCH_ANSWERS, WATCH_KINDS, WATCH_QUESTIONS } from '../../../engine/production/vocab.js';
 import { EXIT, FilmError } from './exit.mjs';
 import { extractFrames, frameChanges } from './media.mjs';
 import { exec, isolatedEnv } from './proc.mjs';
-import { ROOT, findPython, sha256File } from './repo.mjs';
+import { ROOT, findPython, rel, sha256File } from './repo.mjs';
 import { jobOf, listRuns, writeAtomic } from './rundir.mjs';
 import { onInterrupt } from './session.mjs';
 
@@ -146,20 +146,20 @@ export async function makePacket(film, { id, dir, run }) {
     });
     const codes = shot => Object.fromEntries(sheets.filter(s => s.shot === shot).map(s => [s.file, '']));
     writeJson(path.join(first, 'answers.json'), { format: FORMATS.first, packet, watcher: '', shots: view.shots.map(s => ({ id: s.id, codes: codes(s.id), sees: '' })), retell: '', unclear: [] });
-    fs.writeFileSync(path.join(first, 'task.md'), firstTask(sheets, view.shots, film.fps));
+    fs.writeFileSync(path.join(first, 'task.md'), firstTask(sheets, view.shots, film.fps, kindOfRun(run) === 'animatic'));
   } catch (e) { await fsRetryRm(path.dirname(first), { recursive: true, force: true }); throw e; }
   const state = { packet, dir: `.watch/${packet}`, stage: 'first', run: id, kind: kindOfRun(run), at: new Date().toISOString(), images: sheets.map(({ shot, file, code }) => ({ shot, file, code })) };
   saveState(dir, state);
   return state;
 }
 
-const firstTask = (sheets, shots, fps) => `# 第一遍：只看图
+const firstTask = (sheets, shots, fps, draft) => `# 第一遍：只看图
 
 你是这部片的第一个观众，没参与制作，也不知道它是怎么做的。只看这个文件夹里的东西，别的文件、别的目录都不要打开。
 
 ## 图怎么看
 
-每个镜头一张图，超过 ${LONG_SHOT_SEC} 秒的镜头分成几张。前三格是开头、中间、结尾三个瞬间；标着 DETAIL 的那一格是中间那个瞬间细节最多的一块，原尺寸，用来看细节；倒数第二排是从头到尾取的几格，动得多的地方取得密一些，用来看中间发生过什么；最下面一排是动作最大的那一刻前后连续的几个瞬间，从左到右每格隔 1/12 秒，用来看动作。每格上方印着帧号，图的左上角印着镜头号和起止帧，右上角是一个四位码。
+每个镜头一张图，超过 ${LONG_SHOT_SEC} 秒的镜头分成几张。前三格是开头、中间、结尾三个瞬间；标着 DETAIL 的那一格是中间那个瞬间细节最多的一块，原尺寸，用来看细节；倒数第二排是从头到尾取的几格，动得多的地方取得密一些，用来看中间发生过什么；最下面一排是动作最大的那一刻前后连续的几个瞬间，从左到右每格隔 1/12 秒，用来看动作。每格上方印着帧号，图的左上角印着镜头号和起止帧，右上角是一个四位码。${draft ? '画面底边要是有一条带刻度的线，那是试看版用来标时间的，正式版没有，不算画面。' : ''}
 
 | 镜头 | 起止帧 | 时长 | 图 |
 |---|---|---|---|
@@ -206,7 +206,8 @@ export function checkFirst(state, a) {
 const asks = x => [x?.questions ?? []].flat().map(Number);
 const certainOf = v => ({ true: true, false: false, 确定: true, 不确定: false })[String(v)];
 
-export function checkSecond(state, view, a) {
+/** settled：任务里列了「已经有结论的」。和「上次的毛病」一样不用再提，答题时不算它们；忘了的，退回时说清改哪边。 */
+export function checkSecond(state, view, a, settled = false) {
   const rows = rowsOf(a), bad = [], { asked, rechecks } = state.second;
   const issues = Array.isArray(a.issues) ? a.issues : [];
   if (!Array.isArray(a.issues)) bad.push('issues 要写成数组，没有毛病就留 []');
@@ -216,7 +217,7 @@ export function checkSecond(state, view, a) {
     for (const n of asked) {
       const v = r.answers?.[n], mine = issues.some(x => x?.shot === s.id && asks(x).includes(n));
       if (!WATCH_ANSWERS.includes(v)) bad.push(`${s.id} 第 ${n} 题${isStr(v) ? `答的是「${v}」` : '没有答'}：只能写 ${WATCH_ANSWERS.join(' / ')}`);
-      else if (v === '否' && !mine) bad.push(`${s.id} 第 ${n} 题答了「否」，issues 里没有对应的一条（写清哪一帧、什么位置）`);
+      else if (v === '否' && !mine) bad.push(`${s.id} 第 ${n} 题答了「否」，issues 里没有对应的一条（写清哪一帧、什么位置${settled || rechecks.length ? '；只有任务里列过的旧毛病，就改答「是」' : ''}）`);
       else if (v !== '否' && mine) bad.push(`${s.id} 第 ${n} 题答的是「${v}」，issues 里却写了它的毛病：两处要对得上`);
     }
   }
@@ -254,14 +255,15 @@ export function narration(film, runDir, shots) {
   return new Map(shots.map(s => [s.id, spans.filter(([, a, b]) => a < s.out && b > s.in).map(([text]) => text)]));
 }
 
-/** 画风参照：负责人认可过的样张（文件还在、指纹对得上才算），加需求画风一节里写明的图。 */
-function styleRefs(film, flow) {
+/** 画风参照：负责人认可过的样张（文件还在、指纹对得上才算），加需求画风一节里写明的图；都只收作品目录里的，给不出去的列在 unusable。 */
+export function styleRefs(film, flow) {
   const base = film.pathBase || film.dir, look = flow.gates.look;
-  const approved = look.status !== 'approved' ? [] : look.reviewed.filter(x => /(^|\/)stills\//.test(x.path)).map(x => ({ ...x, abs: path.resolve(base, x.path) }))
-    .filter(x => fs.existsSync(x.abs) && sha256File(x.abs) === x.sha256).map(x => x.abs);
+  const stills = look.status !== 'approved' ? [] : look.reviewed.filter(x => /(^|\/)stills\//.test(x.path)).map(x => ({ ...x, abs: fileInside(base, x.path) }));
+  const approved = stills.filter(x => x.abs && sha256File(x.abs) === x.sha256).map(x => x.abs);
   const some = approved.length <= 6 ? approved : Array.from({ length: 6 }, (_, i) => approved[Math.round(i * (approved.length - 1) / 5)]);
-  const { text, images } = styleOf(film.dir, film.raw);
-  return { text, images: [...some, ...images] };
+  const { text, images, unusable } = styleOf(film.dir, film.raw);
+  // 样张还在、却解析到了作品目录外：out 整个链到别的盘就是这样
+  return { text, images: [...some, ...images], unusable: [...stills.filter(x => !x.abs && fs.existsSync(path.resolve(base, x.path))).map(x => x.path), ...unusable] };
 }
 
 /** 旧画面第 f 帧，到新画面里是第几帧：镜头的头尾和两版都登记了的事件对齐，中间按比例。只按比例，节奏改过的镜头会错过要看的那一下。 */
@@ -273,8 +275,8 @@ export function frameMap(from, to, was = [], now = []) {
   }
   pins.push([from.out, to.out]);
   return f => {
-    const i = Math.max(1, pins.findIndex(([p]) => f < p)), [f0, g0] = pins[i - 1], [f1, g1] = pins[i];
-    return clamp(g0 + Math.round((f - f0) * (g1 - g0) / (f1 - f0)), to.in, to.out - 1);
+    const k = pins.findIndex(([p]) => f < p), i = k < 0 ? pins.length - 1 : Math.max(1, k), [f0, g0] = pins[i - 1], [f1, g1] = pins[i];
+    return clamp(g0 + Math.round((f - f0) * (g1 - g0) / (f1 - f0 || 1)), to.in, to.out - 1);   // 换过帧率的，一帧的镜头头尾会是同一帧
   };
 }
 
@@ -377,12 +379,14 @@ ${view.shots.map(s => `
 `).join('')}${rechecks.length ? `
 ## 上次的毛病，说是改好了
 
-逐条看，答在 answers.json 的 rechecks 里。答「看不出区别」「是」「看不清」的，在 why 里写一句为什么；轻了但没好透的，也在 why 里写还剩什么。这里列着的不用再写进 issues。
+逐条看，答在 answers.json 的 rechecks 里。答「看不出区别」「是」「看不清」的，在 why 里写一句为什么；轻了但没好透的，也在 why 里写还剩什么。这里列着的不用再写进 issues，逐镜答题时也不算它们：那一题只有这里的毛病，就答「是」。
 ${rechecks.map(({ id, file, issue: x }) => `
 - ${id}（${whereOf(x)}）：${x.problem}${x.expected ? `。本来该看到：${x.expected}` : ''}
   ${file ? `看 ${file}，抄下右上角的码。这条毛病，哪一边更轻？答「左」「右」「看不出区别」。说明里要的东西被删掉、压暗、虚化，不算更轻；说明里已经不要的东西整个没了，算更轻。` : '没有旧图可以比。这条说的毛病，现在还看得到吗？答「是」「否」「看不清」。'}`).join('\n')}
 ` : ''}${settled.length ? `
 ## 已经有结论的，不用再提
+
+逐镜答题时不算它们：那一题只有这里的毛病，就答「是」。
 ${settled.map(x => `
 - ${whereOf(x)}：${x.problem}（${x.state === 'wontfix' ? '负责人说不改' : `解释过：${x.settle.note}`}）`).join('')}
 ` : ''}`;
@@ -418,6 +422,8 @@ export async function closePacket(dir, state) {
 
 // ───────────────────────── 改了没有 ─────────────────────────
 
+/** 本机有、却读不出来或者空了的运行记录：当成「没有、没法比」就等于照写的记，要停下说清楚。 */
+const broken = file => new FilmError(EXIT.CONTRACT, 'run-record-broken', `${rel(file)} 坏了，没法核对改没改到`, '有备份就换回来；没有就把这次运行的文件夹整个挪到别处，再记一次');
 const COMPARABLE = { stills: ['stills'], animatic: ['animatic'], work: ['work', 'final'], final: ['work', 'final'] };
 const KIND_NAME = { stills: '样张', ...WATCH_KINDS };
 
@@ -427,14 +433,19 @@ const KIND_NAME = { stills: '样张', ...WATCH_KINDS };
  * 页面渲染的 A、C 按镜头分段编码，没动的镜头逐帧全同；B、D 和离屏是整条编码，别处一改这一镜的指纹也会变，没真改的要靠下一次看片抓出来。
  */
 export function whatChanged(film, x, outRoot) {
-  const { run: before, kind } = x.last, name = KIND_NAME[kind], runs = listRuns(outRoot).filter(r => r.run), old = runs.find(r => r.id === before) ?? null;
+  const { run: before, kind } = x.last, name = KIND_NAME[kind], all = listRuns(outRoot), runs = all.filter(r => r.run), old = runs.find(r => r.id === before) ?? null;
+  // 直接敲底层渲染命令调画面，写的记录本来就没有镜头表，也没有 outcome（出片命令一开始就写上）：不是坏了，也不拿它比
+  const bad = all.find(r => !Array.isArray(r.run?.expected?.shots) && !(r.run?.command && !r.run.outcome) && !(before && r.id < before) && fs.existsSync(path.join(r.dir, 'run.json')));
+  if (bad) throw broken(path.join(bad.dir, 'run.json'));
   const spec = r => JSON.stringify([r.run.profile?.id, r.run.backend, oneOff(r.run, ONE_OFF.filter(f => f !== '--profile'))]);
   const shotOf = r => (x.shot ? r.run.expected.shots.find(s => s.id === x.shot) : { in: 0, out: Infinity });
   // 那一版里这一镜的画面：从镜头开头数第几帧 → 指纹。样张只有挑出来的几帧，不一定挑到这一镜
   const pictures = r => {
     const { in: from, out: to } = shotOf(r) ?? { in: 0, out: 0 };
-    return new Map(kind === 'stills' ? (readJson(path.join(r.dir, 'frames.json'))?.frames ?? []).filter(f => f.frame >= from && f.frame < to).map(f => [f.frame - from, f.sha256])
-      : (r.run.frameHashes ?? []).slice(from, to).map((hash, i) => [i, hash]));
+    if (kind !== 'stills') return new Map((r.run.frameHashes ?? []).slice(from, to).map((hash, i) => [i, hash]));
+    const file = path.join(r.dir, 'frames.json'), shown = readJson(file)?.frames;
+    if (!(Array.isArray(shown) && shown.every(f => f?.sha256)) && fs.existsSync(file)) throw broken(file);
+    return new Map((shown ?? []).filter(f => f.frame >= from && f.frame < to).map(f => [f.frame - from, f.sha256]));
   };
   const was = old ? pictures(old) : new Map(), later = runs.filter(r => COMPARABLE[kind].includes(kindOfRun(r.run)) && r.run.outcome === 'complete' && !r.run.profile?.sizeOverride
     && !(before && r.id <= before) && (!shotOf(r) || pictures(r).size));

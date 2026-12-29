@@ -18,7 +18,8 @@ import path from 'node:path';
 import { ROOT } from './repo.mjs';
 import { resolveRenderer } from './spec.mjs';
 import { runQa } from './qa.mjs';
-import { animaticPicture, pageTexts, sceneTexts, hiddenTextProblems, forecastText } from './early-checks.mjs';
+import { mixOf } from './native-steps.mjs';
+import { animaticPicture, animaticSound, pageTexts, sceneTexts, hiddenTextProblems, forecastText } from './early-checks.mjs';
 import { PLAYER, reviewPanel } from './review-page.mjs';
 import { ffmpegMetadataArgs, parseImplicitLabel, EXPLICIT } from '../../../core/foundation/aigc.mjs';
 
@@ -213,7 +214,7 @@ export const forecast = {
   id: 'forecast', title: '照这样出整片会不会被拦（只告诉，不拦）',
   async run(ctx) {
     // 没有混音时小样放的是提示音；有对白表时小样用的是合成替身配音：这两种的声画和成片不是一回事，不查
-    const sync = Boolean(ctx.art.mix || (ctx.film.route === 'b' && ctx.film.native?.audio)) && !fs.existsSync(path.join(ctx.film.dir, 'dialogue.json'));
+    const mix = fs.existsSync(path.join(ctx.film.dir, 'dialogue.json')) ? null : ctx.film.route === 'b' ? mixOf(ctx) : ctx.art.mix;
     const size = [ctx.profile.width, ctx.profile.height];
     const inputs = qaInputs({ film: ctx.film, runDir: ctx.run.dir, width: size[0], height: size[1], filmEffective: ctx.filmEffective?.path, renderer: ctx.opts.renderer });
     const filmFile = inputs.filmFile || path.join(ctx.film.dir, 'film.json');
@@ -225,10 +226,10 @@ export const forecast = {
       : inputs.texts ? Promise.all([sceneTexts(ctx.exec, { filmFile, textsFile: inputs.texts, profile: ctx.profile }, { onMiss }),
         ctx.art.bundle ? hiddenTextProblems(ctx.film, ctx.art.bundle, inputs.texts) : []])
         .then(([a, b]) => (a ? [...a, ...b] : b.length ? b : null)) : null);
-    const [picture, words] = await Promise.all([animaticPicture(ctx, { sync }), texts()]);
-    const found = [...(picture || []), ...(words || [])];
-    const wordsAs = words?.some(f => f.level === 'info') || !inputs.pageDir ? '文字（除了对比度）' : '文字';
-    const said = [forecastText(found, [...(picture ? ['画面异常', ...(sync ? ['声画'] : [])] : []), ...(words ? [wordsAs] : [])]), missed && `文字没查成，要到成片质检再看：${missed}`].filter(Boolean).join('\n');
+    const [picture, sound, words] = await Promise.all([animaticPicture(ctx), animaticSound(ctx, mix), texts()]);
+    const found = [...(picture || []), ...(sound || []), ...(words || [])];
+    const wordsAs = words?.some(f => f.level === 'info' && f.check === 'texts.contrast') || !inputs.pageDir ? '文字（除了对比度）' : '文字';
+    const said = [forecastText(found, [...(picture ? ['画面异常'] : []), ...(sound ? ['声画'] : []), ...(words ? [wordsAs] : [])]), missed && `文字没查成，要到成片质检再看：${missed}`].filter(Boolean).join('\n');
     if (found.some(f => f.level === 'fail')) ctx.warn('forecast', said);
     else ctx.log(said);
     const of = level => found.filter(f => f.level === level).map(f => f.message);

@@ -9,7 +9,7 @@ export function normalizeItem(t, W, H) {
   if (Array.isArray(t.box) && t.box.length === 4 && t.box.every(Number.isFinite)) box = [t.box[0], t.box[1], t.box[0] + t.box[2], t.box[1] + t.box[3]];
   else if ([t.x0, t.y0, t.x1, t.y1].every(Number.isFinite)) box = [t.x0, t.y0, t.x1, t.y1];
   if (!box) return { bad: true, text };
-  return { id: t.id != null ? String(t.id) : text, text, box, alpha: Number.isFinite(t.alpha) ? t.alpha : null, font: typeof t.font === 'string' ? t.font : null, W, H };
+  return { id: t.id != null ? String(t.id) : text, text, box, alpha: Number.isFinite(t.alpha) ? t.alpha : null, font: typeof t.font === 'string' ? t.font : null, drawn: t.drawn === true, W, H };
 }
 const overlap = (a, b) => Math.max(0, Math.min(a[2], b[2]) - Math.max(a[0], b[0])) * Math.max(0, Math.min(a[3], b[3]) - Math.max(a[1], b[1]));
 const area = b => Math.max(0, b[2] - b[0]) * Math.max(0, b[3] - b[1]);
@@ -93,10 +93,15 @@ export function sampleTextItems(s, derived, W, H) {
   }
   return items.map(it => {
     if (it.bad) return it;
-    // 探针给出同一帧里落在方框内、文字相同的画字调用：取它们的最大不透明度与字体
-    const runs = s.runs.filter(r => r.box && (r.text === it.text || (it.text.includes(r.text) && r.text.trim().length > 0)) && (!r.attached || overlap(r.box, it.box) > 0.3 * Math.min(area(r.box), area(it.box) || 1)));
+    const same = r => r.box && (r.text === it.text || (it.text.includes(r.text) && r.text.trim().length > 0));
+    const inside = r => overlap(r.box, it.box) > 0.3 * Math.min(area(r.box), area(it.box) || 1);
+    // 探针给出同一帧里文字对得上、（看得见的画布上还要）落在方框内的画字调用：取它们的最大不透明度
+    const runs = s.runs.filter(r => same(r) && (!r.attached || inside(r)));
     const alpha = it.alpha ?? (runs.length ? Math.max(...runs.map(r => r.alpha ?? 1)) : null);
-    const font = it.font || runs.find(r => !r.filter)?.font || runs[0]?.font || null;
-    return { ...it, alpha, font };
+    // 没报字体的，只认看得见、落在方框内的字（画布上的、网页元素里的）。离屏画布对不出位置，撞一个字就算的话，会把片名的字体安到字幕头上
+    const seen = [...runs.filter(r => r.attached), ...s.dom.filter(r => same(r) && inside(r))];
+    const font = it.font || seen.find(r => !r.filter)?.font || seen[0]?.font || null;
+    // live：这一帧现写着、看得见、就在方框里的字。知道画面上这一行就是它写的，只有这一种
+    return { ...it, alpha, font, live: seen.filter(r => (r.alpha ?? 1) > 0.02).map(r => [r.text, r.font, r.loaded]) };
   });
 }

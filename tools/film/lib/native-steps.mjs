@@ -97,7 +97,7 @@ export function nativeDevice(ctx, stdout, stderrText) {
   };
 }
 
-const mixOf = ctx => (ctx.film.native?.audio ? path.join(ctx.film.dir, 'media', ctx.film.native.audio.out || 'mix.wav') : null);
+export const mixOf = ctx => (ctx.film.native?.audio ? path.join(ctx.film.dir, 'media', ctx.film.native.audio.out || 'mix.wav') : null);
 
 export const prepare = {
   id: 'prepare', title: '原生素材准备（engine/native/prepare.mjs）',

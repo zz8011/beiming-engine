@@ -204,7 +204,7 @@ function pickContrastFrames(textsPath) {
 const DROPPED = /functions do not compile, so it is drawn without them: (?:.*?\berror: )?(?:chars [\d.]+: )?(.+?)(?:, expected .*)?$/;
 
 /** 一帧里算太久怎么办：渲染时的报错和 film check 的提醒说同一句 */
-export const FRAME_TIME = '每帧只给 50 毫秒。逐点算的大网格先在外面算好，存成带骨骼动画的 GLB，渲染时只播放；不随时间变的放到开头算一次';
+export const FRAME_TIME = '每帧只给 50 毫秒，它跑场景代码又常比 film check 量到的慢几倍。逐点算的大网格先在外面算好，存成带骨骼动画的 GLB，渲染时只播放；不随时间变的放到开头算一次';
 
 // 原话是英文的几种常见错，后面补一句是什么、怎么改
 const MEANS = [
@@ -259,7 +259,7 @@ export function pathtraceFrameMs(msg) {
   return sum;
 }
 
-async function runServeJobs(ctx, rt, presetsDir, jobs, label, { usageFile = null, meteredIds = null, onFrame = null, onStopped = null } = {}) {
+async function runServeJobs(ctx, rt, presetsDir, jobs, label, { usageFile = null, meteredIds = null, onFrame = null, onDropped = null, onStopped = null } = {}) {
   if (!jobs.length) return { adapter: ctx.nativeDevice?.device || null, traceMs: 0, jobs: 0 };
   const input = jobs.map(j => JSON.stringify(j)).join('\n') + '\n';
   const timeoutSec = ctx.opts?.timeout || Math.max(300, jobs.length * 45);
@@ -309,8 +309,11 @@ async function runServeJobs(ctx, rt, presetsDir, jobs, label, { usageFile = null
   }
   // 去掉自写着色代码照样画出来的图是错的：当场停，一张也不收
   const onStderrLine = (line, stopNow) => {
-    if (!dropped && !DROPPED.test(line)) return;
-    dropped ??= { job: jobs.find(j => !results.has(j.id)) ?? jobs.at(-1), lines: [] };
+    if (!dropped) {
+      if (!DROPPED.test(line)) return;
+      dropped = { job: jobs.find(j => !results.has(j.id)) ?? jobs.at(-1), lines: [] };
+      onDropped?.();
+    }
     dropped.lines.push(line);
     freeze();
     if (/^\s*\d+\s*\|/.test(line)) stopNow?.();   // 写着源码的那一行到了再停，报错里要用
@@ -425,6 +428,14 @@ async function renderIntoCache(ctx, rt, presetsDir, cacheDir, sppMap, jobs, labe
     done = [];
   };
   const trySave = () => { try { save(); } catch { /* 正常渲完时最后还会再存一次，还不行就在那里报 */ } };
+  // 去掉自写着色代码画出来的图不能留。那句话和应答走两条管子，图可能已经先存进去了。
+  // 这份场景存过的都删：代码不改就渲不成，改了钥匙就变，留着也用不上。先删清单：半路被强杀，剩下的图也没人认
+  const onDropped = () => {
+    done = [];
+    for (const name of ['spp.json', ...fs.readdirSync(cacheDir)]) {
+      try { fs.unlinkSync(path.join(cacheDir, name)); } catch { /* 清单和图有一样不在，就不会再用 */ }
+    }
+  };
   const onFrame = id => {
     if (byId.has(id)) done.push(byId.get(id));
     byId.delete(id);
@@ -439,7 +450,7 @@ async function renderIntoCache(ctx, rt, presetsDir, cacheDir, sppMap, jobs, labe
   }
   let stats;
   try {
-    stats = await runServeJobs(ctx, rt, presetsDir, wire, label, { ...opts, onFrame, onStopped: trySave });   // 按 Ctrl+C 时子进程一停命令就退出，等不到下面的 catch
+    stats = await runServeJobs(ctx, rt, presetsDir, wire, label, { ...opts, onFrame, onDropped, onStopped: trySave });   // 按 Ctrl+C 时子进程一停命令就退出，等不到下面的 catch
   } catch (e) {
     trySave();
     throw e;

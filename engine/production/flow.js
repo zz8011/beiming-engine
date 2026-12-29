@@ -3,7 +3,7 @@
 //
 //   flowStatus(目录, { loaded, outRoot, profile, pending })
 //       → { film, filmDir, records, gates, direct, written, sampleWatched, issues, open, stuck, rounds, previous, finals, blocks: { draft, final }, next }
-//       finals 是每个要交的档位最近一版过了质检的正式版：有没有人看过、负责人怎么说、之后有没有又改好过毛病
+//       finals 是每个要交的档位最近一版过了质检的正式版：有没有人看过、负责人怎么说、之后是不是又改过（见 datesFinal）
 //       blocks.draft 挡动态预演和工作版，blocks.final 挡正式出片，都是 null 或 { message, hint }；next 是下一步那一句，没有要做的了是 null
 //       pending 是这次命令一起带来的豁免（还没写盘）：判断时一起算，放行了调用方才写记录
 //   flowLines(flow) / flowData(flow)   看状态时打印的几行；--json 里给出去的那一份（不带本机绝对路径）
@@ -14,7 +14,7 @@
 // 正式出片从上往下看，缺的一起说：
 //   1 需求和镜头说明写清楚了（只有这一条也挡动态预演和工作版）      2、3 这张镜头表的小样有人看过（只管第一次正式出片）
 //   4 必须处置的毛病都有着落；说改了却没法和原来那一版比的，先有人看过    5 负责人认可过样张（每部新片都要）
-//   6 重出同一档位：上一版有人看过（助手自己的备注不算），或者之后又改好过毛病    7 没碰到返修上限
+//   6 重出同一档位：上一版有人看过（助手自己的备注不算），或者已经过时（见 datesFinal）    7 没碰到返修上限
 // 人的决定不拦：按原话认可或豁免 animatic，2、3 和看片代理之前提的毛病都算过；look 和 animatic 都豁免就是「直接出」，只剩人提的意见要有着落。
 // 放行只看随作品提交的东西（film.json、brief.md、review/），换一份检出照样判得对；out/ 里的运行只用来决定下一步说哪一句。
 import { existsSync, readFileSync } from 'node:fs';
@@ -30,6 +30,20 @@ import { SETTLE_KINDS } from './vocab.js';
 export const MAX_FINAL_WATCHES = 3;
 /** 看片材料的登记：<运行目录>/work/watch.json，stage 是 first（等第一遍）/ second（等第二遍）/ done。 */
 export const WATCH_FILE = 'work/watch.json';
+
+// 走到哪一步，登记里就要有哪些：少了的不能接着用
+const WATCH_NEEDS = {
+  first: s => Array.isArray(s.images),
+  second: s => typeof s.first.retell === 'string' && [s.images, s.first.shots, s.first.unclear, s.second.asked, s.second.rechecks, s.second.gone].every(Array.isArray),
+  done: () => true,
+};
+/** 那次运行的看片登记；没打包过、坏了、缺字段都返回 null，重新打一份就行。 */
+export function readWatch(dir) {
+  try {
+    const s = JSON.parse(readFileSync(join(dir, WATCH_FILE), 'utf8'));
+    return ['packet', 'dir', 'run', 'kind'].every(k => typeof s[k] === 'string') && WATCH_NEEDS[s.stage](s) ? s : null;
+  } catch { return null; }
+}
 
 export const usesFlow = raw => raw?.flow === 1;
 /** 本来是新片（需求文件是 beiming new 写的），flow 标记却没了：看状态和送审页要写明。 */
@@ -61,6 +75,11 @@ export const mustSettle = x => x.source === 'human' || ['P0', 'P1'].includes(x.p
 /** 看片代理能不能判它改好没有：整片的意见、只改了声音的，它判不了，等负责人下一次认可或打回。 */
 export const watchCanJudge = x => x.scope !== 'film' && x.settle?.changed !== 'sound';
 const unproven = x => mustSettle(x) && watchCanJudge(x) && ['open', 'fixed'].includes(x.state);
+/**
+ * 改好了它，之前出的正式版就过时、不用补看：负责人提的，或者正式版上看出来（再看还没好）、必须处置的。
+ * 参考意见和小样上看出来的不算：不然随手改一处、记一句「改了」，没人看过的正式版就能一直重出，返修上限也数不到。
+ */
+const datesFinal = x => x.settle?.as === 'fixed' && mustSettle(x) && (x.source === 'human' || x.gate === 'final' || x.last.kind === 'final');
 /** 从上一条带负责人原话的记录数起，正式版看过几次：几个档位各数各的（每个档位都要看一遍，加在一起会提前到上限），取最多的那个。 */
 const countFinalWatches = (seen, rec) => (isHumanRecord(rec) ? {} : rec.watch?.kind === 'final' ? { ...seen, [rec.watch.profile]: (seen[rec.watch.profile] ?? 0) + 1 } : seen);
 const roundsOf = seen => Math.max(0, ...Object.values(seen));
@@ -174,10 +193,10 @@ export function flowStatus(target, { loaded = null, outRoot = null, profile = nu
     if (!s) return [];
     const about = finalReviewsFor(records, shasOf(s)).map(r => r.record);
     return [{ runId: s.runId, profile: p, watched: about.some(r => r.watch), verdict: about.findLast(r => HUMAN_DECISIONS.includes(r.decision))?.decision ?? null,
-      outdated: issues.some(({ settle: x }) => x?.as === 'fixed' && (x.run ? x.run > s.runId : Date.parse(x.at) > runTime(s.runId))) }];
+      outdated: issues.filter(datesFinal).some(({ settle: x }) => (x.run ? x.run > s.runId : Date.parse(x.at) > runTime(s.runId))) }];
   });
 
-  // 之后又改好过毛病的那一版已经过时，不用补看：为什么重出，写在那条毛病的着落里了
+  // 已经过时的那一版不用补看：为什么重出，写在那条毛病的着落里了
   if (previous?.blocked && !previous.reason && finals.some(f => f.runId === previous.runId && f.outdated)) previous.blocked = false;
 
   const ids = list => list.map(x => x.id).join('、');
@@ -185,8 +204,7 @@ export function flowStatus(target, { loaded = null, outRoot = null, profile = nu
   const final = p => `beiming film build ${arg} --final${p === film.output.profile ? '' : ` --profile ${p}`}`;
   const version = f => (finals.length > 1 ? `${f.runId}（${f.profile}）` : `${f.runId} `);
   const watch = (runId, option = '') => {
-    let p = null;
-    try { p = JSON.parse(readFileSync(join(out, runId, WATCH_FILE), 'utf8')); } catch { /* 还没打包 */ }
+    const p = readWatch(join(out, runId));
     return p && p.stage !== 'done' && existsSync(resolve(REPO_ROOT, p.dir))
       ? `看片材料打好了，等看片的代理答完：beiming film review answer ${arg} --file ${shellPath(`${p.dir}/${p.stage}/answers.json`)}`
       : `另找一个没参与制作的代理看片：beiming film review watch ${arg}${option}`;

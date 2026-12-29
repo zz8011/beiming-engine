@@ -1,23 +1,22 @@
 // 北冥仓库 · film review watch / answer / settle：新片的看片流程（film.json 写了 "flow": 1 的作品；判断在 engine/production/flow.js）。
 //   watch   打包看片材料，打印给看片代理的那段话和预计用量；同一次运行的材料还没答完就接着用，不重新打包
 //   answer  收答卷：第一遍过了才写第二遍的题；第二遍过了写审片记录、列毛病、重做送审页。不合格就退回，逐条说明差什么
-//   settle  给毛病一个着落：改了（要有重出的画面作证）/ 不是毛病（写理由）/ 不改（要负责人的原话）
+//   settle  给还开着的毛病一个着落：改了（要有重出的画面作证）/ 不是毛病（写理由）/ 不改（要负责人的原话）
 // 引擎不调模型、不联网看片：材料由做片的助手转给另一个没参与制作的代理，看片代理只写答卷文件。
 import fs from 'node:fs';
 import path from 'node:path';
-import { ISSUE_STATE_LABELS, WATCH_FILE, isWatchable, issueLine, issueNumberer, mustSettle, shellPath, shotsKey, watchCanJudge } from '../../../engine/production/flow.js';
+import { ISSUE_STATE_LABELS, isWatchable, issueLine, issueNumberer, mustSettle, readWatch, shellPath, shotsKey, watchCanJudge } from '../../../engine/production/flow.js';
 import { SETTLE_KINDS, WATCH_KINDS } from '../../../engine/production/vocab.js';
 import { EXIT, FilmError, usage } from '../lib/exit.mjs';
 import { ROOT, rel } from '../lib/repo.mjs';
 import { assertFlow, buildRecord, flowOf, hashFiles, shownFiles, sourceOf, writeRecord } from '../lib/gates.mjs';
 import { jobOf, listRuns } from '../lib/rundir.mjs';
 import { envelope } from '../lib/output.mjs';
-import { FORMATS, checkFirst, checkSecond, closePacket, makePacket, parseAnswers, runView, watchRecord, whatChanged, writeSecond } from '../lib/watch.mjs';
+import { FORMATS, checkFirst, checkSecond, closePacket, makePacket, parseAnswers, runView, styleRefs, watchRecord, whatChanged, writeSecond } from '../lib/watch.mjs';
 import { refreshPage } from '../lib/review-page.mjs';
 
 const AGENT = { kind: 'ai', name: 'agent（beiming film review）' };
 const contract = (code, message, hint) => new FilmError(EXIT.CONTRACT, code, message, hint);
-const readState = dir => { try { return JSON.parse(fs.readFileSync(path.join(dir, WATCH_FILE), 'utf8')); } catch { return null; } };
 const unfinished = state => state && state.stage !== 'done' && fs.existsSync(path.join(ROOT, state.dir, state.stage, 'task.md'));
 
 /** 三个动作只管走看片流程的作品；返回它现在走到哪一步。 */
@@ -60,10 +59,13 @@ export async function watchCommand(opts, film, outRoot) {
   const flow = flowFor(film, outRoot, 'watch');
   if (flow.direct) throw usage('负责人说过这部片直接出，不用看片', flow.next ?? undefined);
   assertFlow(film, 'draft', { outRoot });
-  const r = pickRun(film, flow, outRoot, opts.run), had = readState(r.dir), going = unfinished(had);
+  const r = pickRun(film, flow, outRoot, opts.run), had = readWatch(r.dir), going = unfinished(had);
   const state = going ? had : await makePacket(film, r), t = handOver(film, state), n = state.images.length;
   const waiting = flow.issues.filter(x => x.state === 'open' && mustSettle(x) && x.run && x.run < r.id);
-  const warnings = waiting.length ? [{ code: 'watch-unsettled', message: `${waiting.map(x => x.id).join('、')} 还没说改没改，这次看片不会核对它们：先用 review settle 记上再看，省得再看一遍` }] : [];
+  const { unusable } = styleRefs(film, flow), warnings = [
+    ...(waiting.length ? [{ code: 'watch-unsettled', message: `${waiting.map(x => x.id).join('、')} 还没说改没改，这次看片不会核对它们：先用 review settle 记上再看，省得再看一遍` }] : []),
+    ...(unusable.length ? [{ code: 'style-ref-unusable', message: `画风参照里的 ${unusable.join('、')} 不是作品目录里的图片，没法给看片的代理：把图拷进作品目录，在需求「画风」一节写上它在作品里的路径，前面空一格` }] : []),
+  ];
   // 实测：11 张图 17.5 万 token、37 张图 25.3 万，折成固定约 14 万，每张图另加约 3 千
   const tokens = 140000 + 3000 * n;
   return {
@@ -87,7 +89,7 @@ const sendBack = (which, bad) => contract('answers-incomplete', [`${which}没有
 
 export async function answerCommand(opts, film, outRoot) {
   const flow = flowFor(film, outRoot, 'answer'), a = readAnswers(opts.file, flow);
-  const states = listRuns(outRoot).map(r => ({ r, state: readState(r.dir) })).filter(x => x.state);
+  const states = listRuns(outRoot).map(r => ({ r, state: readWatch(r.dir) })).filter(x => x.state);
   const { r, state } = states.find(x => x.state.packet === a.packet) ?? {};
   const waiting = states.find(x => unfinished(x.state))?.state;
   if (!r) throw contract('answers-stale', `这份答卷答的不是现在的材料（材料编号 ${a.packet ?? '没写'}）`, waiting ? `现在等的是 ${waiting.dir}/${waiting.stage}/answers.json` : flow.next);
@@ -107,7 +109,7 @@ export async function answerCommand(opts, film, outRoot) {
     };
   }
 
-  const view = runView(film, r.run), bad = checkSecond(state, view, a);
+  const view = runView(film, r.run), bad = checkSecond(state, view, a, flow.issues.some(x => ['explained', 'wontfix'].includes(x.state)));
   if (bad.length) throw sendBack('第二遍', bad);
   const { watch, issues } = watchRecord(view, state, a, issueNumberer(flow.records));
   const must = issues.filter(mustSettle), minor = issues.length - must.length, again = watch.rechecks.filter(x => !x.ok);
@@ -143,9 +145,12 @@ export async function settleCommand(opts, film, outRoot, idList) {
   const settles = ids.map(id => {
     const x = flow.issues.find(i => i.id === id);
     if (!x) throw contract('issue-unknown', `没有编号 ${id} 的毛病`, `现有的：${flow.issues.map(i => i.id).join('、') || '一条也没有'}`);
-    if (['verified', 'passed', 'replaced'].includes(x.state)) throw contract('issue-closed', `${id} 已经有结果了：${ISSUE_STATE_LABELS[x.state]}`, flow.next ?? undefined);
-    if (as === 'not-a-problem' && x.source === 'human') throw contract('settle-human', `${id} 是负责人提的，不能由助手说不是毛病`, '改好了用 --as fixed；负责人改口说不改，用 --as keep 带原话');
     if (as !== 'keep' && flow.stuck.includes(x)) throw contract('settle-human', `正式版看了 ${flow.rounds} 次，${id} 还没确认改好，要负责人定`, flow.next);
+    // 助手只给还开着的记：同一条反复记「改了」，没人看过的正式版就能反复重出。负责人改口说不改的，说过改了、解释过的也记得上
+    if (!(as === 'keep' ? ['open', 'fixed', 'explained'] : ['open']).includes(x.state)) {
+      throw contract('issue-closed', `${id} 已经有着落了：${ISSUE_STATE_LABELS[x.state]}`, `不用再记：接着改的，重出以后直接看片；负责人又提了要求的，按原话重新提：beiming film review reject <look|animatic|final> ${shellPath(film.relDir)} --quote "<原话>" --source "<出处>" --reviewer "<负责人>"`);
+    }
+    if (as === 'not-a-problem' && x.source === 'human') throw contract('settle-human', `${id} 是负责人提的，不能由助手说不是毛病`, '改好了用 --as fixed；负责人改口说不改，用 --as keep 带原话');
     if (as === 'not-a-problem' && (x.capped || (x.recheck && !x.recheck.ok))) {
       throw contract('settle-human', `${id} ${x.capped ? '列给负责人定过，负责人没说不改' : '说过改了，再看还是没好'}，不能由助手说不是毛病`, '接着改，重出以后用 --as fixed；或者列给负责人定，负责人说不改的用 --as keep 带原话');
     }
