@@ -9,7 +9,7 @@
 //   screenshotSet(h, f, fps)                  → { on, text, layer }（PNG）：同一帧照常、只关文字、关文字并藏掉显示层各截一张无损图
 //   samplePlates(h, frames, { fps })          → [{ f, plates: [贴图面片] }]（openPage 要带 shimThree: true）
 /* global window, document, innerWidth, innerHeight */ // 只在 page.evaluate 传进浏览器的函数里用
-import { PROBE, THREE_MODULE, threeShim } from '../../../engine/render/lib/page-probe.mjs';
+import { PROBE, THREE_MODULE, pageHint, threeShim } from '../../../engine/render/lib/page-probe.mjs';
 export { PROBE, THREE_MODULE, threeShim, fontInventory } from '../../../engine/render/lib/page-probe.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
@@ -105,7 +105,11 @@ export async function openPage({ root, pageDir, width, height, fps, profileId, r
     const page = await browser.newPage({ viewport: { width, height }, deviceScaleFactor: 1 });
     const externalRequests = [], pageErrors = [], consoleErrors = [];
     page.on('pageerror', e => pageErrors.push(String(e.message || e).slice(0, 400)));
-    page.on('console', m => { if (m.type() === 'error') consoleErrors.push(m.text().slice(0, 300)); });
+    page.on('console', m => {
+      if (m.type() === 'error') consoleErrors.push(m.text().slice(0, 300));
+      const hint = pageHint(m.type(), m.text());
+      if (hint) console.error(`[提醒] ${hint}`);   // film check 按这个开头收（tools/film/lib/early-checks.mjs）
+    });
     await page.route('**/*', route => {
       const u = route.request().url();
       if (u.startsWith(origin + '/') || u.startsWith('data:') || u.startsWith('blob:')) return route.continue();

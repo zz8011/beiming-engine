@@ -187,6 +187,7 @@ test('toOffscreenCliError 与五处离屏调用方：显卡中途出错映射为
   fs.mkdirSync(path.join(sb, 'engine/offscreen'), { recursive: true });
   fs.mkdirSync(path.join(sb, 'core/backends/webgpu'), { recursive: true });
   fs.copyFileSync(path.join(ROOT, 'engine/offscreen/frames.mjs'), path.join(sb, 'engine/offscreen/frames.mjs'));
+  fs.cpSync(path.join(ROOT, 'engine/production/determinism-scan.mjs'), path.join(sb, 'engine/production/determinism-scan.mjs'));
   fs.writeFileSync(path.join(sb, 'engine/offscreen/load.mjs'), [
     "import { CliError } from '../../core/foundation/cli.mjs';",
     'export async function loadGpu() { return {}; }',

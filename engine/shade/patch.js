@@ -19,7 +19,7 @@
 //   strHash(s) / programKey(prefix, parts)  程序缓存键：前缀 | 各段源码拼起来的哈希
 //   vec3Of(v) / colorOf(c)                  数组 / {x,y,z} / 实例 → 新的 THREE.Vector3；色值 → 新的 THREE.Color：
 //                                           '#hex' / 0xhex / THREE.Color / [r, g, b]（sRGB 0..1，与 engine/look/params.js 的 toColor 同一约定）；
-//                                           空值 = 白；别的类型直接报错（three 的 Color.set 遇到不认识的值会静默保持白色）
+//                                           空值 = 白；别的类型、不认识的颜色名直接报错（three 的 Color.set 遇到不认识的值会静默保持白色）
 //   patchVertex(src, hooks, own, who)       顶点钩子 vertexPars / vertexMainStart / vertexNormal（改 objectNormal）/ vertexBegin（改 transformed）；
 //                                           own = { head, begin, project } 是材质自己的声明与赋值，排在同位置的钩子前面；
 //                                           给了 vertexNormal 而着色器里没有 #include <beginnormal_vertex> 也报错（不给这个钩子的不要求有它）
@@ -93,7 +93,12 @@ export const vec3Of = v => v instanceof THREE.Vector3 ? v.clone() : Array.isArra
 export function colorOf(c) {
   if (c instanceof THREE.Color || c?.isColor) return new THREE.Color().copy(c);
   if (Array.isArray(c)) return new THREE.Color().setRGB(c[0], c[1], c[2], THREE.SRGBColorSpace);
-  if (c === undefined || c === null || typeof c === 'string' || typeof c === 'number') return new THREE.Color(c ?? 0xffffff);
+  if (c === undefined || c === null || typeof c === 'string' || typeof c === 'number') {
+    // 和 core/guard.js 的 setColor 同一个判断：这个文件会被单独当 Blob、换个地址加载，不能引用别的相对路径
+    const out = new THREE.Color(-1, -1, -1).set(c ?? 0xffffff);
+    if (out.r < 0) throw new TypeError(`不认识的颜色：${String(c).slice(0, 40)}（写 '#hex'、0xhex 或 CSS 颜色名）`);
+    return out;
+  }
   throw new TypeError(`颜色要写 '#hex' / 0xhex / THREE.Color / [r, g, b]（sRGB 0..1），收到 ${typeof c}：${String(c).slice(0, 40)}`);
 }
 

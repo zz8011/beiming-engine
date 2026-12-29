@@ -1,4 +1,4 @@
-// 北冥引擎 · 描边接线：把一棵模型树里要描边的网格接到后期的屏幕空间墨线（ID 图）上。
+// 北冥引擎 · 描边接线：给一棵模型树统一设墨线的透明度，或把几个部件归成一组（组内不出线）。墨线跟着卡通材质的形变走不用调它（engine/look/ids.js 自动跟）。
 // 卡通材质若在顶点着色器里做了形变（userData.toonOpts 的 vertexPars / vertexMainStart / vertexBegin，如脊柱弯曲、草叶摆动），
 // 原样交给 ID 图，墨线才能贴着形变后的轮廓走。只处理 userData.outline 为真的网格。
 //

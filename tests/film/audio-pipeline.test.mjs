@@ -244,12 +244,31 @@ test('3. 前置快速失败闸门：过载削波、时长错误、声音比画�
     assert.equal(s.json?.error?.code, 'contract.sound-picture-sync', s.json?.error?.message);
     assert.match(s.json?.error?.message || '', /hit.*早/);
 
-    // 3d) 网页里的字出了画：film check 就说，不用等成片质检
-    fs.writeFileSync(path.join(w.dir, 'index.html'), ['<!doctype html><meta charset="utf-8"><title>字出画</title><canvas width="1920" height="1080"></canvas>',
-      `<script>window.DUR = ${raw.output.frameCount / raw.output.fps}; window.render = () => {}; window.TEXTS = () => [{ id: "t", text: "出画", box: [-40, 500, 200, 60], alpha: 1 }]; window.READY = true;</script>`].join('\n'));
-    const c = runSandboxCli(['check', w.rel, '--json'], { env: { BEIMING_GPU: 'software-ok', TMPDIR: tmp, TMP: tmp, TEMP: tmp } });
-    assert.equal(c.code, 4, `字出画 check 应退出 4，实得 ${c.code}：${c.stderr.slice(-1000)}`);
-    assert.ok(c.json?.data?.checks.some(x => x.id === 'texts' && x.status === 'fail' && /「出画」出画/.test(x.message)), JSON.stringify(c.json?.data?.checks.filter(x => x.status !== 'pass')));
+    // 3d) 网页里的字出了画：film check 就说，不用等成片质检；写了不起作用的字段、引擎的提醒、随机数一并列出来
+    raw.shots[0].trasition = 'cut';
+    fs.writeFileSync(fjPath, JSON.stringify(raw, null, 2) + '\n');
+    const page = body => fs.writeFileSync(path.join(w.dir, 'index.html'), ['<!doctype html><meta charset="utf-8"><title>试</title><canvas width="1920" height="1080"></canvas>',
+      `<script>window.DUR = ${raw.output.frameCount / raw.output.fps}; window.TEXTS = () => [{ id: "t", text: "出画", box: [-40, 500, 200, 60], alpha: 1 }]; ${body}; window.READY = true;</script>`].join('\n'));
+    const check = () => {
+      const c = runSandboxCli(['check', w.rel, '--json'], { env: { BEIMING_GPU: 'software-ok', TMPDIR: tmp, TMP: tmp, TEMP: tmp } });
+      assert.equal(c.code, 4, `check 应退出 4，实得 ${c.code}：${c.stderr.slice(-1000)}`);
+      const lines = c.json?.data?.checks.filter(x => x.status !== 'pass');
+      return { first: c.json?.error?.message, has: (id, status, re) => assert.ok(lines.some(x => x.id === id && x.status === status && re.test(x.message)), JSON.stringify(lines)) };
+    };
+    page('window.render = () => { if (Math.random() < 2) console.warn("[提醒] 材质不认识 colour"); }');
+    const c = check();
+    c.has('texts', 'fail', /「出画」出画/);
+    c.has('spec', 'warn', /shots\[0\]\.trasition/);
+    c.has('page', 'warn', /材质不认识 colour/);
+    c.has('random', 'warn', /index\.html:2 Math\.random/);
+
+    // 3e) 页面自己出错：说出是哪一帧、什么错，不说成“缺环境”
+    page('window.render = t => { if (t > 1) throw new Error("镜头模块没有这个预设"); }');
+    check().has('page', 'fail', /render\(\d+\/24\).*没有这个预设/);
+    page('window.render = () => {}; throw new Error("画风没有登记")');
+    const e = check();
+    e.has('page', 'fail', /画风没有登记/);
+    assert.match(e.first, /画风没有登记/, '第一行就是原因');
   } finally {
     w.cleanup();
     fs.rmSync(tmp, { recursive: true, force: true });

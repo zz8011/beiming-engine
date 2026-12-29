@@ -184,6 +184,14 @@ export const PROBE = cfg => {
   };
 };
 
+/** 页面控制台里值得转给人看的一句：引擎的提醒（engine/core/guard.js）、three 自己的警告、算坏的形状；别的返回 null */
+export function pageHint(type, text) {
+  if (type === 'error' && /likely to have NaN/.test(text)) return '有一件东西的形状算坏了（顶点坐标不是数字），画面里看不到它：多半是造型函数少写了参数，或者参数名写错了';
+  // 着色器编译日志不转；PCFSoft 是 createFilm 的默认值，three r187 自己换成 PCF，投影边缘由 engine/shade/patch.js 换回来，画面没变
+  if (type === 'warning' && /^(\[提醒\]|THREE\.(?!WebGLProgram|WebGLShadowMap: PCFSoft))/.test(text)) return text.replace(/^\[提醒\] /, '').split('\n')[0].slice(0, 300);
+  return null;
+}
+
 export async function fontInventory(h) {
   return h.page.evaluate(() => {
     const QA = window.__BMQA;

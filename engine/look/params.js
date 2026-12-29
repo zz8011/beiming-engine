@@ -7,6 +7,7 @@
 //   mergeParam(v, def) false/null = 关（null）；undefined/true = 默认的拷贝；数 = 原样；对象 = 覆盖默认里的同名字段
 
 import * as THREE from 'three';
+import { setColor } from '../core/guard.js';
 
 const _c = new THREE.Color();
 
@@ -14,7 +15,7 @@ export function toColor(v, out = new THREE.Color()) {
   if (v === undefined || v === null) return out.setRGB(1, 1, 1);
   if (v.isColor) return out.copy(v);
   if (Array.isArray(v)) return out.setRGB(v[0], v[1], v[2], THREE.SRGBColorSpace);
-  return out.set(v);
+  return setColor(out, v);
 }
 export function linVec(v, out = new THREE.Vector3()) { toColor(v, _c); return out.set(_c.r, _c.g, _c.b); }
 export function srgbVec(v, out = new THREE.Vector3()) { toColor(v, _c); const o = {}; _c.getRGB(o, THREE.SRGBColorSpace); return out.set(o.r, o.g, o.b); }

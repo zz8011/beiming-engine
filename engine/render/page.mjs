@@ -35,6 +35,7 @@ import { createServer } from './lib/server.mjs';
 import { RenderError, EXIT } from './lib/errors.mjs';
 import { faultWatch, renderInfo } from './lib/inject.mjs';
 import { patchMiss, patchCheck, watchPatchModules, PATCH_TAG } from './lib/patch-check.mjs';
+import { pageHint } from './lib/page-probe.mjs';
 import {
   chromeArgs, chromeExecutable, defaultAngle, isSoftwareRenderer, SOFTWARE_RENDERER,
   resolveAngle, resolveGpuPolicy, launchBrowser, probeGpu, enforceGpu, contextLostHint,
@@ -361,6 +362,8 @@ export async function openFilm(dir, {
       if (/^Failed to load resource/.test(text)) return;   // 由下面的 response / requestfailed 带 URL 报
       if (GL_WARNING.test(text)) { warn(`WebGL 警告：${text.slice(0, 200)}`, 'gl-warning'); return; }
       if (type === 'error') { note(`[页面] ${text.slice(0, 300)}`); log.error(`[页面] ${text.slice(0, 300)}`); }
+      const hint = pageHint(type, text);
+      if (hint) warn(hint, 'page-hint');
     });
     page.on('request', r => { inflight.add(r); });
     page.on('requestfinished', r => { inflight.delete(r); });

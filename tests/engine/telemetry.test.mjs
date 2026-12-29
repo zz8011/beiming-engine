@@ -10,7 +10,7 @@ import {
   trackCanvasActor,
   createAudioTelemetry,
 } from '../../engine/stage/telemetry.js';
-import { scanFiles } from '../../tools/baseline/lib/scan.mjs';
+import { scanFiles } from '../../engine/production/determinism-scan.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 

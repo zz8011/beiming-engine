@@ -180,7 +180,7 @@ export function createIdPass({ THREE, TSL, renderer }) {
             const n = (o.isInstancedMesh || o.isBatchedMesh) && st.per !== false ? instCount : 1;
             baseId = nextId; perInst = n > 1 ? 1 : 0; nextId += Math.max(1, n);
           }
-          const wmul = st.width ?? 1; maxWidth = Math.max(maxWidth, wmul);
+          const wmul = u.outlineWidth ?? (u.outlineWeight === 1 ? null : u.outlineWeight) ?? st.width ?? 1; maxWidth = Math.max(maxWidth, wmul);
           entries.push({ mode: 'outline', o, m0, ov: st.ov, baseId, perInst, wmul, alpha: (st.alpha ?? 1) * (m0.transparent ? m0.opacity : 1) });
         } else {
           let mode = st.occ ?? 'auto';

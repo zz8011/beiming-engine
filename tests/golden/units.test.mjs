@@ -14,7 +14,7 @@ import { compareImages, judge, diffHeatmap, downscale, contactSheet } from '../.
 import { validateSets, loadSets, setHash, expandSet, resolveTimes, frameId, frameFile } from '../../tools/baseline/lib/sets.mjs';
 import { backendOf, isSoftware, deviceSlug } from '../../tools/baseline/lib/platform.mjs';
 import { framesDigest, toBaseline, validateManifest, validatePlatform, diffFrames, listReferences, readManifest } from '../../tools/baseline/lib/manifest.mjs';
-import { stripCode, scanFiles, listFiles, defaultTargets } from '../../tools/baseline/lib/scan.mjs';
+import { stripCode, scanFiles, listFiles, defaultTargets } from '../../engine/production/determinism-scan.mjs';
 import { CliError, parseSize, codeFor, EXIT, displayPath } from '../../tools/baseline/lib/cli.mjs';
 import { materializeTemplate, resolvePageDir } from '../../tools/baseline/lib/capture.mjs';
 
@@ -488,7 +488,7 @@ test('静态扫描默认范围包含路径追踪路线模版并能拦截其中�
 test('确定性检查针对仓库根入口时静态扫描覆盖基准样片真实源码（页面与离屏两种路径）', () => {
   const d = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-det-root-scan-')));
   try {
-    for (const p of ['tools/baseline', 'tools/lib', 'core/foundation', 'core/verify']) {
+    for (const p of ['tools/baseline', 'engine/production/determinism-scan.mjs', 'tools/lib', 'core/foundation', 'core/verify']) {
       fs.cpSync(path.join(ROOT, p), path.join(d, p), { recursive: true });
     }
     fs.writeFileSync(path.join(d, 'package.json'), JSON.stringify({ name: 'det-root-scan', private: true, type: 'module', version: '0.0.0' }));
@@ -710,7 +710,7 @@ test('确定性检查离屏路径：平台键规范化、完整 RGBA 判定（�
   const d = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-det-offscreen-align-')));
   t.after(() => fs.rmSync(d, { recursive: true, force: true }));
 
-  for (const p of ['tools/baseline', 'tools/lib', 'core/foundation', 'core/verify']) {
+  for (const p of ['tools/baseline', 'engine/production/determinism-scan.mjs', 'tools/lib', 'core/foundation', 'core/verify']) {
     fs.cpSync(path.join(ROOT, p), path.join(d, p), { recursive: true });
   }
   fs.writeFileSync(path.join(d, 'package.json'), JSON.stringify({ name: 'det-offscreen-align', private: true, type: 'module', version: '0.0.0' }));

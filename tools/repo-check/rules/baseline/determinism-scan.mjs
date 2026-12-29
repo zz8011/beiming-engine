@@ -2,7 +2,7 @@
 //   engine/ 浏览器端代码、films/**、路线模版里不许出现 Math.random / Date.now / performance.now / new Date / crypto.getRandomValues
 //   （注释与字符串不算；只用于计时打日志的写法在同一行或上一行写 // determinism-ok: <理由>）。
 //   存量登记 tools/baseline/determinism-allow.json 只减不增：登记过却已经扫不到的条目提示删掉。
-import { scanFiles, listFiles, defaultTargets, loadAllow } from '../../../baseline/lib/scan.mjs';
+import { scanFiles, listFiles, defaultTargets, loadAllow } from '../../../../engine/production/determinism-scan.mjs';
 
 const ALLOW = 'tools/baseline/determinism-allow.json';
 

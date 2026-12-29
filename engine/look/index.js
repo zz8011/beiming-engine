@@ -30,8 +30,9 @@
 //   bloom     { strength, threshold, radius, knee, tint }                         见 bloom.js
 //   grade     { exposure, warmth, lift, gamma, gain, saturation, shoulder }      见 grade.js
 //   fog       { color, colorHigh, density, start, max, baseHeight, falloff, cutoff, sky }   见 fog.js
-//   stage     { lights: [{ pos, color, range, intensity, glow, step1, step2, soft, flicker }], haze: [{ y, thick, density, color, start, end, scale, drift, noise, seed }] }
-//             暗场舞台光：局部暖光源 + 分层空气薄雾，默认关；见 stage.js（暗场调子的后期默认值 DARK_STAGE 也在那里）
+//   stage     { lights: [{ pos, color, range, intensity, glow, step1, step2, soft, flicker }], haze: [{ y, thick, density, color, start, end, scale, drift, noise, seed }],
+//               dof: { focus, near, far, maxNear, maxFar }, shaft: { strength, steps, phase, air, far, bias } }
+//             暗场舞台光：局部暖光源 + 分层空气薄雾 + 景深 + 体积光，默认关；见 stage.js（暗场调子的后期默认值 DARK_STAGE 也在那里）
 //   paper     { strength, scale, tex, mid, scaleMode, anchor }                    见 paper.js（scaleMode、anchor 默认关）
 //             混合是乘法：颜色 × (1 + 2 · strength · (纸纹 − 中性亮度))，正片取 0.12–0.14（不是 soft-light）
 //             scaleMode 'refHeight'：图片纸纹相对画高一样大，并按面积取样——原生 4K 缩回 1080 与 1080 直出相同（engine/look/gpu.test R63）
@@ -64,6 +65,7 @@ import { createCompose } from './compose.js';
 import { createDebugView } from './debug.js';
 import { createDiagGbuf } from './diag-gbuf.js';
 import { filmFps } from '../core/clock.js';
+import { hint } from '../core/guard.js';
 
 // 中性默认：黑墨、不调色、不加雾、不加颗粒；像素量按 refHeight 标定
 export const LOOK_BASE = {
@@ -85,6 +87,28 @@ export const LOOK_BASE = {
 // 某一项写成数字时代表的字段（vignette / grain 本身就是数）；grade 不在表里：写数字报错
 const SCALAR = { outline: 'opacity', kuwahara: 'strength', bloom: 'strength', fog: 'density', paper: 'strength' };
 const ITEMS = ['outline', 'kuwahara', 'bloom', 'grade', 'fog', 'stage', 'paper'];
+// 每一项能写的字段（与文件开头的说明一致）；写了别的不起作用，提醒一句
+const FIELDS = {
+  outline: ['width', 'color', 'wobble', 'boilFps', 'boilHold', 'warp', 'pressure', 'breakup', 'inner', 'silhouette', 'depthThreshold', 'near', 'far', 'farScale', 'opacity', 'tint', 'darken', 'fogFade'],
+  kuwahara: ['radius', 'strength', 'q', 'farRadius', 'farStart', 'farEnd', 'protect', 'anisotropy', 'tensorSigma'],
+  bloom: ['strength', 'threshold', 'radius', 'knee', 'tint'],
+  grade: ['exposure', 'warmth', 'lift', 'gamma', 'gain', 'saturation', 'shoulder'],
+  fog: ['color', 'colorHigh', 'density', 'start', 'max', 'baseHeight', 'falloff', 'cutoff', 'sky'],
+  stage: ['lights', 'haze', 'dof', 'shaft'],
+  paper: ['strength', 'scale', 'tex', 'mid', 'scaleMode', 'anchor'],
+  vignette: ['strength'], grain: ['amount', 'size', 'holdFrames'], t: [], target: [], debug: [],   // 空表 = 不看里面
+};
+const known = new WeakSet();   // 查过的对象不再查：同一套默认值每帧都会传进来
+function checkFields(p) {
+  if (!isObj(p) || known.has(p)) return;
+  known.add(p);
+  const bad = [];
+  for (const [k, v] of Object.entries(p)) {
+    if (!FIELDS[k]) bad.push(k);
+    else if (FIELDS[k].length && isObj(v)) bad.push(...Object.keys(v).filter(f => !FIELDS[k].includes(f)).map(f => `${k}.${f}`));
+  }
+  if (bad.length) hint(`后期不认识这几项，写了不起作用：${bad.join('、')}（能写的见 engine/look/index.js 开头）`);
+}
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
 function scalarItem(key, v, where) {
   if (typeof v !== 'number') return v;
@@ -96,6 +120,7 @@ const amountOf = (v, field) => isObj(v) ? v[field] ?? 0 : +v || 0;
 // opts.defaults 与 LOOK_BASE 逐项合并：对象项按字段覆盖，false / null 照样表示默认关
 export function lookDefaults(d) {
   if (!d) return LOOK_BASE;
+  checkFields(d);
   const o = { ...LOOK_BASE };
   for (const k of Object.keys(d)) {
     if (d[k] === undefined) continue;
@@ -118,6 +143,7 @@ function grainOpts(v, D) {
 
 // 每帧参数 p 和（合并过的）默认值 D → 各项的最终参数；null = 这一项关
 export function lookParams(p, D = LOOK_BASE) {
+  checkFields(p);
   const r = {};
   for (const k of ITEMS) r[k] = mergeParam(scalarItem(k, p[k], 'p'), D[k]);
   r.vignette = p.vignette === undefined ? D.vignette : amountOf(p.vignette, 'strength');

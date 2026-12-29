@@ -7,14 +7,15 @@
 //
 // 物体上的开关（userData，子物体继承父物体，子物体显式写了就以子物体为准）：
 //   outline: true            只有它为 true 的 Mesh / InstancedMesh 才描边；底板面片不要设
-//   outlineWidth: 1          线宽系数
+//   outlineWidth: 1          线宽系数；没写就用自己材质的 outlineW（默认的 1 不盖过上级物体写的；也不往下传）
 //   outlineAlpha: 1          线的不透明度系数（透明材质再乘自身 opacity）
 //   outlinePerInstance: true InstancedMesh 默认每个实例一个 ID；false = 整个 InstancedMesh 共用一个 ID
 //   outlineGroup: 'body'     同组的物体共用一个 ID，组内部件相接处不出线（只留外轮廓和深度折痕）
 //   outlineOccluder: 'auto'  不描边物体怎么挡线：'auto' | 'solid'(实心挡) | 'soft'(按自身 alpha 半挡) | 'own'(用自身材质实心挡) | false(不挡)
 //                            auto：透明材质 → soft；加色 / 正片叠底 / Points / Line → 不挡；ShaderMaterial → own；其它 → solid
-//   outlineVertex: { head, body, uniforms }  描边物体如果在自己的材质里做了顶点位移，把同样的 GLSL 交给 ID 图
-//                            （head 放在 main 之前，body 放在 #include <begin_vertex> 之后，改 transformed）
+//   outlineVertex: { head, body, uniforms }  物体在自己写的着色器里挪了顶点时，把同样的 GLSL 交给 ID 图
+//                            （head 放在 main 之前，body 放在 #include <begin_vertex> 之后，改 transformed）；
+//                            卡通材质的顶点钩子（vertexBegin 等）不用写，这里自动照样挪；不想让它跟就写 { head: '', body: '' }
 // 带贴图且 alphaTest / transparent 的材质按贴图 alpha 镂空。渲 ID 图期间物体的 onBeforeRender 出错会被吞掉
 // （它可能去改自己材质的 uniform，而此刻挂着的是 ID 材质）；'soft' / 'own' 沿用的材质若自带 onBeforeRender（例如按通道切混合），
 // 回调之后会重新套上挡线混合。
@@ -67,6 +68,18 @@ void main(){
   #endif
   gl_FragColor = vec4(mod(vId, 2048.), floor(vId / 2048.), uWidth, uAlpha);
 }`;
+
+// 卡通材质自己挪了顶点（engine/shade/toon.js 的 vertexPars / vertexMainStart / vertexBegin）：ID 图照样挪，墨线才贴得住形体
+const own = new WeakMap();
+function ownVertex(m) {
+  const h = m?.userData?.toonOpts;
+  if (!h?.vertexBegin) return undefined;
+  if (!own.has(m)) {
+    const body = `${h.vertexMainStart || ''}\n${h.vertexBegin}`;
+    own.set(m, { head: h.vertexPars || '', body: /\bobjectNormal\b/.test(body) ? `vec3 objectNormal = vec3( normal );\n${body}` : body, uniforms: m.userData.toon });
+  }
+  return own.get(m);
+}
 
 const BLEND_KEYS = ['blending', 'blendSrc', 'blendDst', 'blendEquation', 'blendSrcAlpha', 'blendDstAlpha', 'blendEquationAlpha', 'depthWrite'];
 const IDENT3 = new THREE.Matrix3();
@@ -134,7 +147,7 @@ export function createIdPass(renderer) {
       const mats = (o.isMesh || o.isSprite || o.isPoints || o.isLine) ? (Array.isArray(o.material) ? o.material : [o.material]) : null;
       const shown = mats ? mats.filter(inId) : [];
       if (shown.length) {   // 有要进 ID 图的材质（组）才处理；材质全不可见的物体原样留着（主渲染和 ID 图里 three 都跳过它）
-        const m0 = shown[0];
+        const m0 = shown[0], ov = u.outlineVertex ?? ownVertex(m0) ?? st.ov;
         // 换材质：进 ID 图的组换成 m（null = 沿用自身材质），noId 的组换成不可见材质，主渲染本来就不画的组保持不画
         const swapIn = m => {
           swaps.push([o, o.material]);
@@ -142,7 +155,7 @@ export function createIdPass(renderer) {
           guard(o);
         };
         if (st.outline === true && o.isMesh) {
-          const m = idMaterialFor(o, m0, st.ov, false);
+          const m = idMaterialFor(o, m0, ov, false);
           if (st.grp !== undefined && st.grp !== null) {   // 同组共用一个 ID：组内部件之间不出线
             if (!groups.has(st.grp)) groups.set(st.grp, nextId++);
             m.uniforms.uBaseId.value = groups.get(st.grp); m.uniforms.uPerInstance.value = 0;
@@ -150,7 +163,7 @@ export function createIdPass(renderer) {
             const n = o.isInstancedMesh && st.per !== false ? o.count : 1;
             m.uniforms.uBaseId.value = nextId; m.uniforms.uPerInstance.value = n > 1 ? 1 : 0; nextId += Math.max(1, n);
           }
-          const wmul = st.width ?? 1; maxWidth = Math.max(maxWidth, wmul);
+          const wmul = u.outlineWidth ?? (u.outlineWeight === 1 ? null : u.outlineWeight) ?? st.width ?? 1; maxWidth = Math.max(maxWidth, wmul);
           m.uniforms.uWidth.value = wmul;
           m.uniforms.uAlpha.value = (st.alpha ?? 1) * (m0 && m0.transparent ? m0.opacity : 1);
           swapIn(m);
@@ -168,7 +181,7 @@ export function createIdPass(renderer) {
             if (shown.length < mats.filter(drawn).length) swapIn(null);   // 多材质里 noId 的那几组：本组不画
           }
           else if (o.isMesh) {   // solid：ID=0、实心挡线
-            const m = idMaterialFor(o, m0, st.ov, true);
+            const m = idMaterialFor(o, m0, ov, true);
             m.uniforms.uBaseId.value = 0; m.uniforms.uPerInstance.value = 0; m.uniforms.uWidth.value = 0; m.uniforms.uAlpha.value = 0;
             swapIn(m);
           } else hide(o);
