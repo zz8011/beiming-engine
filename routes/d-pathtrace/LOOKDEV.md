@@ -208,7 +208,7 @@ export default definePathtraceFilm(({ width, height, title }) => {
   const filament = new T.MeshStandardMaterial({ color: 0x000000, emissive: 0xffa050, emissiveIntensity: 20000 });
   put(new T.Mesh(new T.SphereGeometry(0.03, 32, 24), filament), 0, 0.36, -0.2);
 ```
-模型里的玻璃多半是半透明材质，这里按不透明算，灯放在里面照不出来。上面把玻璃整块变没，再放一颗自己发光的小球当灯丝：它既看得见，又真的照亮周围。换成 `T.PointLight` 也行，只是看不见灯丝，而且不能放在模型自己的灯泡里面（灯泡是实心的，会把光全挡住）：往旁边挪几厘米。
+模型里的玻璃多半是半透明材质，这里按不透明算，灯放在里面照不出来。上面把玻璃整块变没，再放一颗自己发光的小球当灯丝：它既看得见，又真的照亮周围。换成 `T.PointLight` 也行，只是看不见灯丝，而且不能放在灯丝这个位置：这里是模型自己的灯泡，实心的，会把光全挡住，挪到灯泡外面才亮（试的这盏往下 7 厘米）。
 ### 雾：远处发灰，拉开层次
 ```ts
   scene.fog = new T.FogExp2(0xc8b8a8, 0.12);
@@ -220,6 +220,7 @@ export default definePathtraceFilm(({ width, height, title }) => {
   const mist = new T.FogVolume({ radialExtinction: 5, heightExtinction: 5, heightFalloff: 4 });
   mist.scale.set(0.7, 0.3, 0.7); put(mist, 0, 0.1, 0.1);   // scale 是直径（米）；heightExtinction 给 0 整团消失
 ```
+两个 5 是浓淡，2 就很淡。默认采样下满是颗粒，这一镜的 `pathtrace.shotSpp` 给到 192 才干净。
 ### 光柱：薄雾、窄聚光、几根挡条
 ```ts
   night(5);

@@ -83,7 +83,7 @@ function writeTestPng(file, W, H, frame, hideTexts) {
       let pr = r, pg = g, pb = b;
       if (x >= barX && x < barX + 64) { pr += 55; pg += 45; pb += 35; }
       if (!hideTexts && shot2 && x >= tx0 && x < tx1 && y >= ty0 && y < ty1) {
-        const stripe = ((x + y) % 7) !== 0;
+        const stripe = (x + y) % 7 < 3;   // 笔画占四成多，和真字差不多
         if (stripe) { pr = 242; pg = 245; pb = 250; }
       }
       const p = row + 1 + x * 3;

@@ -590,6 +590,24 @@ test('film check：没写 fonts 的 D 作品先提醒牌子上没有字，不等
   } finally { await fsRetryRm(root, { recursive: true, force: true }); }
 });
 
+test('film check：镜头的 shotSpp 比全片的 spp 还低，提醒这一镜加不上采样；模版自己不提醒', async () => {
+  const { checkCommand } = await import('../../tools/film/commands/check.mjs');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-check-spp-')), dir = path.join(root, 'old');
+  try {
+    fs.cpSync(path.join(ROOT, 'routes/d-pathtrace/template'), dir, { recursive: true });
+    const row = async spp => {
+      const doc = JSON.parse(fs.readFileSync(path.join(ROOT, 'routes/d-pathtrace/template/film.json'), 'utf8').replaceAll('{{NAME}}', 'old').replaceAll('{{TITLE}}', '北冥'));
+      if (spp) doc.pathtrace.spp = spp;
+      fs.writeFileSync(path.join(dir, 'film.json'), JSON.stringify(doc));
+      return (await checkCommand({}, [dir])).env.data.checks.find(c => c.id === 'samples');
+    };
+    assert.equal(await row(0), undefined);
+    const low = await row(192);
+    assert.equal(low.status, 'warn');
+    assert.match(low.message, /镜头 S02 的 shotSpp 是 48，比全片的 spp（192）还低/);
+  } finally { await fsRetryRm(root, { recursive: true, force: true }); }
+});
+
 test('出片前的检查（planSession）：不写文件；竖屏档位要生效描述；--size 是非交付的工作版；终渲档位要在 deliveries 里；预演、静帧不要生效描述', async () => {
   const { planSession } = await import('../../tools/film/lib/session.mjs');
   const { makeWork } = await import('./helpers.mjs');
