@@ -44,14 +44,15 @@ export function runView(film, run) {
   return {
     id: film.id, profile: run.profile?.id ?? null, output: { fps: film.fps, frameCount: Math.round(e.frames / k) }, events: film.raw.events ?? [], style: film.raw.style ?? null,
     shots: e.shots.map(s => ({ ...now.get(s.id), id: s.id, in: Math.round(s.in / k), out: Math.round(s.out / k) })),
+    beats: (e.events ?? []).map(x => ({ id: x.id, frame: Math.round(x.frame / k) })),   // 出那一版时片子登记的事件（灯亮、水滴落下）
     at: f => clamp(Math.round(f * k), 0, e.frames - 1), from: f => Math.round(f / k),
   };
 }
 
 // ───────────────────────── 第一遍 ─────────────────────────
 
-/** 看图单取哪些帧：每镜一张，长镜头每 5 秒一张；只有一两帧的镜头也不越界。moved(f) 是第 f 帧和前一帧差多少。 */
-export function sheetPlan(shots, fps, moved = () => 0) {
+/** 看图单取哪些帧：每镜一张，长镜头每 5 秒一张；只有一两帧的镜头也不越界。moved(f) 是第 f 帧和前一帧差多少，beats 是片子登记的事件。 */
+export function sheetPlan(shots, fps, moved = () => 0, beats = []) {
   const digits = Math.max(2, String(shots.length).length);
   return shots.flatMap((s, i) => {
     const n = Math.max(1, Math.ceil((s.out - s.in) / (LONG_SHOT_SEC * fps)));
@@ -61,7 +62,7 @@ export function sheetPlan(shots, fps, moved = () => 0) {
       return {
         shot: s.id, file: `${String(i + 1).padStart(digits, '0')}-${s.id}${n > 1 ? `-${k + 1}` : ''}.jpg`, frames: [a, b],
         cells: [Math.min(a + 3, mid), mid, b],   // 尾格取最后一帧：最后一两帧才冒出来的东西也要看得见
-        crop: mid, even: spread(a, b, moved), strip: around(busiest(a, b, fps, moved), a, b, fps),
+        crop: mid, even: onBeats(spread(a, b, moved), beats, a, b), strip: around(busiest(a, b, fps, moved), a, b, fps),
       };
     });
   });
@@ -81,6 +82,16 @@ function spread(a, b, moved) {
     while (next < sum) next += step;
   }
   return picked;
+}
+/** 片子登记的事件是要紧的一刻：离它最近的那一格挪到它身上；几个事件挤在一起只挪一格，不把别处取空。 */
+function onBeats(picked, beats, a, b) {
+  const row = [...picked];
+  for (const { frame } of beats) {
+    if (frame < a || frame > b) continue;
+    const i = row.reduce((best, f, k) => (Math.abs(f - frame) < Math.abs(row[best] - frame) ? k : best), 0);
+    if (row[i] === picked[i]) row[i] = frame;
+  }
+  return row.sort((p, q) => p - q);
 }
 /** 动作最大的一刻：前后一小段里画面变得最多；和上一镜比出来的那一格不算。都一样就取中间。 */
 function busiest(a, b, fps, moved) {
@@ -125,7 +136,7 @@ export async function makePacket(film, { id, dir, run }) {
   try {
     await withTools(dir, async t => {
       const changes = await t.changes(videoOf(dir, run));
-      sheets = sheetPlan(view.shots, film.fps, f => changes[view.at(f)] ?? 0).map(s => ({ ...s, code: newCode() }));
+      sheets = sheetPlan(view.shots, film.fps, f => changes[view.at(f)] ?? 0, view.beats).map(s => ({ ...s, code: newCode() }));
       // 只有细节局部要原尺寸，别的格子最宽八百来个点：4K 片子不必每帧都存一张 4K 图
       const got = await t.frames(videoOf(dir, run), sheets.flatMap(s => [...s.cells, ...s.even, ...s.strip]).map(view.at), 'frames', 1600);
       const full = await t.frames(videoOf(dir, run), sheets.map(s => view.at(s.crop)), 'full');
@@ -224,6 +235,7 @@ export function checkSecond(state, view, a) {
     if (!r) { bad.push(`改过的毛病 ${q.id} 没有答`); continue; }
     if (q.file) bad.push(codeProblem(`${q.id} 并排图`, r.code, q.code));
     if (!choices.includes(r.answer)) bad.push(`改过的毛病 ${q.id} ${isStr(r.answer) ? `答的是「${r.answer}」` : '没有答'}：只能写 ${choices.join(' / ')}`);
+    else if (!['左', '右', '否'].includes(r.answer) && !isStr(r.why)) bad.push(`改过的毛病 ${q.id} 答了「${r.answer}」，没写为什么（why）`);
   }
   if (!VERDICTS.includes(a.verdict)) bad.push(`没有写结论（verdict：${VERDICTS.join(' / ')}）`);
   return bad.filter(Boolean);
@@ -252,10 +264,23 @@ function styleRefs(film, flow) {
   return { text, images: [...some, ...images] };
 }
 
-/** 一条毛病在某次运行里对应的画面：正中一帧，加前后（或整段里）几格。旧画面按它在镜头里的相对位置对到新画面。 */
-function pictureAt(x, from, to, fps) {
+/** 旧画面第 f 帧，到新画面里是第几帧：镜头的头尾和两版都登记了的事件对齐，中间按比例。只按比例，节奏改过的镜头会错过要看的那一下。 */
+export function frameMap(from, to, was = [], now = []) {
+  const at = new Map(now.map(e => [e.id, e.frame])), pins = [[from.in, to.in]];
+  for (const e of [...was].sort((p, q) => p.frame - q.frame)) {
+    const [f, g] = pins.at(-1), n = at.get(e.id);
+    if (n !== undefined && e.frame > f && e.frame < from.out && n > g && n < to.out) pins.push([e.frame, n]);
+  }
+  pins.push([from.out, to.out]);
+  return f => {
+    const i = Math.max(1, pins.findIndex(([p]) => f < p)), [f0, g0] = pins[i - 1], [f1, g1] = pins[i];
+    return clamp(g0 + Math.round((f - f0) * (g1 - g0) / (f1 - f0)), to.in, to.out - 1);
+  };
+}
+
+/** 一条毛病在某次运行里对应的画面：正中一帧，加前后（或整段里）几格。 */
+function pictureAt(x, to, fps, move = f => f) {
   const [a, b] = x.frames ?? [x.frame, x.frame + 1];
-  const move = f => clamp(to.in + Math.round((f - from.in) * (to.out - to.in) / (from.out - from.in)), to.in, to.out - 1);
   const mid = move(Math.floor((a + b - 1) / 2));
   return { mid, strip: x.frames ? [...new Set([0, 1, 2, 3, 4].map(i => move(a + Math.round((b - 1 - a) * i / 4))))] : around(mid, to.in, to.out - 1, fps) };
 }
@@ -270,11 +295,11 @@ function recheckPlan(film, flow, { id, run, outRoot }, view) {
     const to = view.shots.find(s => s.id === shotId), from = was?.shots.find(s => s.id === shotId);
     if (!to) return { issue: x, gone: true };
     if (!from || Math.abs(shape(old.run) - shape(run)) > 0.01) return { issue: x };
-    const now = pictureAt(x, from, to, film.fps), before = pictureAt(x, from, from, film.fps);
+    const move = frameMap(from, to, was.beats, view.beats), now = pictureAt(x, to, film.fps, move), before = pictureAt(x, from, film.fps);
     if (jobOf(old.run) === 'stills') {
       const still = (readJson(path.join(old.dir, 'frames.json'))?.frames ?? []).filter(f => f.frame >= from.in && f.frame < from.out).sort((p, q) => Math.abs(p.frame - before.mid) - Math.abs(q.frame - before.mid))[0];
       const file = still && path.join(old.dir, 'stills', path.basename(still.path));
-      return file && fs.existsSync(file) ? { issue: x, old: { still: file }, now: { mid: pictureAt({ frame: still.frame }, from, to, film.fps).mid, strip: [] } } : { issue: x };
+      return file && fs.existsSync(file) ? { issue: x, old: { still: file }, now: { mid: move(still.frame), strip: [] } } : { issue: x };
     }
     return fs.existsSync(videoOf(old.dir, old.run)) ? { issue: x, old: { ...before, video: videoOf(old.dir, old.run), at: was.at, run: old.id }, now } : { issue: x };
   });
@@ -312,7 +337,7 @@ export async function writeSecond(film, flow, r, state) {
   const rechecks = plan.filter(p => !p.gone).map(p => { const pair = pairs.find(x => x.issue === p.issue); return { id: p.issue.id, ...(pair ? { file: `pairs/${p.issue.id}.jpg`, code: pair.code, newSide: pair.newSide } : {}) }; });
   writeJson(path.join(home, 'answers.json'), {
     format: FORMATS.second, packet: state.packet, shots: view.shots.map(s => ({ id: s.id, answers: Object.fromEntries(asked.map(q => [q.n, ''])) })),
-    issues: [], ...(rechecks.length ? { rechecks: rechecks.map(q => ({ id: q.id, ...(q.file ? { code: '' } : {}), answer: '' })) } : {}), top: [], verdict: '',
+    issues: [], ...(rechecks.length ? { rechecks: rechecks.map(q => ({ id: q.id, ...(q.file ? { code: '' } : {}), answer: '', why: '' })) } : {}), top: [], verdict: '',
   });
   fs.writeFileSync(path.join(home, 'task.md'), secondTask({ view, state, asked, sound, style, refs, spoken: narration(film, dir, view.shots), rechecks: rechecks.map(q => ({ ...q, issue: flow.issues.find(x => x.id === q.id) })), settled: flow.issues.filter(x => ['explained', 'wontfix'].includes(x.state)) }));
   const next = { ...state, stage: 'second', second: { asked: asked.map(q => q.n), rechecks, gone: plan.filter(p => p.gone).map(p => p.issue.id) } };
@@ -352,10 +377,10 @@ ${view.shots.map(s => `
 `).join('')}${rechecks.length ? `
 ## 上次的毛病，说是改好了
 
-逐条看，答在 answers.json 的 rechecks 里。这里列着的不用再写进 issues。
+逐条看，答在 answers.json 的 rechecks 里。答「看不出区别」「是」「看不清」的，在 why 里写一句为什么。这里列着的不用再写进 issues。
 ${rechecks.map(({ id, file, issue: x }) => `
 - ${id}（${whereOf(x)}）：${x.problem}${x.expected ? `。本来该看到：${x.expected}` : ''}
-  ${file ? `看 ${file}，抄下右上角的码。这条毛病，哪一边更轻？答「左」「右」「看不出区别」。靠删掉、压暗、虚化换来的干净不算更轻。` : '没有旧图可以比。这条说的毛病，现在还看得到吗？答「是」「否」「看不清」。'}`).join('\n')}
+  ${file ? `看 ${file}，抄下右上角的码。这条毛病，哪一边更轻？答「左」「右」「看不出区别」。说明里要的东西被删掉、压暗、虚化，不算更轻；说明里已经不要的东西整个没了，算更轻。` : '没有旧图可以比。这条说的毛病，现在还看得到吗？答「是」「否」「看不清」。'}`).join('\n')}
 ` : ''}${settled.length ? `
 ## 已经有结论的，不用再提
 ${settled.map(x => `
@@ -366,13 +391,13 @@ ${settled.map(x => `
 
 export function watchRecord(view, state, a, number) {
   const rows = rowsOf(a), first = rowsOf(state.first), { asked, rechecks, gone } = state.second;
-  const again = new Map((a.rechecks ?? []).map(r => [r.id, r.answer]));
+  const again = new Map((a.rechecks ?? []).map(r => [r.id, r]));
   return {
     watch: {
       kind: state.kind, run: state.run, profile: view.profile,
       shots: view.shots.map(s => ({ id: s.id, sees: first.get(s.id).sees.trim(), answers: WATCH_QUESTIONS.map(q => (asked.includes(q.n) ? rows.get(s.id).answers[q.n] : null)), purpose: s.purpose ?? null })),
       retell: state.first.retell.trim(), unclear: state.first.unclear,
-      rechecks: [...rechecks.map(q => ({ id: q.id, ok: q.file ? again.get(q.id) === q.newSide : again.get(q.id) === '否', how: q.file ? '修前修后并排' : '没有旧图可比' })), ...gone.map(id => ({ id, ok: true, how: '这一镜已经删掉' }))],
+      rechecks: [...rechecks.map(q => ({ id: q.id, ok: again.get(q.id).answer === (q.file ? q.newSide : '否'), how: q.file ? '修前修后并排' : '没有旧图可比', ...(isStr(again.get(q.id).why) ? { why: again.get(q.id).why.trim() } : {}) })), ...gone.map(id => ({ id, ok: true, how: '这一镜已经删掉' }))],
       top: (Array.isArray(a.top) ? a.top : []).filter(isStr).slice(0, 5), verdict: a.verdict,
     },
     issues: a.issues.map(x => {

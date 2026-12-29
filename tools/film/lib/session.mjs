@@ -208,20 +208,24 @@ export function planSession({ kind, filmArg, opts }) {
   }
   const cuts = cutsOf(shots);
   const newShotsById = new Map(shots.map(s => [s.id, s]));
-  const markFrames = [...new Set(film.events.map(e => mapTimelineFrame(e.frame, {
-    origShots: audioFirst ? film.shots : [],
-    newShotsById: audioFirst ? newShotsById : new Map(),
-    k,
-    frames,
-    isEnd: false,
-  })).filter(f => f >= 0 && f < frames))];
+  const events = film.events.map(e => ({
+    id: e.id,
+    frame: mapTimelineFrame(e.frame, {
+      origShots: audioFirst ? film.shots : [],
+      newShotsById: audioFirst ? newShotsById : new Map(),
+      k,
+      frames,
+      isEnd: false,
+    }),
+  })).filter(e => e.frame >= 0 && e.frame < frames);
+  const markFrames = [...new Set(events.map(e => e.frame))];
   const outRoot = opts.outRoot ? path.resolve(opts.outRoot) : film.outRoot;
   // --size 改了画幅的 build 是工作版、不是交付件：交付 QA 按档位查画幅必然不过，所以不跑，只核对规格（见 commands/build.mjs）
   const sizeWork = kind === 'build' && !!size;
   if (sizeWork) warnings.push({ code: 'size-not-deliverable', message: `按 --size ${size[0]}x${size[1]} 改了画幅：这是工作版，不是交付件——不跑机器 QA（档位 ${profile.id} 要 ${profile.baseWidth}×${profile.baseHeight}），只核对帧数、画幅、帧率与音轨；要交付请换档位：--profile <档位>` });
   // 本次规格与 film.json 不同、又要交给机器 QA 的（页面型路线的 build），或启用 --audio-first 改写了镜头/总帧数：开运行目录后写生效描述
   const effective = kind === 'build' && film.route !== 'b' && (Boolean(audioFirst) || (!sizeWork && differs(film, { width, height, fps, frames })));
-  return { film, profile, width, height, fps, frames, shots, cuts, markFrames, query, audio, audioFirst, outRoot, size, sizeWork, effective, warnings, notes };
+  return { film, profile, width, height, fps, frames, shots, cuts, events, markFrames, query, audio, audioFirst, outRoot, size, sizeWork, effective, warnings, notes };
 }
 
 /** 本片字体子集没生成或过期就退出。和 planSession 分开：新片要先判流程，需求都没写就不必先报缺字体。 */
@@ -232,7 +236,7 @@ export function assertFonts(film) {
 
 export async function openSession({ command, kind, filmArg, opts, plan = null, preflightFn = preflight }) {
   const p = plan || planSession({ kind, filmArg, opts });
-  const { film, profile, width, height, fps, frames, shots, cuts, markFrames, query, audio, outRoot, warnings, notes } = p;
+  const { film, profile, width, height, fps, frames, shots, cuts, events, markFrames, query, audio, outRoot, warnings, notes } = p;
   assertFonts(film);
 
   const repoBefore = repoSnapshot();
@@ -253,7 +257,7 @@ export async function openSession({ command, kind, filmArg, opts, plan = null, p
   const sh = findSh({ env: process.env });
 
   const ctx = {
-    command, kind, final: !!opts.final, opts, film, profile, width, height, fps, frames, shots, cuts, markFrames, query, audio,
+    command, kind, final: !!opts.final, opts, film, profile, width, height, fps, frames, shots, cuts, events, markFrames, query, audio,
     outRoot, run, lock, pyInfo: py, python: py.cmd, pythonArgs: py.args, pythonExe: py.executable, sh: sh.path, tools, git, env, usageReceiptFile, warnings, notes, startedAt: new Date().toISOString(), repoBefore,
     art: {}, meta: {}, steps: [], timing: {}, qa: null, technical: null, gpu: null, nativeDevice: null, r3d: null, ptRuntime: null, outputs: [],
     sizeWork: !!p.sizeWork, filmEffective: null,
@@ -443,7 +447,7 @@ export function runJsonBody(ctx, extra = {}) {
     actualEncoder: encoderOf(ctx),
     softwareFallback: Boolean(nd?.software) || SOFTWARE.test(String(ctx.gpu || '')),
     profile: { id: ctx.profile.id, source: ctx.profile.source, width: ctx.width, height: ctx.height, fps: ctx.fps, lufs: ctx.profile.lufs, lufsTol: ctx.profile.lufsTol, truePeak: ctx.profile.truePeak, ...(ctx.profile.sizeOverride ? { sizeOverride: true } : {}), ...(ctx.profile.custom ? { custom: true, base: ctx.profile.base } : {}) },
-    expected: { frames: ctx.frames, width: ctx.width, height: ctx.height, fps: ctx.fps, shots: ctx.shots.filter(s => !s.implicit).map(s => ({ id: s.id, in: s.in, out: s.out })), cuts: ctx.cuts },
+    expected: { frames: ctx.frames, width: ctx.width, height: ctx.height, fps: ctx.fps, shots: ctx.shots.filter(s => !s.implicit).map(s => ({ id: s.id, in: s.in, out: s.out })), cuts: ctx.cuts, events: ctx.events },
     // 本次规格与 film.json 不同时交给机器 QA 的作品描述（运行目录里的 film.effective.json）；与 film.json 一致时为 null，QA 直接读 film.json
     filmEffective: ctx.filmEffective ? { path: rel(ctx.filmEffective.path), sha256: ctx.filmEffective.sha256, from: rel(ctx.filmEffective.from), fromSha256: ctx.filmEffective.fromSha256, profile: ctx.filmEffective.profile, changes: ctx.filmEffective.changes } : null,
     deliverable: ctx.kind === 'build' && !ctx.sizeWork,

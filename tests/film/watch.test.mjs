@@ -11,7 +11,7 @@ import { frameChanges } from '../../tools/film/lib/media.mjs';
 import { exec } from '../../tools/film/lib/proc.mjs';
 import { reviewPanel } from '../../tools/film/lib/review-page.mjs';
 import { loadFilm } from '../../tools/film/lib/spec.mjs';
-import { checkFirst, pairPage, parseAnswers, questionsFor, runView, sheetPlan } from '../../tools/film/lib/watch.mjs';
+import { checkFirst, frameMap, pairPage, parseAnswers, questionsFor, runView, sheetPlan } from '../../tools/film/lib/watch.mjs';
 import { fsRetryRm } from '../../core/foundation/atomic-fs.mjs';
 import { ffmpegBins } from '../../tools/env/lib/ffmpeg.mjs';
 import { ROOT, cleanupTestRoot, editFilm, makeWork, runCli, withoutFlow, writeBrief } from './helpers.mjs';
@@ -92,6 +92,19 @@ test('看图单：每镜一张，长镜头每 5 秒一张；只有一两帧的�
   // 八格一半按时间、一半按动了多少分：只在第 40–47 帧动的镜头，那一小段至少占三格，后面停着的不再重复取四五格
   const [quick] = sheetPlan([{ id: 'S1', in: 0, out: 120 }], 24, f => (f >= 40 && f < 48 ? 20 : 0));
   assert.ok(quick.even.filter(f => f >= 40 && f < 48).length >= 3 && quick.even.length === 8 && quick.even.at(-1) > 100, String(quick.even));
+  // 片子登记的事件一定有一格：最近的那格挪过去；挤在一起的几个只挪一格，别的镜头的不管
+  const beat = (...at) => sheetPlan([{ id: 'S1', in: 0, out: 120 }], 24, () => 0, at.map(frame => ({ id: `e${frame}`, frame })))[0].even;
+  assert.deepEqual([beat(), beat(50), beat(50, 51, 200)], [[7, 22, 37, 52, 67, 82, 97, 112], [7, 22, 37, 50, 67, 82, 97, 112], [7, 22, 37, 50, 67, 82, 97, 112]]);
+});
+
+test('旧画面对到新画面：镜头头尾和两版都登记了的事件对齐，中间按比例', () => {
+  // 一部实测的片子：水滴从第 150 帧挪到第 118 帧，镜头从 90–240 变成 66–240；只按比例会去看第 136 帧，水滴早落完了
+  const from = { in: 90, out: 240 }, to = { in: 66, out: 240 }, drop = frame => [{ id: 'last-drop', frame }];
+  const at = (f, ...marks) => frameMap(from, to, ...marks)(f);
+  assert.deepEqual([at(150), at(150, drop(150), drop(118)), at(90, drop(150), drop(118)), at(239, drop(150), drop(118))], [136, 118, 66, 239]);
+  assert.equal(at(150, drop(150), []), 136, '新版没登记这个事件，照旧按比例');
+  // 事件挪到别的镜头、前后次序反了：不拿来对
+  assert.deepEqual([at(150, drop(150), drop(30)), at(200, [{ id: 'a', frame: 120 }, { id: 'b', frame: 200 }], [{ id: 'a', frame: 180 }, { id: 'b', frame: 100 }])], [136, 220]);
 });
 
 test('动作最大的一刻：整幅画面一起变暗（结尾淡出）不算动作', { skip }, async () => {
@@ -268,7 +281,7 @@ test('和原来那一版没法比的，照写的记，但要先有人看过才�
     assert.match(flow().blocks.final.message, /1 条毛病说改了，但没法和原来那一版比，要先有人看过；样张[^\n]*\n {2}W1 /, what);
     assert.match(flow().next, new RegExp(`review watch \\S+ --run ${now.id}`), what);
     assert.match(fs.readFileSync(path.join(now.dir, 'player.html'), 'utf8'), /和原来那一版没法比，程序没核对过是不是真的变了/, what);
-    s.watch(now, a => { a.rechecks[0].answer = answer; });
+    s.watch(now, a => { Object.assign(a.rechecks[0], { answer, why: '两边一样' }); });
     assert.equal(flow().issues[0].state, state, what);
   }
 });
@@ -335,8 +348,10 @@ test('复看：新旧两版左右并排；看不出区别就重新打开，再�
   assert.equal(pair.file, 'pairs/W1.jpg');
   assert.ok(fs.existsSync(path.join(ROOT, st.dir, 'second', pair.file)));
   assert.doesNotMatch(fs.readFileSync(path.join(ROOT, st.dir, 'second/task.md'), 'utf8'), /新|旧图|改过的那/, '不说哪边是新的');
-  const done = s.good('answer', '--file', s.fill(second, 'second', a => { a.rechecks[0].answer = '看不出区别'; }));
-  assert.deepEqual(done.rechecks, [{ id: 'W1', ok: false, how: '修前修后并排' }]);
+  assert.match(s.refused('contract.answers-incomplete', 'answer', '--file', s.fill(second, 'second', a => { a.rechecks[0].answer = '看不出区别'; })).message, /W1 答了「看不出区别」，没写为什么/);
+  const done = s.good('answer', '--file', s.fill(second, 'second', a => { Object.assign(a.rechecks[0], { answer: '看不出区别', why: '两边的断口一样毛' }); }));
+  assert.deepEqual(done.rechecks, [{ id: 'W1', ok: false, how: '修前修后并排', why: '两边的断口一样毛' }]);
+  assert.match(runCli(['status', s.rel]).stdout, /W1 .*改过以后再看：两边的断口一样毛/, '状态里说得出为什么没算改好');
   // 并排图左右随机，送审页上写「修前」「修后」的不能写反：两张各自像哪一次出的片
   const looks = [first, second].map(({ dir }) => { const f = path.join(dir, 'look.png'); assert.ok(ok(ffmpeg, ['-v', 'error', '-ss', '4', '-i', path.join(dir, 'animatic.mp4'), '-frames:v', '1', f])); return f; });
   const near = spawnSync(process.execPath, ['tools/env/py.mjs', '-c', 'import sys; from PIL import Image, ImageChops, ImageStat; small = lambda f, box: Image.open(f).convert("RGB").crop(box).resize((40, 22)); a = [small(f, (0, 0, 320, 180)) for f in sys.argv[1:3]]; print(*[min((0, 1), key=lambda k: sum(ImageStat.Stat(ImageChops.difference(a[k], small(f, (0, 0, 800, 450)))).mean)) for f in sys.argv[3:]])', ...looks, ...pairPage(second.dir, 'W1')], { cwd: ROOT, encoding: 'utf8' });

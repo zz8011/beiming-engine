@@ -116,7 +116,7 @@ export function humanIssues(records, { decision, issues, mustChange, quote }) {
 export const ISSUE_STATE_LABELS = Object.freeze({ open: '还没有着落', fixed: '改了，等确认', verified: '确认改好', wontfix: '负责人说不改', explained: '解释过，不是毛病', passed: '负责人认可时一并算过', replaced: '是以前提的参考意见，后来整片又看过一遍，不再算' });
 /** 「S02 第 63 帧」「整片」：一条毛病说的是哪里。 */
 export const whereOf = x => (x.scope === 'film' ? '整片' : `${x.shot ? `${x.shot} ` : ''}第 ${x.frame ?? `${x.frames[0]}–${x.frames[1] - 1}`} 帧`);
-export const issueLine = x => `${x.id}  ${whereOf(x)}  ${x.problem}`;
+export const issueLine = x => `${x.id}  ${whereOf(x)}  ${x.problem}${x.state === 'open' && x.recheck?.why ? `（改过以后再看：${x.recheck.why}）` : ''}`;
 
 // ───────────────────────── 本机的运行 ─────────────────────────
 
