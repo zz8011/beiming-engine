@@ -1,0 +1,3 @@
+- 新增导演法则四本 `routes/directing/laws/{direction,motion,performance,screening}.md`（法则 ID `beiming.law.{direction,motion,performance,screening}@v1`，各 ≤120 行）：方向锁与三阶段轻拍板、动态与双时钟、角色与物体表演物理硬法则、双栏三层审片（人类签字 / 软栏只剪枝不寻优 / 零模型硬门禁，不可判定一律 `UNVERIFIED`）。门禁参数只引用 `packages/aesthetic-gates/` 与 `core/verify/delivery-audit.mjs` 的函数名与参数名，不另抄数值。
+- 新增 `routes/directing/exemplars.catalog.json`：按 `law_id` 与工艺类别索引仓内开源中立范例的元数据（只含相对路径，不含任何媒体或第三方素材）。
+- `tools/check_directing_docs.py` 扩展：第三方禁用词表加入排除对比素材名；法则超 120 行、缺本、缺 ID，范例索引 schema、`law_id`、引用路径与媒体后缀，以及商业主体与私有工具名一律报错，法则与范例索引里的这些名字在出处段内同样不豁免；`laws/` 与索引互相依赖，缺一个就红，不静默跳过。`tests/tools/test_check_directing_docs.py` 配套必红负测。只增文档与检查，不改运行时。
