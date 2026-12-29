@@ -820,6 +820,7 @@
     "tools/lib/README.md",
     "tools/lib/cli.py",
     "tools/lib/filmspec.mjs",
+    "tools/lib/pages-docs.mjs",
     "tools/lib/routes.mjs",
     "tools/lib/schema.mjs",
     "tools/lib/vendor.mjs",
@@ -971,8 +972,7 @@
     "cases:restore": "node tools/env/py.mjs tools/casebook.py restore",
     "cases:index": "node tools/env/py.mjs tools/casebook.py index",
     "cases:rights": "node tools/env/py.mjs tools/casebook.py rights --check",
-    "site:build": "node tools/env/py.mjs tools/build-showcase.py",
-    "site:deps": "npm ci --prefix site",
+    "site:build": "node tools/build-pages.mjs",
     "site:qa": "node tools/site-qa.mjs"
   },
   "dependencies": {

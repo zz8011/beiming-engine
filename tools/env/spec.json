@@ -290,8 +290,7 @@
       "default": "macOS metal、Windows vulkan、Linux 不传参数（default）；写错或平台不对时渲染器退出 2",
       "readBy": [
         "engine/render/lib/gpu.mjs",
-        "tools/env/lib/browser.mjs",
-        "tools/site-qa.mjs"
+        "tools/env/lib/browser.mjs"
       ]
     },
     {

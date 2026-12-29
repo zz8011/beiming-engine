@@ -158,7 +158,7 @@
 | `beiming smoke` | `tools/smoke-packed-packages.mjs` | 发行 | 已接入；只在引擎仓库里用：发行包干跑 + 空白目录冒烟门禁；`--install` 再把包装进临时目录，照使用者的步骤做片：`beiming setup`、四条路线新建与检查、C 路线照看片流程出正式版、再出一版（没走到的步骤要被拒绝）、汇成片型表、A 路线出小画幅，最后经 `beiming mcp connect` 出一段片。经 mcp 出片要显卡，跑不了退出码 3；没有显卡的机器加 `--without-webgpu`，这几步标成跳过 |
 
 ### 9.2 npm 脚本
-`package.json` 的 92 个脚本按以下 10 组连续排列，只给开发和维护用；面向使用者的命令已改走 9.1 的 `beiming <子命令>`（2026-12 从 npm 脚本挪过去 27 条，各子命令对应的入口文件见 9.1 的表）。旧预览壳 `serve`、`site:serve` 已随 Stage 3 统一工作台切换退役：
+`package.json` 的 91 个脚本按以下 10 组连续排列，只给开发和维护用；面向使用者的命令已改走 9.1 的 `beiming <子命令>`（2026-12 从 npm 脚本挪过去 27 条，各子命令对应的入口文件见 9.1 的表）。旧预览壳 `serve`、`site:serve` 已随 Stage 3 统一工作台切换退役：
 
 | 分组 | 数量 | 常用入口 |
 |---|---|---|
@@ -171,7 +171,7 @@
 | 7. C 路线（风格与字体核对） | 2 | `c:styles:check`、`c:fonts:check` |
 | 8. 声音（高级与内部工具） | 5 | `audio:cuecheck`、`audio:erb`、`audio:bne`、`audio:foundry`、`audio:samples` |
 | 9. 质量检查、合规、CI 与测试 | 28 | `check`、`check:repo`、`check:pre-push`、`comp:scan`、`test`、`test:parity`、`lint` |
-| 10. 评测、案例库与作品站 | 22 | `eval:bank`、`eval:selftest`、`cases:list`、`cases:restore`、`site:build`、`site:deps` |
+| 10. 评测、案例库与作品站 | 21 | `eval:bank`、`eval:selftest`、`cases:list`、`cases:restore`、`site:build` |
 
 stdio MCP 入口不设 `npm run` 脚本（避免 npm 横幅污染逐行 JSON-RPC）：agent 只用 `beiming mcp connect`（八个工具，连本机常驻进程；`beiming mcp` 不带动作只列出 `connect`、`setup` 两个动作）与内置建模入口 `beiming for3d mcp`（四个工具，对应 `packages/for3d/bin/beiming-for3d-mcp.mjs`）。新的 MCP 入口不许加，由 `agent.mcp-entries` 检查守着。
 
@@ -212,7 +212,7 @@ stdio MCP 入口不设 `npm run` 脚本（避免 npm 横幅污染逐行 JSON-RPC
 | `eval:stress`、`eval:ablation` | `tools/eval/stress.mjs`、`tools/eval/ablation.mjs` | 评测 | 已接入（`eval:stress` 按固定种子程序化生成一批带毛病的网格压测整备链，`--strict` 时有不该失败的失败退出 4，可加 `--cond-pipe` 拿外置整备工具作对照；`eval:ablation --regrade <记录.json>` 只对已有的对照试验记录复评，不调用模型） |
 | `test:env`、`test:qa`、`test:comp`、`test:eval` | `node --test "tests/<域>/*.test.mjs"` | 各域属主 | 例外（不适用）：参数由 Node 的测试运行器解释；总入口 `npm test` 已接入 |
 | `cases:list`、`cases:check`、`cases:restore`、`cases:index`、`cases:rights` | `tools/casebook.py` 经 `tools/env/py.mjs` | 案例库 | `casebook.py` 已接入 `cli.py`；经 `py.mjs` 启动的写法契约测试还认不出，登记为已知例外 |
-| `site:build`、`site:deps`、`site:qa` | `tools/build-showcase.py`、`npm ci --prefix site`、`tools/site-qa.mjs` | 作品站会话 | 待改造（作品站维护）：`site:build` 会重建 `out/site`，`site:deps` 会重建 `site/node_modules` 且参数由 npm 解释，`site:qa` 的 `--json` 信封未接入 |
+| `site:build`、`site:qa` | `tools/build-pages.mjs`、`tools/site-qa.mjs` | 作品站会话 | `site:build` 零依赖构建静态站点与 SSOT 文档到 `out/site`；`site:qa` 的 `--json` 信封未接入 |
 | `for3d:build`、`for3d:build:wasm`、`build:wasm`、`for3d:test`、`for3d:smoke` | `cargo build`（原生命令行程序）、`packages/for3d` 的 `build:wasm` 与 `test`、`tests/for3d/smoke.mjs` | for3d 几何内核 | 例外（不适用）：前四个把参数交给 cargo 或 `packages/for3d` 自己的 npm 脚本（`build:wasm` 与 `for3d:build:wasm` 相同，供照抄 `packages/for3d/CONTRIBUTING.md` 的命令），`for3d:smoke` 是 node:test 测试文件；构建需要 Rust 工具链，WASM 产物已入库，日常调用不需要构建 |
 
 属主与原因以 `tests/cli/contract.test.mjs` 的 `KNOWN_EXCEPTIONS` 为准；表里没有、`package.json` 里新加的脚本会让契约测试失败；脚本总数与分组数量对不上 `package.json` 时 `core.cli-registry` 检查报错。

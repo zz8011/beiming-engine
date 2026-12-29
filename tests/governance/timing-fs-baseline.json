@@ -1497,13 +1497,6 @@
     "tests/routes/route-registry-single-source.test.mjs": {
       "rawFs": 1
     },
-    "tests/site/build-showcase.test.mjs": {
-      "rawFs": 2
-    },
-    "tests/site/site-qa.test.mjs": {
-      "timing": 3,
-      "rawFs": 8
-    },
     "tests/style/fonts.test.mjs": {
       "rawFs": 36
     },
@@ -1789,9 +1782,6 @@
       "rawFs": 4
     },
     "tools/repo-check/rules/cases/cases.test.mjs": {
-      "rawFs": 1
-    },
-    "tools/site-qa.mjs": {
       "rawFs": 1
     },
     "tools/smoke-packed-packages.mjs": {
