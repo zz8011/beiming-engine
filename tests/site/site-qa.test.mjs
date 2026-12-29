@@ -383,6 +383,7 @@ test('BE-PR418-P2-1: resolveSafeDocHref & renderMarkdownSafe render safe links, 
       '| Item | Link |',
       '| --- | --- |',
       '| API | [Arch](docs/architecture/README.md) |',
+      '| `--route a\\|b\\|c\\|d` | Select route |',
     ].join('\n');
     renderMarkdownSafe(box, md, 'README.md');
     assert.equal(box.findAll((n) => n.tagName === 'H4').length, 1);
@@ -402,7 +403,27 @@ test('BE-PR418-P2-1: resolveSafeDocHref & renderMarkdownSafe render safe links, 
     assert.equal(box.findAll((n) => n.tagName === 'THEAD').length, 1);
     assert.equal(box.findAll((n) => n.tagName === 'TBODY').length, 1);
     assert.equal(box.findAll((n) => n.tagName === 'TH').length, 2);
-    assert.equal(box.findAll((n) => n.tagName === 'TD').length, 2);
+    const tds = box.findAll((n) => n.tagName === 'TD');
+    assert.equal(tds.length, 4, 'escaped pipes inside table cells must not split into extra columns');
+    assert.equal(tds[2].findAll((n) => n.tagName === 'CODE')[0]?.textContent, '--route a|b|c|d');
+    assert.equal(tds[3].textContent, 'Select route');
+
+    // Inline formatting inside link labels (**bold**, *italic*, `code`) without raw asterisks or nested <a>
+    const fmtBox = new MiniNode('article');
+    renderMarkdownSafe(
+      fmtBox,
+      'Visit [**WonderX**](https://wonderx.video), [*Guide*](https://example.com/g), [`CLI`](docs/CLI.md), and [**NoLink**](javascript:alert(1)).',
+      'README.md',
+    );
+    const fmtLinks = fmtBox.findAll((n) => n.tagName === 'A');
+    assert.equal(fmtLinks.length, 3);
+    assert.equal(fmtLinks[0].attrs.href, 'https://wonderx.video/');
+    assert.equal(fmtLinks[0].findAll((n) => n.tagName === 'STRONG').length, 1);
+    assert.equal(fmtLinks[0].textContent, 'WonderX');
+    assert.equal(fmtLinks[1].findAll((n) => n.tagName === 'EM').length, 1);
+    assert.equal(fmtLinks[2].findAll((n) => n.tagName === 'CODE').length, 1);
+    assert.doesNotMatch(fmtBox.textContent, /\*\*/, 'rendered link labels must not leak raw **');
+    for (const a of fmtLinks) assert.equal(a.findAll((n) => n.tagName === 'A').length, 1, 'links must not nest <a>');
   } finally {
     globalThis.document = prevDoc;
   }
@@ -491,7 +512,7 @@ test('BE-PR418-P2-3 & P2-5: Route Ledger distinguishes MIT core vs Route B licen
   const html = fs.readFileSync(path.join(ROOT, 'site/index.html'), 'utf8');
   const js = fs.readFileSync(path.join(ROOT, 'site/js/app.js'), 'utf8');
   assert.match(html, /MIT · B: FSL-1\.1-ALv2/, 'Route Ledger head must distinguish MIT core from Route B boundary');
-  assert.match(html, /packages\/r3d · FSL-1\.1-ALv2/, 'Route B ledger entry must reference packages/r3d boundary');
+  assert.match(html, /packages\/r3d · <span class="nowrap">FSL-1\.1-ALv2<\/span>/, 'Route B ledger entry must keep Route B license badge non-wrapping');
   assert.doesNotMatch(html, /\bRAEA\b/i, 'site/index.html must not leak banned upstream codename');
   assert.doesNotMatch(js, /\b(?:innerHTML|outerHTML|document\.write)\b/, 'site/js/app.js must not use unsafe DOM sinks');
   assert.doesNotMatch(html, /Native renders from open-source scenes/, 'showcaseNote must align with D12 and not misuse Native');

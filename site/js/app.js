@@ -57,9 +57,17 @@ const HTML_ENTITIES = { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '
 const HTML_TAG_RE = /<\/?(?:br|div|span|p|a|img|picture|source|table|thead|tbody|tr|th|td|details|summary|hr|sup|sub|strong|em|b|i|code|pre|h[1-6]|ul|ol|li)\b[^>]*>/gi;
 export const decodeHtmlEntities = (s) => String(s || '').replace(/&(?:amp|lt|gt|quot|#39|apos|nbsp);/g, (m) => HTML_ENTITIES[m] || m);
 
+const hasControlChar = (s) => {
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c <= 0x1f || c === 0x7f) return true;
+  }
+  return false;
+};
+
 export function resolveSafeDocHref(rawHref, docPath = '') {
   const raw = String(rawHref || '').trim();
-  if (!raw || /[\u0000-\u001f\u007f]/.test(raw) || raw.startsWith('//')) return null;
+  if (!raw || hasControlChar(raw) || raw.startsWith('//')) return null;
   if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(raw)) {
     try {
       const u = new URL(raw);
@@ -105,17 +113,24 @@ export function sanitizeExcerpt(s) {
   return cleanMarkdownText(s).replace(/[`*_]+/g, '').replace(/\s+/g, ' ').trim();
 }
 
-function appendInlineMarkdown(parent, text, docPath = '') {
-  const re = /(`[^`]+`|\[([^\]]+)\]\(([^)\s]+)\)|\*\*[^*]+\*\*|\*[^*\s][^*]*\*)/g;
+function appendInlineMarkdown(parent, text, docPath = '', allowLinks = true) {
+  const re = allowLinks
+    ? /(`[^`]+`|\[([^\]]+)\]\(([^)\s]+)\)|\*\*[^*]+\*\*|\*[^*\s][^*]*\*)/g
+    : /(`[^`]+`|\*\*[^*]+\*\*|\*[^*\s][^*]*\*)/g;
   let last = 0;
   for (const m of text.matchAll(re)) {
     if (m.index > last) parent.append(document.createTextNode(text.slice(last, m.index)));
     const tok = m[0];
     if (tok.startsWith('`')) parent.append(el('code', {}, tok.slice(1, -1)));
-    else if (m[2] !== undefined) {
+    else if (allowLinks && m[2] !== undefined) {
       const href = resolveSafeDocHref(m[3], docPath);
-      if (href) parent.append(el('a', { href, target: '_blank', rel: 'noopener noreferrer' }, m[2]));
-      else parent.append(document.createTextNode(m[2]));
+      if (href) {
+        const a = el('a', { href, target: '_blank', rel: 'noopener noreferrer' });
+        appendInlineMarkdown(a, m[2], docPath, false);
+        parent.append(a);
+      } else {
+        appendInlineMarkdown(parent, m[2], docPath, false);
+      }
     } else if (tok.startsWith('**')) parent.append(el('strong', {}, tok.slice(2, -2)));
     else parent.append(el('em', {}, tok.slice(1, -1)));
     last = m.index + tok.length;
@@ -124,7 +139,19 @@ function appendInlineMarkdown(parent, text, docPath = '') {
 }
 
 const isTableSep = (s) => /^\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)*\|?$/.test(s);
-const splitTableRow = (s) => s.replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim());
+const splitTableRow = (s) => {
+  const trimmed = s.trim();
+  const cells = [];
+  let cur = '', endedWithDelim = false;
+  for (let i = 0; i < trimmed.length; i++) {
+    if (trimmed[i] === '\\' && trimmed[i + 1] === '|') { cur += '|'; i++; endedWithDelim = false; }
+    else if (trimmed[i] === '|') { cells.push(cur.trim()); cur = ''; endedWithDelim = true; }
+    else { cur += trimmed[i]; endedWithDelim = false; }
+  }
+  if (!endedWithDelim) cells.push(cur.trim());
+  if (trimmed.startsWith('|')) cells.shift();
+  return cells;
+};
 
 export function renderMarkdownSafe(container, markdown, docPath = '') {
   const nodes = [];

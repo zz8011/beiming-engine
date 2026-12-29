@@ -20,6 +20,7 @@ a:hover { text-decoration: underline; text-underline-offset: 3px; }
 :is(a, button, input, summary, [tabindex]):focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; border-radius: var(--radius); }
 .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
 .muted { color: var(--ink-mute); }
+.nowrap { white-space: nowrap; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
 .shell { width: min(1240px, 100%); margin: 0 auto; padding: 0 clamp(16px, 3vw, 40px); }
 
