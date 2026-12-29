@@ -73,9 +73,9 @@ test('post 里没效果的键和拼错的键', () => {
 });
 
 test('场景库打印的 unsupported / mapped 提示换成中文和替代写法', () => {
-  const list = noEffectNotes(['three.js compatibility, unsupported: wireframe materials', 'three.js compatibility, mapped: Fog: uniform exponential fog', '别的日志']);
-  assert.equal(list.length, 2);
-  assert.match(whats(list), /线框[\s\S]*Fog/);
+  const list = noEffectNotes(['three.js compatibility, unsupported: wireframe materials', 'three.js compatibility, mapped: Fog: uniform exponential fog', 'three.js compatibility, mapped: FogExp2: uniform exponential fog', '别的日志']);
+  assert.equal(list.length, 2, '手册推荐的 FogExp2 不提醒');
+  assert.match(whats(list), /线框[\s\S]*Fog（/);
 });
 
 test('渲染报错取出真正的那一行，不取 RUST_BACKTRACE 那句', () => {

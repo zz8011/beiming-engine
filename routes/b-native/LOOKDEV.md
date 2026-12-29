@@ -204,10 +204,10 @@ beiming film stills films/my-film --frames 12   # 图在 films/my-film/out/<运�
 
 ### 发光和辉光
 
-颜色要超过白色才有光晕：乘一个倍数。只写 `emissive="#ff9a3c"` 没有光晕。
+颜色要超过白色才有光晕：乘一个倍数。只写 `emissive="#ff9a3c"` 没有光晕。加了辉光，`aces` 下实景背景会暗两成左右，在 `<ToneMapping>` 上写 `exposure={0.5}` 能补回来。
 
 ```tsx
-<Bloom intensity={1} threshold={1} />
+<Bloom intensity={1} threshold={1} additive />
 <Mesh3d name="lamp" position={[0.7, 0.1, 0.7]}><Sphere radius={0.08} ico={16} />
   <StandardMaterial base_color="#000000" emissive={LinearRgba.from(Srgba.hex('#ff9a3c')).mul(30)} />
 </Mesh3d>
@@ -226,7 +226,7 @@ beiming film stills films/my-film --frames 12   # 图在 films/my-film/out/<运�
 
 ### 调色
 
-色调映射决定整体影调：`aces` 对比强，`agx` 柔灰，不写是 `tony`，`none` 高光过曝；整体提亮压暗加 `exposure={1.2}`。改起手场景里那行：
+色调映射决定整体影调：`aces` 对比强，`agx` 柔灰，不写是 `tony`，`none` 高光过曝。整体提亮压暗加 `exposure`，单位是档：0 不变，1 亮一倍，-1 暗一半，`exposure={-0.3}` 暗两成左右。没加辉光时换 `mode` 只改场景里的东西，实景背景不变；`exposure` 两样一起变。改起手场景里那行：
 
 ```tsx
 <ToneMapping mode="agx" />

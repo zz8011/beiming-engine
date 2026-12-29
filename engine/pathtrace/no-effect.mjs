@@ -119,7 +119,8 @@ const NOTES = [
   [/mapped: MeshNormalMaterial/, 'MeshNormalMaterial（画成白色材质）', '自己写 MaterialFunction 按法线上色'],
   [/mapped: MeshDepthMaterial/, 'MeshDepthMaterial（画成白色材质）', '自己写 MaterialFunction 按距离上色'],
   [/mapped: camera exposure/, '用了环境光又没设相机曝光（曝光被改成 EV0，物理灯的场景会惨白）', 'camera.setManualExposure(数值)'],
-  [/mapped: (Fog|FogExp2):/, 'Fog / FogExp2（按均匀指数雾画，不是 three.js 的衰减）', '用 ExponentialHeightFog'],
+  [/mapped: Fog:/, 'Fog（near、far 只用来折算浓度，画成一路变浓的雾）', '用 FogExp2(颜色, 每米浓度)'],
+  [/mapped: FogExp2:/],   // 雾照样有，浓度写多少是多少：不用换
   [/mapped: light decay/, '灯的 decay（固定按平方反比衰减）', '删掉 decay，用强度和 distance 调'],
 ];
 
@@ -129,6 +130,7 @@ export function noEffectNotes(lines) {
     const note = /(unsupported|mapped): .*/.exec(line)?.[0];
     if (!note) continue;
     const hit = NOTES.find(([re]) => re.test(note));
+    if (hit && !hit[1]) continue;
     out.add(hit ? hit[1] : `场景库提示 ${note}`, hit ? hit[2] : '按提示换一种写法');
   }
   return out.list();

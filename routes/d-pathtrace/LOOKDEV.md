@@ -39,7 +39,7 @@ export default definePathtraceFilm(({ width, height, title }) => {
       o.roughness = 0.32 + 0.18 * grain + 0.4 * seam;`,
   });
   const wood = new T.MeshPhysicalMaterial({}); wood.shader = WOOD.with();
-  const floor = put(new T.Mesh(new T.PlaneGeometry(80, 80), wood), 0, 0, 0); floor.rotation.x = -Math.PI / 2;
+  const floor = put(new T.Mesh(new T.PlaneGeometry(2000, 2000), wood), 0, 0, 0); floor.rotation.x = -Math.PI / 2;
   // 釉瓶：旋转体。轮廓给几十个点才圆
   const profile = [{ x: 0, y: 0 }, ...Array.from({ length: 48 }, (_, j) => {
     const v = j / 47;
@@ -87,10 +87,10 @@ export default definePathtraceFilm(({ width, height, title }) => {
 ## 材质
 ### 照片级贴图：颜色、法线、粗糙度三张一套
 ```ts
-  const tex = (file: string, space: 'srgb' | 'linear') => { const t = new T.Texture(`assets/${file}`, space); t.repeat = [8, 8]; return t; };
+  const tex = (file: string, space: 'srgb' | 'linear') => { const t = new T.Texture(`assets/${file}`, space); t.repeat = [1000, 1000]; return t; };
   floor.material = new T.MeshStandardMaterial({ map: tex('floor_diff.jpg', 'srgb'), normalMap: tex('floor_nor.jpg', 'linear'), roughnessMap: tex('floor_rough.jpg', 'linear') });
 ```
-颜色图用 `srgb`，法线和粗糙度用 `linear`；法线要 OpenGL 朝向的。`repeat` 按面的大小算；离镜头远的墙和屋顶要调小，铺得太密会出一层细网纹。不想按 UV 铺：`new T.TriplanarMaterial({ map, textureScale: 0.6 })` 按世界坐标铺（几米重复一次）。
+颜色图用 `srgb`，法线和粗糙度用 `linear`；法线要 OpenGL 朝向的。`repeat` 按面的大小算（起手的地面 2000 米见方，1000 次就是 2 米一块）；离镜头远的墙和屋顶要调小，铺得太密会出一层细网纹。不想按 UV 铺：`new T.TriplanarMaterial({ map, textureScale: 0.6 })` 按世界坐标铺（几米重复一次）。
 ### 金属、清漆、彩色玻璃、磨砂
 ```ts
   ball.material = new T.MeshPhysicalMaterial({ color: 0xc8ccd0, metalness: 1, roughness: 0.04 });                       // 铬
@@ -194,9 +194,9 @@ export default definePathtraceFilm(({ width, height, title }) => {
 模型里的玻璃多半是半透明材质，这里按不透明算，灯放在里面照不出来。上面把玻璃整块变没，再放一颗自己发光的小球当灯丝：它既看得见，又真的照亮周围。换成 `T.PointLight` 也照得出来，只是看不见灯丝。
 ### 雾：远处发灰，拉开层次
 ```ts
-  scene.fog = new T.ExponentialHeightFog(0.12, 0, 0xc8b8a8);
+  scene.fog = new T.FogExp2(0xc8b8a8, 0.12);
 ```
-每米浓度、高度衰减、颜色。高度衰减 0 是上下一样浓，给 0.5 就是贴地的雾。雾色自己发亮，不受灯影响。一团局部薄雾用 `T.FogVolume({ radialExtinction: 5, heightExtinction: 5, heightFalloff: 4 })`，`scale` 是直径，`heightExtinction` 给 0 整团消失。
+颜色、每米浓度。雾有多亮跟着太阳走：`night()` 把太阳关了，雾就成了黑雾，要再写 `scene.fog.intensity = 5;`（薄雾），10 偏浓。贴地的雾用 `new T.ExponentialHeightFog(0.12, 0.5, 0xc8b8a8)`：每米浓度、往上衰减多快、颜色；它不跟太阳走，`intensity` 要自己给，白天 15000 左右，不给就是黑雾。一团局部薄雾用 `T.FogVolume({ radialExtinction: 5, heightExtinction: 5, heightFalloff: 4 })`，`scale` 是直径，`heightExtinction` 给 0 整团消失。
 ### 光柱：薄雾、窄聚光、几根挡条
 ```ts
   night(5);
@@ -354,11 +354,11 @@ export default definePathtraceFilm(({ width, height, title }) => {
 | `thickness` / `attenuationColor`、`subsurface` | 没变化（做不出蜡、玉、皮肤的通透） | 玻璃用 `color` |
 | `sheen`、`anisotropy`、`iridescence`、`specularColor`、`reflectivity`、`envMapIntensity` | 没变化 | 拉丝自己写 `MaterialFunction`（模版 `brushed tungsten`） |
 | `bumpMap`、`displacementMap`、`wireframe`、`MeshToonMaterial` | 没变化 | `normalMap`、改顶点；卡通画风换路线 |
-| `MeshBasicMaterial`（不受光的平涂色块）直接写颜色 | 几乎全黑 | 颜色乘 100：`new T.Color(0xffd080).multiplyScalar(100)` |
+| 白天的 `MeshBasicMaterial`（不受光的平涂色块）直接写颜色 | 几乎全黑 | 颜色乘 10000 左右：`new T.Color(0xffd080).multiplyScalar(10000)`；`night()` 里乘 8 左右 |
 | `motionBlur`、`lensFlare`、`sharpen`、`tonemapper.type`、`toneMapping`、`colorGrading.gain/gamma/offset`、拼错的后期键名 | 没变化 | 见「调色和后期」；动态模糊没有替代 |
 | `camera.zoom` | 没变化 | `camera.fov` |
 | 有 `environment` 时的 `AmbientLight` / `HemisphereLight` | 没效果，没设过曝光时整幅可能惨白 | 调天空强度，或补一盏面光 |
-| 暗色的 `scene.background` | 几乎纯黑 | 颜色乘 100：`new T.Color(0x202830).multiplyScalar(100)` |
+| 太阳关了以后（`night()`、影棚）暗色的 `scene.background` | 几乎纯黑 | 颜色乘 100：`new T.Color(0x202830).multiplyScalar(100)`；有太阳时直接写颜色，乘了会一片死白 |
 | `ExponentialHeightFog.setVolumetric` | 满屏竖条纹 | 「光柱」那段 |
 | `SimulatedSmoke` 逐帧 `puff()` | 攒不起来 | `SmokeColumn` |
 | 材质参数、特效参数拼错名字 | 悄悄用默认值 | 对着本页抄 |
