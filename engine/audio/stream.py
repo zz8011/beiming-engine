@@ -33,6 +33,7 @@
   write_wav(path, x, sr=48000, subtype='PCM_24', chunk_s=10)   分块写盘
 """
 import math
+import sys
 import warnings
 
 import numpy as np
@@ -415,6 +416,16 @@ def _limited_loudness(x, pk, g_db, tp, look, rel, chunk_s):
     return L.integrated()
 
 
+LIMIT_NOTE_DB = 6.0
+
+
+def note_limiting(cut_db, gain_db):
+    """定响度时最响的地方被限幅压掉太多就说一声：混音的小结只有总数，单看总数会以为那一下已经调响了。"""
+    if cut_db > LIMIT_NOTE_DB:
+        print(f'[提醒] 定响度时整段抬了 {gain_db:.1f} dB，最响的地方顶到上限、被压回 {cut_db:.1f} dB：再把那一声调响没有用。'
+              '要它更突出，给它接一段半秒以上的余响（很短的一下撑不起响度），再把别的声音压低', file=sys.stderr)
+
+
 def loudness_to(x, lufs, tp, look=0.005, rel=0.12, tol=0.03, iters=8, chunk_s=10.0, os=4):
     if iters < 1:
         raise ValueError(f'loudness_to：iters 至少是 1（给的是 {iters}）')
@@ -431,9 +442,10 @@ def loudness_to(x, lufs, tp, look=0.005, rel=0.12, tol=0.03, iters=8, chunk_s=10
         if k < iters - 1:
             g += err
     else:
-        warnings.warn(f'loudness_to：{iters} 轮后仍差 {err:+.2f} LU 没到 {lufs} LUFS（真峰值上限 {tp} dBTP 可能太紧）；'
+        warnings.warn(f'loudness_to：{iters} 轮后仍差 {err:+.2f} LU 没到 {lufs} LUFS（多半是整段很轻、只有一两下短促的响声：给它接一段余响；也可能是真峰值上限 {tp} dBTP 太紧）；'
                       f'作用的是总增益 {g:.2f} dB', RuntimeWarning, stacklevel=2)
     stats = limit(x, tp, look, rel, os, chunk_s, pk=pk, pre_gain_db=g)
+    note_limiting(-float(stats['minGainDb']), g)
     return g, stats
 
 

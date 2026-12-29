@@ -178,7 +178,7 @@ def main():
         t0 = ev[eid]['frame'] / fps
         on = detect_onset(mix, t0, fps, sr)
         if on < t0 - 0.25 / fps or on > t0 + 1.0 / fps:
-            die(4, f'{label}起音 {on}s 与事件 {eid}（第 {ev[eid]["frame"]} 帧 = {t0:.4f}s）偏差超限')
+            die(4, f'{label}和 {eid}（第 {ev[eid]["frame"]} 帧 = {t0:.4f} 秒）对不上：起音 {on:.4f} 秒，{"早" if on < t0 else "晚"} {abs(on - t0) * 1000:.0f} 毫秒（要同帧或晚不超过 1 帧）')
         onsets[eid] = {'frame': ev[eid]['frame'], 'onset': on, 'errFrames': round((on - t0) * fps, 3)}
 
     lufs = float(integrated(mix))

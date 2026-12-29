@@ -264,7 +264,8 @@ def main():
         t0 = EV[eid]['frame'] / fps
         on = strike(mix, t0, fps, SR, half=max(1, min(6, gap // 2)))
         if on is None or on < t0 - 0.25 / fps or on > t0 + 1 / fps:
-            die(4, f'{what}起音 {on} 秒，与 {eid}（第 {EV[eid]["frame"]} 帧 = {t0:.4f} 秒）对不上（要同帧或晚不超过 1 帧）',
+            off = '附近没有起音' if on is None else f'起音 {on:.4f} 秒，{"早" if on < t0 else "晚"} {abs(on - t0) * 1000:.0f} 毫秒'
+            die(4, f'{what}和 {eid}（第 {EV[eid]["frame"]} 帧 = {t0:.4f} 秒）对不上：{off}（要同帧或晚不超过 1 帧）',
                 f'检查 {what}的摆放与事件表；不要手抄秒数')
         onsets[eid] = {'frame': EV[eid]['frame'], 'onset': on, 'errFrames': round((on - t0) * fps, 3)}
     lufs, tp = integrated(mix), 20 * np.log10(true_peak(mix) + 1e-12)
