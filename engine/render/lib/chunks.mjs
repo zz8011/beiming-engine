@@ -455,7 +455,7 @@ export async function renderRange(o) {
   // Windows 上额外 worker 逐个冷启浏览器（第 0 路复用探测页立即开渲，不阻塞渲染），
   // 避免 3+ 个 Chromium 同时向 127.0.0.1 发起 ES 模块/字体/底板连接风暴与 SwiftShader 初始化峰值争用。
   let openGate = Promise.resolve();
-  const openSerial = fn => {
+  const openSerial = (fn, fatal = true) => {
     if (!serializeOpen) return fn();
     let release;
     const prev = openGate;
@@ -464,7 +464,7 @@ export async function renderRange(o) {
       if (signal.aborted) throw signal.reason;
       return fn();
     }).catch(e => {
-      abort(e);   // 必须在 release() 唤醒下一路之前先置 signal.aborted，防止排队 worker 多起无用浏览器
+      if (fatal) abort(e);   // 必须在 release() 唤醒下一路之前先置 signal.aborted，防止排队 worker 多起无用浏览器
       throw e;
     }).finally(() => release());
   };
@@ -476,7 +476,8 @@ export async function renderRange(o) {
     // 单向状态隔离与取证页的 times/reads 只含回访渲染（v11-contrast 契约），又不冷启浏览器进程——
     // Windows SwiftShader 满载 runner 上，渲完 100% 帧后冷启动浏览器与别路关浏览器竞态曾触发
     // timeout.page（item:2061，run 52367953438）。film 在回访被调用时必然存在（只从 renderChunk 进入）。
-    const openProbe = extra => openSerial(() => openFilmFn(dir, { ...openOptions, ...extra, handleSignals: false, signal, browser: film?.browser ?? null }));
+    // 带 ?notext=1 的那一页（extra）打不开，是对比度量不到，不是出片失败
+    const openProbe = extra => openSerial(() => openFilmFn(dir, { ...openOptions, ...extra, handleSignals: false, signal, browser: film?.browser ?? null }), !extra);
     const replayOptions = { timeoutMs: frameTimeoutMs, settle, signal };
     async function replayFrame(probe, f, take, direct) {
       if (signal.aborted) throw signal.reason;
@@ -518,6 +519,8 @@ export async function renderRange(o) {
       };
     }
     const plain = revisiter(), bare = revisiter({ query: [openOptions.query, 'notext=1'].filter(Boolean).join('&') });
+    let bareError = null;   // 这一套出过一次错就不再试：每一块都等到超时太久
+    const noText = (how, f, take) => { if (bareError) throw bareError; return bare[how](f, take).catch(e => { throw bareError = e; }); };
     let tail = null;   // 上一块的收尾：每路最多一块在后台收尾
     try {
       if (signal.aborted) throw signal.reason;
@@ -533,7 +536,7 @@ export async function renderRange(o) {
         if (qa) history.push([a, b]);
         const randomAccess = qa && o.shots?.some(s => s.in <= a && b <= s.out && ['absolute', 'baked'].includes(s.raw?.evaluation));
         const how = randomAccess ? 'seek' : 'replay';
-        const { done: fin } = await renderChunk(film, i, k, (f, take, notext) => (notext ? bare : plain)[how](f, take));
+        const { done: fin } = await renderChunk(film, i, k, async (f, take, notext) => (notext ? noText(how, f, take) : plain[how](f, take)));
         fin.catch(abort);   // 收尾出错立即中止所有块，不等下一次 await
         const prev = tail;
         tail = fin;

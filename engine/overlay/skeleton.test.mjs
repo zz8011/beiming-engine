@@ -130,4 +130,6 @@ test('extractGlyphStrokes：order 改先后、掉头、只取一段，写错就�
   assert.ok(Math.abs(strokes[1].at(-1)[0] - top[0][0]) < 1e-3, '掉头后停在原来的起点');
   assert.ok(Math.abs(strokes[1][0][0] - (top[0][0] + top.at(-1)[0]) / 2) < 0.01, '只取前一半');
   assert.throws(() => extractGlyphStrokes('二', { font: 'x', size: 100, order: [2] }), /一共 2 条/);
+  assert.throws(() => extractGlyphStrokes('二', { font: 'x', size: 100, order: '1,0' }), /order 要写成数组/);
+  assert.throws(() => extractGlyphStrokes('二', { font: 'x', size: 100, order: [[0, 0, 1, 'false']] }), /掉头写 true 或 false/);
 });

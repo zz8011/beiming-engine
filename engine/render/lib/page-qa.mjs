@@ -206,7 +206,9 @@ async function snapshotPeaks(film, peaks, onPng) {
       if (fallback.length) {
         await setCSS(css.layer);
         for (const { peak, region: r } of fallback) {
+          const faint = peak.measurement?.faint;
           peak.measurement = measureContrast(r.on, decodePng(await capture(r.clip)), r.box);
+          if (faint && !peak.measurement.separable) peak.measurement.faint = true;
           peak.via = 'layer';
         }
       }
@@ -219,8 +221,8 @@ async function snapshotPeaks(film, peaks, onPng) {
 async function snapshotBare(probe, peaks) {
   const { capture } = await inspectorSheet(probe.page);
   for (const peak of peaks) {
-    const { clip, on, box } = peak.blind, m = measureContrast(on, decodePng(await capture(clip)), box);
-    if (m?.separable) { peak.measurement = m; peak.via = 'notext'; }
+    const { clip, on, box } = peak.blind, m = measureContrast(on, decodePng(await capture(clip)), box, 0.2);
+    if (m?.separable || m?.plate) { peak.measurement = m; peak.via = 'notext'; } else if (m?.faint) peak.measurement.faint = true;
   }
 }
 
@@ -261,17 +263,20 @@ export async function finishPageQaChunk(film, rows, peaks, revisit, plateOpts = 
     if (missing.length) await revisit(f, probe => snapshotPeaks(probe, missing, null));
     const blind = list.filter(p => p.blind);
     if (blind.length) {
-      // 作品的 notext 这条路自己出错不该拖垮出片：照旧记没测到
-      try { await revisit(f, probe => snapshotBare(probe, blind), true); } catch { signal?.throwIfAborted?.(); }
+      // 作品的 notext 这条路自己出错不该拖垮出片：照旧记没测到，写明为什么
+      try { await revisit(f, probe => snapshotBare(probe, blind), true); } catch (e) {
+        signal?.throwIfAborted?.();
+        for (const p of blind) p.measurement.notextError = String(e?.message ?? e).slice(0, 300);
+      }
     }
     for (const peak of list) {
-      const { it: { id, text, box }, row, measurement, outside, via = 'text', tied } = peak;
+      const { it: { id, text, box }, row, measurement, outside, via = 'text', tied, dim } = peak;
       const other = tied?.at(-1) ?? peak;
       // 刚淡入、还没画出来几笔的第一帧量不到，不算“没测到”：换一帧再量
       if (!measurement?.separable && !outside && other.row.f > f) {
-        Object.assign(peak, other, { sampled: false, measurement: undefined, blind: undefined, via: undefined });
+        Object.assign(peak, other, { sampled: false, measurement: undefined, blind: undefined, via: undefined, dim: measurement?.faint ? { f, ratio: 1 } : undefined });
         due.set(other.row.f, [...due.get(other.row.f) ?? [], peak]);
-      } else if (measurement || outside) row.contrast.push({ id, text, box, via, ...(measurement || { separable: false }) });
+      } else if (measurement || outside) row.contrast.push({ id, text, box, via, ...(measurement || { separable: false }), ...(dim && { dim }) });
     }
   }
   signal?.throwIfAborted?.();
@@ -314,6 +319,11 @@ export function mergePageQaChunks(parts, { width, height, fps, frameCount, first
     if (saved(peak)?.separable) continue;
     const best = peak.tied.filter(t => saved(t)?.separable).sort((a, b) => saved(b).fgPixels - saved(a).fgPixels)[0];
     peak.row = (best ?? peak.tied.find(saved) ?? peak).row;
+    if (!best) continue;
+    // 别的帧上看着更不清楚的，最差的那次一起记下（dim，几乎同色的记 1），质检请人看
+    const one = saved(best), worst = peak.tied.filter(saved).flatMap(t => [{ f: t.row.f, ratio: saved(t).faint ? 1 : saved(t).ratio }, saved(t).dim])
+      .filter(x => x?.ratio < one.ratio).sort((a, b) => a.ratio - b.ratio)[0];
+    if (worst) one.dim = worst;
   }
   const uniq = list => [...new Set(list.map(x => JSON.stringify(x)))].map(x => JSON.parse(x));
   const base = { schemaVersion: 1, source: 'page-render', width, height, fps, frameCount, firstFrame };

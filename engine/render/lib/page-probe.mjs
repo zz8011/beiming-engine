@@ -218,7 +218,7 @@ export const NAN_WATCH = () => {
       let i = 0;
       while (i < p.count && Number.isFinite(p.getX(i) + p.getY(i) + p.getZ(i))) i++;
       const at = window.__BMQA?.made?.get(g);
-      what = [g.name ? `「${g.name}」（${g.type}）` : g.type, params.length && `造型参数 ${params.map(([k, v]) => `${k}=${+v.toFixed(4)}`).join('、')}`,
+      what = [g.name ? `「${g.name}」（${g.type}）` : g.type, params.length && `造型参数 ${params.map(([k, v]) => `${k}=${typeof v === 'number' ? +v.toFixed(4) : v}`).join('、')}`,
         i < p.count && `第 ${i} 个点（从 0 数，共 ${p.count} 个）开始坏`, at && `建在 ${at}`].filter(Boolean).join('，');
     } catch { /* 取不到就保持原话 */ }
     return say.call(this, what ? `${args[0]}〔形状：${what}〕` : args[0], ...args.slice(1));

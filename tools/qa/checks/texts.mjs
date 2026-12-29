@@ -395,19 +395,21 @@ export async function runTexts({ pageDir, profile, film = null, step = 1, readyT
             finding(ct, { key: 'missing@' + tr.id, target: tr.id, frames: [f, f + 1], message: '渲染记录缺这条文字峰值帧的可验证对比证据' });
             continue;
           }
-          let m = recorded ? saved : measureContrast(A, Bt, d.box), via = saved?.via || 'text';
+          let m = recorded ? saved : measureContrast(A, Bt, d.box), via = saved?.via || 'text', bareError = saved?.notextError;
           if (!recorded && (!m || !m.separable)) { Bl = Bl || decodePng(shots.layer); m = measureContrast(A, Bl, d.box); via = 'layer'; }
           // 两种办法都分不出：带 ?notext=1 另开一页画同一帧当背景。只有走到这里才多开这一页
           if (!recorded && !offscreen && (!m || !m.separable)) {
             try {
               barePage ??= await openPage({ root, pageDir, width: W, height: H, fps, profileId: profile.id, readyTimeoutMs, query: 'notext=1' });
               N ??= decodePng((await screenshotSet(barePage, f, fps)).on);
-              const n = measureContrast(A, N, d.box);
-              if (n?.separable) { m = n; via = 'notext'; }
-            } catch (e) { warnings.push(`带 ?notext=1 的那一页没开成：${e.message}`); }
+              const n = measureContrast(A, N, d.box, 0.2);
+              if (n?.separable || n?.plate) { m = n; via = 'notext'; }
+            } catch (e) { bareError = e.message; }
           }
           rows.push({ ...(m || { separable: false }), id: tr.id, text: tr.text, frame: f, alpha: d.alpha, via });
-          if (!m || !m.separable) { finding(ct, { key: `unmeasured@${tr.id}`, target: tr.id, frames: [f, f + 1], status: 'warn', message: `「${tr.text}」第 ${f} 帧分不出字和背景（关掉文字后画面没变），对比度没测到`, hint: offscreen ? '文字若画在三维场景里，要人工看这一帧' : NOTEXT_HINT }); continue; }
+          if (m?.plate && via === 'notext') { finding(ct, { key: `plate@${tr.id}`, target: tr.id, frames: [f, f + 1], status: 'warn', message: `「${tr.text}」第 ${f} 帧${HID_PLATE}：对比度没法算，要人看这一帧字清不清楚`, hint: '网址带 ?notext=1 时只别画字，字后面的牌子、底板照画' }); continue; }
+          if (!m || !m.separable) { finding(ct, { key: `unmeasured@${tr.id}`, target: tr.id, frames: [f, f + 1], status: 'warn', message: `「${tr.text}」第 ${f} 帧分不出字和背景（关掉文字后画面没变），对比度没测到${bareError ? `；带 ?notext=1 的那一页没开成：${bareError}` : ''}`, hint: offscreen ? '文字若画在三维场景里，要人工看这一帧' : NOTEXT_HINT }); continue; }
+          if (m.dim?.ratio < T.minContrast) finding(ct, { key: `dim@${tr.id}`, target: tr.id, frames: [m.dim.f, m.dim.f + 1], status: 'warn', message: `「${tr.text}」第 ${f} 帧 ${m.ratio}:1，可是第 ${m.dim.f} 帧${m.dim.ratio === 1 ? '字和背景几乎一个颜色' : `只有 ${m.dim.ratio}:1`}：请人看那一段清不清楚`, hint: '正在淡入的不用管（TEXTS 里的 alpha 照实报就不再提）；字一直在、背景变了才看不清的，换字的颜色，或在字后面垫一块底' });
           if (m.ratio < T.minContrast) finding(ct, { key: `low@${tr.id}`, target: tr.id, frames: [f, f + 1], message: `「${tr.text}」第 ${f} 帧对比度 ${m.ratio}:1，低于 ${T.minContrast}:1`, hint: '先看字的颜色：深色画面用浅字，浅色画面用深字；还不够再加暗晕、描边或半透明底板，或换个落点；VISUAL-DESIGN §6.3' });
           else if (m.ratio < T.goodContrast) finding(ct, { key: `fair@${tr.id}`, target: tr.id, frames: [f, f + 1], status: 'warn', message: `「${tr.text}」第 ${f} 帧对比度 ${m.ratio}:1，低于建议的 ${T.goodContrast}:1` });
         }

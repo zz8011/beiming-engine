@@ -43,7 +43,10 @@ const pctl = (arr, p) => { if (!arr.length) return 0; const s = Float64Array.fro
 //   字的底色，算进来会把「浅底深字的牌子挂在暗墙上」判成看不清；近处几乎都是辉光、剩不下几个像素时才用整圈。字取笔画核心亮度的 P75（亮字）/ P25（暗字），
 //   背景取对字不利的一侧四分位（亮字取背景 P75、暗字取 P25），按 WCAG 公式求比值。
 //   背景按「照常」那张图取：字后面的半透明底板、描边、暗晕都算进背景（它们本来就是为可读性画的）。
-export function measureContrast(on, off, box) {
+//   字框里差值到了 plate×P99 的像素超过四分之三，是字后面的牌子也跟着没了，量到的是牌子对墙，不算数（真对照图里量过：只藏字的最多 0.51，
+//   连牌子一起藏的 0.86 以上）。整层藏掉的只数笔画核心（0.5），半透明底板跟着没了不要紧；作品自己藏字的（?notext=1）数到 0.2。
+//   faint：画了东西，可是和背景差得太少，不是还没画出来。
+export function measureContrast(on, off, box, plate = 0.5) {
   const W = on.width, H = on.height;
   const x0 = Math.max(0, Math.floor(box[0])), y0 = Math.max(0, Math.floor(box[1]));
   const x1 = Math.min(W, Math.ceil(box[2])), y1 = Math.min(H, Math.ceil(box[3]));
@@ -54,6 +57,7 @@ export function measureContrast(on, off, box) {
   const inner = [];
   for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) inner.push(diffAt((y * W + x) * 4));
   const top = pctl(inner, 0.99);
+  if (top >= 24 && inner.filter(d => d >= plate * top).length > 0.75 * inner.length) return { separable: false, plate: true };
   const hi = Math.max(24, 0.5 * top), lo = Math.max(6, 0.1 * top);
   const fg = [], all = [], bgAt = [];
   const w = X1 - X0, h = Y1 - Y0, sum = new Int32Array((w + 1) * (h + 1));   // 笔画像素的积分图：一个方框里有没有笔画，四个数就知道
@@ -69,7 +73,9 @@ export function measureContrast(on, off, box) {
     return sum[B * (w + 1) + R] - sum[t * (w + 1) + R] - sum[B * (w + 1) + l] + sum[t * (w + 1) + l] > 0;
   });
   const bg = near.length >= Math.max(12, 0.1 * fg.length) ? near : all;
-  if (fg.length < Math.max(12, 0.004 * inner.length) || bg.length < 12) return { separable: false, fgPixels: fg.length, bgPixels: bg.length };
+  if (fg.length < Math.max(12, 0.004 * inner.length) || bg.length < 12) {
+    return { separable: false, fgPixels: fg.length, bgPixels: bg.length, ...(top >= 2 && inner.every(d => d < 24) && { faint: true }) };
+  }
   const bright = pctl(fg, 0.5) >= pctl(bg, 0.5);
   const Lf = bright ? pctl(fg, 0.75) : pctl(fg, 0.25);
   const Lb = bright ? pctl(bg, 0.75) : pctl(bg, 0.25);

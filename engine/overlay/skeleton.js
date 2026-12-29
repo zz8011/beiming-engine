@@ -707,11 +707,12 @@ export function alignMediansToMask(medians, inside, W, H, {
  * 机器猜错时手工指定：order 的每一项是第几条（0 起），或 [第几条, 从哪, 到哪, 要不要掉头]（从哪到哪按长度取 0..1）；没列到的不写。
  */
 function orderStrokes(strokes, order) {
+  if (!Array.isArray(order)) throw new TypeError(`order 要写成数组，如 [2, 0, [1, 0.5, 1, true]]；现在是 ${JSON.stringify(order)}`);
   return order.map(item => {
     const [i, from = 0, to = 1, back = false] = [item].flat();
     const src = strokes[i];
-    if (!src || !(from >= 0 && from < to && to <= 1)) {
-      throw new RangeError(`order 里的 ${JSON.stringify(item)} 写错了：骨架一共 ${strokes.length} 条（从 0 数），从哪到哪要在 0..1 里、前小后大`);
+    if (!src || !(from >= 0 && from < to && to <= 1) || typeof back !== 'boolean') {
+      throw new RangeError(`order 里的 ${JSON.stringify(item)} 写错了：骨架一共 ${strokes.length} 条（从 0 数），从哪到哪要在 0..1 里、前小后大，掉头写 true 或 false`);
     }
     const total = polylineLength(src), a = from * total, b = to * total, out = [];
     let acc = 0;

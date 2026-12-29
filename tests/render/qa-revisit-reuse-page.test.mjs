@@ -163,8 +163,8 @@ const runOpts = {
   signal: new AbortController().signal, live: new Set(), frameTimeoutMs: 60_000, spoolInput: true, serializeOpen: true,
 };
 
-for (const evaluation of ['absolute', 'sequential']) {
-  test(`QA 文字峰值回访开在渲染页同浏览器内（${evaluation}，冷启浏览器/回访上生产页必红）`, { skip: process.platform === 'win32' ? '假编码器是 node 脚本，win32 由 v11-contrast 真浏览器用例覆盖同并发模型' : false }, async () => {
+for (const [evaluation, broken] of [['absolute'], ['sequential'], ['absolute', '作品的 notext 页打不开']]) {
+  test(`QA 文字峰值回访开在渲染页同浏览器内（${evaluation}${broken ? '，带 ?notext=1 的那一页打不开也照常出完' : ''}，冷启浏览器/回访上生产页必红）`, { skip: process.platform === 'win32' ? '假编码器是 node 脚本，win32 由 v11-contrast 真浏览器用例覆盖同并发模型' : false }, async () => {
     const dir = mkTmp('bm-qa-revisit-');
     const prevEnv = { FFMPEG: process.env.FFMPEG, FFPROBE: process.env.FFPROBE, BM_FAKE_GRAY_FRAME_BYTES: process.env.BM_FAKE_GRAY_FRAME_BYTES };
     try {
@@ -187,6 +187,7 @@ for (const evaluation of ['absolute', 'sequential']) {
         }
         assert.equal(opts.browser, sharedBrowser, '回访必须复用本路已开的浏览器');
         siblings.push(opts.query ?? '');
+        if (broken && opts.query) throw new Error(broken);
         return makeFilmInstance({ browser: sharedBrowser, stateful: true, alphas });
       };
       const qaSpec = { width: 16, height: 16, frames: 4, fps: 24, plates: { maxStdPx: 2, minCoverage: 0.9 }, evaluation: [] };
@@ -206,6 +207,7 @@ for (const evaluation of ['absolute', 'sequential']) {
       // 单调时间守卫：生产页只经历 0–3 前向渲染，sequential 回访若被渲在生产页上早已抛错
       assert.deepEqual(production.times, [0, 1 / 24, 2 / 24, 3 / 24], '生产页只经历前向渲染');
       assert.equal(contrast[0].separable, false);
+      assert.equal(contrast[0].notextError, broken);
       assert.equal(runOpts.live.size, 0, '收尾后 live 子进程集合必须清零');
     } finally {
       for (const [k, v] of Object.entries(prevEnv)) {
