@@ -8,12 +8,12 @@ const COPY = {
     heroTitle: 'Code as Film, Rendered Deterministically',
     heroSub: 'Four open-source render routes with reproducible CLI pipelines and single-source documentation.',
     ctaShowcase: 'Explore Showcase', ctaDocs: 'Browse Docs', routesLabel: 'RENDER ROUTES',
-    routeA: 'WebGPU TSL Toon', routeB: 'Native BNE Runtime', routeC: '2D Code Animation', routeD: 'GPU PathTrace',
+    routeA: 'Beiming Style · WebGL Cel-Shading', routeB: 'Beiming Native Edition (BNE)', routeC: 'Beiming Code-Animation Styles · 86 Styles', routeD: 'Beiming Ray Tracing · Physical Path Tracing',
     showcaseTitle: 'Open-Source Showcase', showcaseNote: 'Native renders from open-source scenes with verified CLI commands.',
     docsTitle: 'SSOT Documentation', allGroups: 'All', searchLabel: 'Search documentation',
     searchPlaceholder: 'Filter docs by title or path', docsCount: (n, total) => `${n} / ${total} docs`,
     noDocs: 'No matching documentation found.', preview: 'Preview Clip', hidePreview: 'Show Poster',
-    copyCli: 'Copy CLI', copied: 'Copied', watch: 'Watch MP4', openDoc: 'Read', source: 'GitHub',
+    copyCli: 'Copy CLI', copied: 'Copied', copyFailed: 'Copy failed', watch: 'Watch MP4', openDoc: 'Read', source: 'GitHub',
     closeDrawer: 'Close', aigcNotice: 'Contains AI-generated imagery',
     loadError: 'Unable to load site data. Please reload or check the GitHub repository.',
     footerMeta: 'MIT License (code) · Open-source media hosted on GitHub Releases.',
@@ -24,12 +24,12 @@ const COPY = {
     heroTitle: '代码即影片 确定性渲染管线',
     heroSub: '四条开源渲染路线、可复现命令行出片流程与单一真源技术文档。',
     ctaShowcase: '浏览样片', ctaDocs: '查阅文档', routesLabel: '四条渲染路线',
-    routeA: 'WebGPU 三渲二', routeB: '原生 BNE 运行时', routeC: '2D 代码动画', routeD: 'GPU 物理路径追踪',
+    routeA: '北冥风格路线 · WebGL 三渲二', routeB: '北冥原生 · BNE', routeC: '北冥代码动画风格 · 86 式', routeD: '北冥光追 · 物理路径追踪',
     showcaseTitle: '开源合规样片', showcaseNote: '开源场景原生渲染出片，附带已验证的命令行复现指令。',
     docsTitle: '在线文档（仓库单一真源）', allGroups: '全部', searchLabel: '搜索文档',
     searchPlaceholder: '按标题或路径筛选文档', docsCount: (n, total) => `${n} / ${total} 篇`,
     noDocs: '没有匹配的文档条目。', preview: '站内预览', hidePreview: '返回海报',
-    copyCli: '复制命令', copied: '已复制', watch: '新窗播放', openDoc: '阅读', source: '源码',
+    copyCli: '复制命令', copied: '已复制', copyFailed: '复制失败', watch: '新窗播放', openDoc: '阅读', source: '源码',
     closeDrawer: '关闭', aigcNotice: '含 AI 生成图像',
     loadError: '站点数据加载失败，请刷新页面或前往 GitHub 仓库查看。',
     footerMeta: '代码采用 MIT 许可 · 开源样片托管于 GitHub Releases。',
@@ -50,6 +50,7 @@ const el = (tag, attrs = {}, text = '') => {
 
 let lang = 'en', activeGroup = 'all', searchQuery = '', activeDoc = null, loadFailed = false, lastFocus = null;
 let state = { showcase: [], docs: [], groups: [] };
+const copyTimers = new WeakMap();
 
 const HTML_ENTITIES = { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&#39;': "'", '&apos;': "'", '&nbsp;': ' ' };
 const HTML_TAG_RE = /<\/?(?:br|div|span|p|a|img|picture|source|table|thead|tbody|tr|th|td|details|summary|hr|sup|sub|strong|em|b|i|code|pre|h[1-6]|ul|ol|li)\b[^>]*>/gi;
@@ -200,7 +201,13 @@ function render() {
       const cmdBar = el('div', { class: 'cmd-bar' });
       const copyBtn = el('button', { type: 'button', class: 'btn-ghost btn-sm', 'data-copy-cli': item.id }, t.copyCli);
       copyBtn.addEventListener('click', async () => {
-        try { await navigator.clipboard?.writeText(item.command); copyBtn.textContent = COPY[lang].copied; setTimeout(() => { copyBtn.textContent = COPY[lang].copyCli; }, 1600); } catch { /* clipboard unavailable */ }
+        clearTimeout(copyTimers.get(copyBtn));
+        let ok = false;
+        if (typeof navigator.clipboard?.writeText === 'function') {
+          try { await navigator.clipboard.writeText(item.command); ok = true; } catch { ok = false; }
+        }
+        copyBtn.textContent = ok ? COPY[lang].copied : COPY[lang].copyFailed;
+        copyTimers.set(copyBtn, setTimeout(() => { copyBtn.textContent = COPY[lang].copyCli; copyTimers.delete(copyBtn); }, 1600));
       });
       cmdBar.append(el('code', {}, item.command), copyBtn);
       const actions = el('div', { class: 'card-actions' });

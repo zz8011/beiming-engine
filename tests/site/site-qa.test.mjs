@@ -227,15 +227,47 @@ test('BE-PR416-P2-8: CLI normal exit with --server python --s1-only serves site,
   await assertPortBindable(port);
 });
 
-test('BE-PR416-P2-4/5 & zero-innerHTML guard: static site JS/CSS enforce safe DOM, focus-visible, inert & focus trap', () => {
+test('BE-PR416-P2-4/5 & R1 P1-1..4 guards: safe DOM, pre-fetch bind ordering inside init(), SSOT route names, clipboard failure state, and focusable drawer', () => {
+  const html = fs.readFileSync(path.join(ROOT, 'site/index.html'), 'utf8');
   const js = fs.readFileSync(path.join(ROOT, 'site/js/app.js'), 'utf8');
   const css = fs.readFileSync(path.join(ROOT, 'site/css/app.css'), 'utf8');
   assert.doesNotMatch(js, /\binnerHTML\b/, 'site/js/app.js must not use innerHTML');
-  assert.ok(js.indexOf('bindShellControls()') < js.indexOf("fetch('./data/showcase.json')"), 'lang toggle must bind before fetch');
+
+  // P1-4: parse init() body directly so declaration order cannot cause a false pass (kills M4a)
+  const initMatch = /(?:async\s+)?function\s+init\s*\([^)]*\)\s*\{([\s\S]*?)\n\}/.exec(js);
+  assert.ok(initMatch, 'site/js/app.js must define init()');
+  const initBody = initMatch[1];
+  const bindIdx = initBody.indexOf('bindShellControls()');
+  const fetchIdx = initBody.indexOf("fetch('./data/showcase.json')");
+  assert.ok(bindIdx !== -1 && fetchIdx !== -1 && bindIdx < fetchIdx, 'init() must call bindShellControls() before fetch()');
+
+  // P1-1: SSOT registered public route names in HTML fallback and EN/ZH COPY
+  for (const enName of ['Beiming Style · WebGL Cel-Shading', 'Beiming Native Edition (BNE)', 'Beiming Code-Animation Styles · 86 Styles', 'Beiming Ray Tracing · Physical Path Tracing']) {
+    assert.ok(html.includes(enName), `site/index.html missing SSOT EN route name: ${enName}`);
+    assert.ok(js.includes(enName), `site/js/app.js missing SSOT EN route name: ${enName}`);
+  }
+  for (const zhName of ['北冥风格路线 · WebGL 三渲二', '北冥原生 · BNE', '北冥代码动画风格 · 86 式', '北冥光追 · 物理路径追踪']) {
+    assert.ok(js.includes(zhName), `site/js/app.js missing SSOT ZH route name: ${zhName}`);
+  }
+  for (const legacy of ['WebGPU TSL Toon', 'Native BNE Runtime']) {
+    assert.equal(html.includes(legacy), false, `site/index.html must not contain unregistered route name: ${legacy}`);
+    assert.equal(js.includes(legacy), false, `site/js/app.js must not contain unregistered route name: ${legacy}`);
+  }
+
+  // P1-2: explicit Clipboard API check, bilingual failure copy, and timer cleanup
+  assert.match(js, /typeof\s+navigator\.clipboard\?\.writeText\s*===\s*'function'/, 'copy CLI must check navigator.clipboard.writeText is a function');
+  assert.match(js, /copyFailed:\s*'Copy failed'/, 'EN copyFailed copy required');
+  assert.match(js, /copyFailed:\s*'复制失败'/, 'ZH copyFailed copy required');
+  assert.match(js, /clearTimeout\(/, 'copy CLI must clear previous reset timer');
+
+  // P1-3: focusable scrollable drawer body + focus-visible + inert + focus trap
+  assert.match(html, /data-drawer-body[^>]*tabindex="0"/, 'drawer body must have tabindex="0"');
+  assert.match(html, /data-drawer-body[^>]*role="region"/, 'drawer body must have role="region"');
   assert.match(css, /:focus-visible/, 'site/css/app.css must define :focus-visible ring');
   assert.match(js, /loading:\s*'eager'/, 'showcase posters must load eagerly');
   assert.match(js, /\.inert\s*=\s*val/, 'drawer must toggle inert on background landmarks');
   assert.match(js, /e\.key\s*!==\s*'Tab'/, 'drawer must trap Tab/Shift+Tab focus');
+  assert.match(js, /\[tabindex\]:not\(\[tabindex="-1"\]\)/, 'drawer focus trap must include tabindex="0"');
 });
 
 test('inline Markdown & HTML entity sanitizer preserves CLI placeholders and strips only real HTML tags/badges', () => {
