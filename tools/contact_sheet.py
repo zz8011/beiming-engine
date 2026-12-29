@@ -310,7 +310,7 @@ def save_jpeg(im, out):
 
 
 def detail_crop(Image, im, w, h):
-    """细节最多的一块 w×h 原尺寸局部：正中央常常是空的天、空的纸。一样多就取靠中间的；原图更小时整张放上去，四周留底色。"""
+    """细节最多的一块 w×h 原尺寸局部：正中央常常是空的天、空的纸。离中间越远越打折（到边上减半），免得满是枝叶的背景赢过主角；原图更小时整张放上去，四周留底色。"""
     from PIL import ImageFilter
     cw, ch = min(w, im.width), min(h, im.height)
     # 先缩小四倍再找边，免得颗粒、雨丝、纸纹算成细节；最外一圈像素滤镜不处理、留着原来的亮度，去掉
@@ -327,7 +327,8 @@ def detail_crop(Image, im, w, h):
             row.append(total[j][i + 1] + line)
         total.append(row)
     bw, bh = min(gw, cw // n), min(gh, ch // n)
-    spots = [(total[j + bh][i + bw] - total[j][i + bw] - total[j + bh][i] + total[j][i], -abs(2 * i + bw - gw) - abs(2 * j + bh - gh), i, j)
+    off = lambda i, j: max(abs(2 * i + bw - gw) / max(1, gw - bw), abs(2 * j + bh - gh) / max(1, gh - bh))   # 正中央 0，贴边 1
+    spots = [((total[j + bh][i + bw] - total[j][i + bw] - total[j + bh][i] + total[j][i]) * (1 - 0.5 * off(i, j)), -off(i, j), i, j)
              for j in range(gh - bh + 1) for i in range(gw - bw + 1)]
     _, _, i, j = max(spots)
     x, y = min(i * n, im.width - cw), min(j * n, im.height - ch)

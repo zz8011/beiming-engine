@@ -141,15 +141,18 @@ export async function extractFrames(exec, file, frames, dir, { logFile, color = 
   return out;
 }
 
-/** 每一帧和前一帧差多少（缩成 64×36 的灰度图，逐点差的平均）：第 0 帧是 0。用来找动作最大的那一刻。 */
+/** 每一帧和前一帧差多少（缩成 64×36 的灰度图，逐点差的平均）：第 0 帧是 0。用来找动作最大的那一刻。两帧先折算到一样亮：整幅画面一起变亮变暗（淡入、淡出）不算动作。 */
 export async function frameChanges(exec, file, dir, { logFile } = {}) {
   const size = 64 * 36, raw = path.join(dir, 'changes.gray');
   fs.mkdirSync(dir, { recursive: true });
   await exec(FFMPEG(), ['-hide_banner', '-loglevel', 'error', '-y', '-i', file, '-map', '0:v:0', '-vf', 'scale=64:36:flags=area,format=gray', '-fps_mode', 'passthrough', '-f', 'rawvideo', raw], { label: '量画面变化', quiet: true, timeoutSec: 1800, logFile, sweep: false });
   const px = fs.readFileSync(raw);
-  return Array.from({ length: Math.floor(px.length / size) }, (_, f) => {
+  const mean = Array.from({ length: Math.floor(px.length / size) }, (_, f) => px.subarray(f * size, (f + 1) * size).reduce((s, v) => s + v, 0) / size);
+  return mean.map((now, f) => {
+    if (!f) return 0;
+    const was = mean[f - 1], top = Math.max(now, was, 1);
     let sum = 0;
-    if (f) for (let i = f * size; i < (f + 1) * size; i++) sum += Math.abs(px[i] - px[i - size]);
+    for (let i = f * size; i < (f + 1) * size; i++) sum += Math.abs(px[i] * was - px[i - size] * now) / top;
     return sum / size;
   });
 }

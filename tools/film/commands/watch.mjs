@@ -121,10 +121,10 @@ export async function answerCommand(opts, film, outRoot) {
   await closePacket(r.dir, state);
   const warnings = [], page = await refreshPage(film, r, outRoot, warnings), after = flowOf(film, { outRoot });
   return {
-    env: envelope({ command: 'film review answer', outputs: [{ path: file, sha256: null, kind: 'review' }, ...page], warnings, data: { run: r.id, stage: 'done', record: file, issues, rechecks: watch.rechecks, unsure, next: after.next } }),
+    env: envelope({ command: 'film review answer', outputs: [{ path: file, sha256: null, kind: 'review' }, ...page], warnings, data: { run: r.id, stage: 'done', record: file, issues, rechecks: watch.rechecks, top: watch.top, unsure, next: after.next } }),
     human: [
       `看片记录写好了：${file}`, `  ${summary}`,
-      ...must.map(x => `  ${issueLine(x)}`), minor ? `  另有 ${minor} 条供参考，在送审页上` : null,
+      ...watch.top.map(t => `  最该先改：${t}`), ...must.map(x => `  ${issueLine(x)}`), minor ? `  另有 ${minor} 条供参考，在送审页上` : null,
       again.length ? `  还没好：${again.map(x => x.id).join('、')}` : null, unsure.length ? `  看不清：${unsure.join('、')}` : null, ...warnings.map(w => `[警告] ${w.message}`),
       after.next ? `下一步：${after.next}` : null,
     ].filter(Boolean).join('\n'),

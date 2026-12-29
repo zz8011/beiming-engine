@@ -3,9 +3,12 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
 import { parseIssues, placeIssues } from '../../tools/film/lib/issues.mjs';
+import { frameChanges } from '../../tools/film/lib/media.mjs';
+import { exec } from '../../tools/film/lib/proc.mjs';
 import { reviewPanel } from '../../tools/film/lib/review-page.mjs';
 import { loadFilm } from '../../tools/film/lib/spec.mjs';
 import { checkFirst, pairPage, parseAnswers, questionsFor, runView, sheetPlan } from '../../tools/film/lib/watch.mjs';
@@ -80,8 +83,8 @@ test('看图单：每镜一张，长镜头每 5 秒一张；只有一两帧的�
   const plan = sheetPlan([{ id: 'S1', in: 0, out: 1 }, { id: 'S2', in: 1, out: 3 }, { id: 'S3', in: 3, out: 123 }, { id: 'S4', in: 123, out: 244 }], 24);
   assert.deepEqual(plan.map(p => p.file), ['01-S1.jpg', '02-S2.jpg', '03-S3.jpg', '04-S4-1.jpg', '04-S4-2.jpg']);
   assert.deepEqual([plan[0].cells, plan[0].even, plan[0].strip], [[0, 0, 0], [0], [0]]);
-  assert.deepEqual([plan[1].cells, plan[1].even, plan[1].strip], [[1, 1, 1], [1, 2], [1, 2]]);
-  assert.deepEqual([plan[2].cells, plan[2].even, plan[2].strip], [[6, 62, 119], [10, 25, 40, 55, 70, 85, 100, 115], [58, 60, 62, 64, 66]]);
+  assert.deepEqual([plan[1].cells, plan[1].even, plan[1].strip], [[1, 1, 2], [1, 2], [1, 2]]);
+  assert.deepEqual([plan[2].cells, plan[2].even, plan[2].strip], [[6, 62, 122], [10, 25, 40, 55, 70, 85, 100, 115], [58, 60, 62, 64, 66]]);
   assert.deepEqual(plan.slice(3).map(p => p.frames), [[123, 183], [184, 243]]);
   // 看动作的那排取动作最大的一刻；切镜那一格（第 3 帧）变得再多也不算
   const busy = sheetPlan([{ id: 'S1', in: 0, out: 3 }, { id: 'S2', in: 3, out: 123 }], 24, f => ({ 3: 255, 30: 50 })[f] ?? 1);
@@ -89,6 +92,18 @@ test('看图单：每镜一张，长镜头每 5 秒一张；只有一两帧的�
   // 八格一半按时间、一半按动了多少分：只在第 40–47 帧动的镜头，那一小段至少占三格，后面停着的不再重复取四五格
   const [quick] = sheetPlan([{ id: 'S1', in: 0, out: 120 }], 24, f => (f >= 40 && f < 48 ? 20 : 0));
   assert.ok(quick.even.filter(f => f >= 40 && f < 48).length >= 3 && quick.even.length === 8 && quick.even.at(-1) > 100, String(quick.even));
+});
+
+test('动作最大的一刻：整幅画面一起变暗（结尾淡出）不算动作', { skip }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-watch-fade-')), clip = path.join(dir, 'fade.mp4');
+  try {
+    // 方块匀速横穿画面，第 60 帧前后快了一段；第 104 帧起用 14 帧淡出到黑
+    const made = spawnSync(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'color=c=0xdddddd:s=640x360:r=24:d=5', '-f', 'lavfi', '-i', 'color=c=0x203040:s=120x120:r=24:d=5',
+      '-filter_complex', "[0][1]overlay=x='20+2*n+20*clip(n-56,0,8)':y=120,fade=t=out:s=104:n=14", '-frames:v', '120', clip], { encoding: 'utf8' });
+    assert.equal(made.status, 0, made.stderr);
+    const changes = await frameChanges(exec, clip, dir), [s] = sheetPlan([{ id: 'S1', in: 0, out: 120 }], 24, f => changes[f] ?? 0);
+    assert.ok(s.strip[2] >= 54 && s.strip[2] <= 66, `取到了 ${s.strip}`);
+  } finally { await fsRetryRm(dir, { recursive: true, force: true }); }
 });
 
 test('问哪几题：没给画风参照的不问画风那两道，只有一个镜头的不问「和前后镜头比」', () => {
@@ -105,11 +120,19 @@ for y in range(250, 340):
     for x in range(20, 180): im.putpixel((x, y), (20, 60, 120) if (x // 3 + y // 3) % 2 else (240, 240, 240))
 busy = ImageStat.Stat(detail_crop(Image, im, 200, 112).convert('L')).stddev[0]
 plain = ImageStat.Stat(im.crop((220, 124, 420, 236)).convert('L')).stddev[0]
-print(round(busy), round(plain), detail_crop(Image, im, 800, 450).size)`;
+# 两边满是枝叶、主角在中间：取主角那一块
+im = Image.new('RGB', (640, 360), (230, 225, 210))
+for y in range(0, 360):
+    for x in [*range(0, 150), *range(490, 640)]: im.putpixel((x, y), (60, 60, 60) if (x // 5 + y // 5) % 2 else (230, 230, 230))
+for y in range(130, 230):
+    for x in range(260, 380): im.putpixel((x, y), (200, 40, 30) if (x // 6 + y // 6) % 2 else (230, 225, 210))
+hero = detail_crop(Image, im, 200, 112).convert('RGB').getcolors(9999)
+print(round(busy), round(plain), sum(n for n, (r, g, b) in hero if r > 150 and g < 90), detail_crop(Image, im, 800, 450).size)`;
   const r = spawnSync(process.execPath, ['tools/env/py.mjs', '-c', py], { cwd: ROOT, encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
-  const [busy, plain, ...size] = r.stdout.trim().split(' ');
+  const [busy, plain, hero, ...size] = r.stdout.trim().split(' ');
   assert.ok(Number(busy) > 60 && Number(plain) === 0, r.stdout);
+  assert.ok(Number(hero) > 5000, `背景比主角花，也要取到主角：${r.stdout}`);
   assert.equal(size.join(' '), '(800, 450)');
 });
 
@@ -164,14 +187,15 @@ test('答卷不合格逐条退回，没交第一遍拿不到第二遍；看完�
   for (const line of ['S1 第 2 题答了「否」，issues 里没有对应的一条', 'S2 第 4 题答的是「大概」', 'issues 第 1 条（S3） 没写哪一帧', 'S3 第 5 题答的是「是」，issues 里却写了它的毛病', 'issues 第 2 条（S3） 写的第 3 帧不在这个镜头里（60–191）', '没有写结论']) assert.ok(second.message.includes(line), second.message);
   assert.ok(!fs.existsSync(path.join(s.dir, 'review')), '退回时不写记录');
 
-  const done = s.good('answer', '--file', s.fill(r, 'second', a => { a.issues = []; for (const x of a.shots) for (const k of Object.keys(x.answers)) x.answers[k] = '是'; a.verdict = '先改再给人看'; s.say(a, 'S3', [5, 4]); s.say(a, 'S3', 2, { certain: '不确定' }); s.say(a, 'S2', 6, { frame: 30 }); a.shots[0].answers[5] = '看不清'; }));
+  const done = s.good('answer', '--file', s.fill(r, 'second', a => { a.issues = []; a.top = ['S3 推近时镜头顿了一下']; for (const x of a.shots) for (const k of Object.keys(x.answers)) x.answers[k] = '是'; a.verdict = '先改再给人看'; s.say(a, 'S3', [5, 4]); s.say(a, 'S3', 2, { certain: '不确定' }); s.say(a, 'S2', 6, { frame: 30 }); a.shots[0].answers[5] = '看不清'; }));
   assert.deepEqual(done.issues.map(x => [x.id, x.priority, x.shot]), [['W1', 'P1', 'S3'], ['W2', 'P2', 'S3'], ['W3', 'P2', 'S2']]);
   assert.deepEqual(read(path.join(ROOT, done.record)).issues[0].questions, [4, 5], '一件事让两道题都答「否」，只记一条');
   assert.deepEqual(done.unsure, ['S1 第 5 题']);
+  assert.deepEqual(done.top, ['S3 推近时镜头顿了一下'], '哪一题都装不下的毛病只写在这里，交卷后要说出来');
   assert.match(done.next, /^出样张给负责人看：.*\n等的时候先做：给 W1 一个着落/);
   assert.ok(!fs.existsSync(path.join(ROOT, dir)) && fs.existsSync(path.join(r.dir, 'watch', path.basename(dir), 'second/task.md')), '材料收进运行目录');
   const page = fs.readFileSync(path.join(r.dir, 'player.html'), 'utf8');
-  for (const word of ['这是小样，不是成片', '看片代理看过这一版，结论：先改再给人看', '还没好的', '鞋跟没断', '看不清：']) assert.ok(page.includes(word), `送审页里没有「${word}」`);
+  for (const word of ['这是小样，不是成片', '看片代理看过这一版，结论：先改再给人看', '还没好的', '鞋跟没断', '看不清：', 'S3 推近时镜头顿了一下']) assert.ok(page.includes(word), `送审页里没有「${word}」`);
   const kept = path.join(r.dir, 'watch', path.basename(dir), 'second/answers.json');
   s.refused('contract.answers-closed', 'answer', '--file', kept);
   fs.writeFileSync(kept, JSON.stringify({ ...read(kept), packet: '00000000' }));

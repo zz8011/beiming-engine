@@ -60,7 +60,8 @@ export function sheetPlan(shots, fps, moved = () => 0) {
       const mid = Math.floor((a + b) / 2);
       return {
         shot: s.id, file: `${String(i + 1).padStart(digits, '0')}-${s.id}${n > 1 ? `-${k + 1}` : ''}.jpg`, frames: [a, b],
-        cells: [Math.min(a + 3, mid), mid, Math.max(b - 3, mid)], crop: mid, even: spread(a, b, moved), strip: around(busiest(a, b, fps, moved), a, b, fps),
+        cells: [Math.min(a + 3, mid), mid, b],   // 尾格取最后一帧：最后一两帧才冒出来的东西也要看得见
+        crop: mid, even: spread(a, b, moved), strip: around(busiest(a, b, fps, moved), a, b, fps),
       };
     });
   });

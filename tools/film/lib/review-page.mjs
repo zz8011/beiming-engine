@@ -45,6 +45,7 @@ export function reviewPanel(film, { dir, run }, outRoot) {
   const groups = [
     ['请你确认：改过了，要你自己看、自己听', fixed.filter(byHand).map(x => item(x, how(x)))],
     ['你提过的，改好了', flow.issues.filter(x => x.source === 'human' && x.state === 'verified').map(x => item(x, `${how(x)}${x.recheck?.ok ? '。看片代理比过修前修后，认为改好了' : ''}`))],
+    ['看片代理说最该先改的', (last?.top ?? []).map(t => item({ scope: 'film', problem: t }))],
     ['还没好的', open.filter(mustSettle).map(x => item(x, x.recheck ? '说改好了，再看还是没好' : should(x)))],
     ['改过了，还没有人再看', fixed.filter(x => !byHand(x)).map(x => item(x, how(x)))],
     ['看片代理的参考意见，不挡出片', open.filter(x => !mustSettle(x)).map(x => item(x, should(x)))],
