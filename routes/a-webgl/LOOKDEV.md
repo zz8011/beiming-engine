@@ -447,7 +447,7 @@ look.bloom = { strength: 1, threshold: 0.9, radius: 0.8 };
 look.stage = { lights: [{ pos: lamp.position.toArray(), color: '#ffb050', range: 7, intensity: 3, glow: 0.25, soft: 0.35, step1: 0.62, step2: 0.2 }] };
 ```
 
-最多四盏。`soft` 写小了，照亮的边会有锯齿。要让灯灭，`intensity` 和 `glow` 一起写 0（`glow` 是另加的暖光，不跟着 `intensity` 走），灯笼自己的颜色也压暗。夜里的光晕就用上面的 `look.bloom`，别用模版里的 `glowSprite`：它四边没收到零，暗背景上会露出一个方框。
+最多四盏。`step1`、`step2` 是这盏灯照出来的两道交界（1 是正对着灯，0.5 是侧着，0 是背着）：比 `step1` 大的面全亮，比 `step2` 大的面半亮，再小的整块不亮。灯正下方、灯后面的面像贴了块方影子时，把 `step2` 调小（如 0.12），或者把灯往镜头这边挪一点。`soft` 写小了，照亮的边会有锯齿。要让灯灭，`intensity` 和 `glow` 一起写 0（`glow` 是另加的暖光，不跟着 `intensity` 走），灯笼自己的颜色也压暗。夜里的光晕就用上面的 `look.bloom`，别用模版里的 `glowSprite`：它四边没收到零，暗背景上会露出一个方框。
 
 ### 夜里贴地的雾
 

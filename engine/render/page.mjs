@@ -35,7 +35,7 @@ import { createServer } from './lib/server.mjs';
 import { RenderError, EXIT } from './lib/errors.mjs';
 import { faultWatch, renderInfo } from './lib/inject.mjs';
 import { patchMiss, patchCheck, watchPatchModules, PATCH_TAG } from './lib/patch-check.mjs';
-import { errorWhere, pageHint } from './lib/page-probe.mjs';
+import { errorWhere, pageHint, syntaxWhere } from './lib/page-probe.mjs';
 import {
   chromeArgs, chromeExecutable, defaultAngle, isSoftwareRenderer, SOFTWARE_RENDERER,
   resolveAngle, resolveGpuPolicy, launchBrowser, probeGpu, enforceGpu, contextLostHint,
@@ -332,8 +332,8 @@ export async function openFilm(dir, {
       timeoutMs: readyMs, signal, where: dir || '页面', action: '初始化页面', code: 'timeout.page',
       hint: '浏览器新建页面或注入探针卡住：减少 --workers 或检查无头浏览器进程状态',
     });
-    page.on('pageerror', e => {
-      const where = errorWhere(e.stack);
+    page.on('pageerror', async e => {
+      const where = e.name === 'SyntaxError' ? await syntaxWhere(page, e.stack) : errorWhere(e.stack);
       note(`[页面错误] ${e.message}`);
       log.error(`[页面错误] ${e.message}${where ? `（${where}）` : ''}`);
       fail(patchMiss(e.message) ?? new RenderError('failure.page-error', `页面错误：${e.message}${where ? `（${where}）` : ''}`, { hint: '页面脚本抛了未捕获的异常：按位置修好页面代码；用 node engine/render/still.mjs <目录> 0 单独复现' }));

@@ -231,6 +231,18 @@ export function errorWhere(stack) {
   return [...new Set([...at.slice(0, 2), own].filter(Boolean))].join(' ← ');
 }
 
+/** 模块语法写错时，stack 里没有写错的那个文件（空的，或者只有引它的那一行）；浏览器的调试连接里有，出错以后再连，它会把发生过的错补报一遍 */
+export async function syntaxWhere(page, stack) {
+  let at = '';
+  try {
+    const cdp = await page.context().newCDPSession(page);
+    cdp.on('Runtime.exceptionThrown', ({ exceptionDetails: d }) => { if (d.url && !String(stack).includes(d.url)) at ||= `at ${d.url}:${d.lineNumber + 1}:${d.columnNumber + 1}`; });
+    await cdp.send('Runtime.enable');
+    await cdp.detach();
+  } catch { /* 页面已经关了：保持原话 */ }
+  return [at, errorWhere(stack)].filter(Boolean).join(' ← ');
+}
+
 /** 页面控制台里值得转给人看的一句：引擎的提醒（engine/core/guard.js）、three 自己的警告、算坏的形状；别的返回 null */
 export function pageHint(type, text) {
   if (type === 'error' && /likely to have NaN/.test(text)) {

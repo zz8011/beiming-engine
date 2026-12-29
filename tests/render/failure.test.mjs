@@ -21,6 +21,7 @@ const CASES = [
   ['render 同步抛错', PAGE, ['--query', 'fail=throw&at=5'], {}, 1, 'failure.render-throw', /render 出错：Error: 注入的渲染错误：第 5 帧/],
   ['render 返回 reject 的 Promise', PAGE, ['--query', 'fail=reject&at=3'], {}, 1, 'failure.render-throw', /注入的异步渲染错误/],
   ['页面未捕获的异步异常', PAGE, ['--query', 'fail=pageerror&at=5'], {}, 1, 'failure.page-error', /页面错误：注入的页面错误/],
+  ['模块语法写错：说得出哪个文件第几行', PAGE, ['--query', 'fail=syntax'], {}, 1, 'failure.page-error', /页面错误：Unexpected token ';'（at blob:.*:2:11）/],
   ['缺必需的脚本（404）', PAGE, ['--query', 'fail=missing-script'], {}, 1, 'failure.asset-missing', /缺少文件 \/tests\/render\/fixtures\/page\/does-not-exist\.js（script，HTTP 404）/],
   ['缺图片（404，严格模式默认判失败）', PAGE, ['--query', 'fail=missing-image'], {}, 1, 'failure.asset-missing', /does-not-exist\.png（image，HTTP 404）/],
   ['页面访问外网（默认拦截）', PAGE, ['--query', 'fail=network'], {}, 1, 'failure.network-blocked', /example\.invalid[\s\S]*--allow-network/],
