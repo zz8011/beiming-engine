@@ -48,7 +48,7 @@
 
 | 路线 | 已有 | 尚未接入（待实现） |
 |---|---|---|
-| A 北冥风格路线 · WebGL 三渲二 | 三维非人生物与器物的三渲二（三档分档、换色相的阴影、两种边缘光、ID 墨线、Kuwahara 笔触、纸纹颗粒，见 [craft/toon.md](craft/toon.md)）；2.5D 底板、穹顶与抠像面片（[craft/two-five-d.md](craft/two-five-d.md)）；Canvas 2D 画的人物，靠矩阵层级和点形变做有限表演（`src/girl.js`；[craft/animation.md §4.4](craft/animation.md)）；不经后期的显示层文字 | 三维人物与人脸着色（[craft/toon.md](craft/toon.md) 判据 4 末尾）；通用骨骼表演、口型、换手型（`docs/routes/beiming-style.md:42,201`）；完整人物表演（`docs/TRACKS.md:15`，T03–T08）；群体角色；点光源卡通着色（卡通材质只取第一盏平行光的方向，`engine/shade/toon.js:107-112`）；运动模糊、景深；节拍网格与事件表模块 |
+| A 北冥风格路线 · WebGL 三渲二 | 三维非人生物与器物的三渲二（三档分档、换色相的阴影、两种边缘光、ID 墨线、Kuwahara 笔触、纸纹颗粒，见 [craft/toon.md](craft/toon.md)）；2.5D 底板、穹顶与抠像面片（[craft/two-five-d.md](craft/two-five-d.md)）；Canvas 2D 画的人物，靠矩阵层级和点形变做有限表演（`src/girl.js`；[craft/animation.md §4.4](craft/animation.md)）；不经后期的显示层文字 | 三维人物与人脸着色（[craft/toon.md](craft/toon.md) 判据 4 末尾）；通用骨骼表演、口型、换手型（`docs/routes/beiming-style.md:42,201`）；完整人物表演（`docs/TRACKS.md:15`，T03–T08）；群体角色；卡通材质直接认点光源（只取第一盏平行光的方向；局部的灯用后期 `look.stage.lights`，最多四盏）；整片的运动模糊（出片命令 `beiming film build` 没有这个开关；直接调 `engine/render/still.mjs`、`video.mjs` 时加 `--samples 8 --shutter 0.5` 才有） |
 | B 北冥原生路线 · BNE | 独立 10 秒实验、资产转换与回读验证（`docs/TRACKS.md:27`） | 人物表演；原版 ID 墨线与 Kuwahara 的等价实现（`docs/TRACKS.md:29`）；GLB 不带屏幕墨线和后期（`AGENTS.md:39`） |
 | C 北冥代码动画风格 · 86 式 | 96 个历史案例的方法、阐述与源码（只读快照，`python3 tools/casebook.py restore <id>` 还原，`AGENTS.md:57`） | 不是第三套后端；新片的执行落回 A 或 B（`docs/TRACKS.md:43`） |
 

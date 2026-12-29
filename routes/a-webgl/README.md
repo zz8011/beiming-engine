@@ -7,7 +7,7 @@
 
 ## 这条路线是什么
 
-用代码做**确定性的三渲二短片**：三维程序化造型 + 三档卡通着色 + 屏幕空间手绘墨线 + Kuwahara 颜料笔触 + 二维底板的透视视差 + 不过后期的显示层（片名、字幕）。画面在无头 Chrome 的 WebGL（Three.js r170）与 Canvas 2D 里画，逐帧截图交给 FFmpeg 编码；声音用 Python 程序化合成。
+用代码做**确定性的三渲二短片**：三维程序化造型 + 三档卡通着色 + 屏幕空间手绘墨线 + Kuwahara 颜料笔触 + 二维底板的透视视差 + 不过后期的显示层（片名、字幕）。画面在无头 Chrome 的 WebGL（Three.js r187）与 Canvas 2D 里画，逐帧截图交给 FFmpeg 编码；声音用 Python 程序化合成。
 
 - 每一帧都是整数帧号 `f` 的纯函数：任意一帧能单独重渲，分段并行不改变画面。
 - 画风由造型（`engine/form`）、着色（`engine/shade`）、后期（`engine/look`）共同决定。画风的数值登记在**画风注册表** `engine/style/`（`beiming-original@v1` 就是《北冥》样片的画风），镜头按 `lookPreset` 取用，不在镜头里散写。
@@ -85,20 +85,21 @@ films/<名字>/
 
 | 要解决的问题 | 读哪一章 | 用哪些模块 | 例子 |
 |---|---|---|---|
+| **直接能贴的代码**：五种画风、材质、光、后期、造型、会动的东西、镜头、片名、声音 | [LOOKDEV.md「常见画面怎么写」](LOOKDEV.md#常见画面怎么写) | 见各段代码 | 每段都真出过图 |
 | 三档分档、阴影换色相、边缘光、墨线、笔触、色板锁定 | [toon.md](../directing/craft/toon.md) | `engine/shade/toon.js`、`engine/look/`（`createLook` 串起全部后期） | 模版 `world.js` 的 `MAT`；`films/beiming-10s/src/toon.js`、`films/beiming-10s/src/look.js` |
 | 底板摆位、视差、出血、纹素密度、防纸板感 | [two-five-d.md](../directing/craft/two-five-d.md) | `engine/stage/camera.js`（`placeOnScreen`）、`engine/stage/plates.js`、`engine/stage/dome.js` | 模版 `shots/s1.js`；`films/beiming-10s/src/shotA.js`、`films/beiming-10s/src/shotC.js` |
 | 一拍 n、分层时钟、事件对拍、表演 | [animation.md](../directing/craft/animation.md) | `engine/core/clock.js`（`hold / heldTime / frameOf`）、`engine/paint/`（Canvas 人物） | 模版的渡船、墨线与片名一拍二；`films/beiming-10s/src/girl.js` |
 | 确定性、分辨率、色彩标签、编码、响度、质量门 | [video.md](../directing/craft/video.md) | `beiming film`（`tools/film`）、`beiming qa`（`tools/qa`）、`engine/render/` | 模版的统一出片 |
 | 材质补丁、形变一致、阴影、后期渲染目标、显存 | [threejs.md](../directing/craft/threejs.md) | `engine/shade/patch.js`、`engine/stage/outline.js` | `films/beiming-10s/src/kun.js` |
 | 程序化造型：放样、山石、植物、器物、散布 | 各模块头注释 | `engine/form/`（`loft`、`rock`、`plants`、`props`、`scatter`） | 模版的峰、松、渡船 |
-| 显示层文字与片名 | [VISUAL-DESIGN §6](../directing/VISUAL-DESIGN.md) | `engine/overlay/text.js`、`engine/overlay/brush.js`（逐笔书写，需笔画骨架）、模版 `title.js`（洇墨题写，任何字）、`engine/overlay/cjk.js`（中文断行、禁则、标点挤压，实验）、`engine/overlay/kinetic.js`（12 个逐字 / 逐碎片动效，实验） | 《北冥》片名 `films/beiming-10s/src/hud.js`；模版片名 |
+| 显示层文字与片名 | [VISUAL-DESIGN §6](../directing/VISUAL-DESIGN.md) | `engine/overlay/text.js`、`engine/overlay/brush.js`（逐笔书写；笔画用 `engine/overlay/skeleton.js` 的 `buildAutoBrushGlyph` 从字体里自动取，任何字都行）、模版 `title.js`（洇墨题写，任何字）、`engine/overlay/cjk.js`（中文断行、禁则、标点挤压，实验）、`engine/overlay/kinetic.js`（12 个逐字 / 逐碎片动效，实验） | 《北冥》片名 `films/beiming-10s/src/hud.js`；模版片名 |
 | 画风登记、预设、镜头级允许调整 | [STYLE-LOCK.md](../directing/templates/STYLE-LOCK.md)、[LOOKDEV.md](LOOKDEV.md) | `engine/style/`（`loadStyle`、`resolveLook`、`mixLook`、`checkOverrides`） | 模版 `main.js` |
 | 字体：锁定原始字体、按作品子集化、缺字门禁 | 本手册「契约」 | `tools/fonts/`（fetch、subset）、`engine/style/fonts.js` | 模版 `fonts/` |
 | 底板登记与准入（边策略、来源链、原图尺寸、色彩空间、直线淡出、出血） | [two-five-d §2](../directing/craft/two-five-d.md)、[RECIPE.md](https://github.com/zz8011/beiming-engine/blob/main/assets/plates/RECIPE.md) | `tools/plates/check.mjs`、`tools/plates/bleed.mjs`、`assets/plates/plates.json` | 13 张《北冥》底板 |
 | 定调扫参（参数网格、无损 PNG、每格参数 JSON） | [LOOKDEV.md](LOOKDEV.md) | `tools/lookdev/sweep.mjs` | `lab/look.js` 的查询参数 |
 | 程序化声音、声画对位、响度收口 | [DIRECTING 步骤 8](../directing/DIRECTING.md) | `engine/audio/`（dsp、synth、ambience、mixing、meter） | 模版 `sound.py`；`audio/` |
 
-**未实现**（不要报告成已有）：通用二维骨架与人物表演库（`engine/performance/` 尚未建）；三维人物与人脸着色；点光源卡通着色；运动模糊与景深；新片名的笔画骨架工具（`tools/title`）；把本路线的画面放到原生运行时上执行。完整清单见各章「未实现」节与 [craft/README §7](../directing/craft/README.md)。
+**未实现**（不要报告成已有）：通用二维骨架与人物表演库（`engine/performance/` 尚未建）；三维人物与人脸着色；卡通材质直接认点光源（局部的灯用后期 `look.stage.lights`，最多四盏）；整片的运动模糊（出片命令 `beiming film build` 没有这个开关；直接调 `engine/render/still.mjs`、`video.mjs` 时加 `--samples 8 --shutter 0.5` 才有）；把本路线的画面放到原生运行时上执行。完整清单见各章「未实现」节与 [craft/README §7](../directing/craft/README.md)。
 
 ## 契约
 
@@ -149,7 +150,7 @@ films/<名字>/
 - **事件帧是结果帧**：画面在事件帧必须已经变了（模版的片名在 `title-in` 那一帧就有第一笔淡墨），声音同帧起音；缓起的声音（铺底、洇墨的沙沙声）量不出起音，要配一下起音清楚的声音（模版的落笔声）。
 - **直接调渲染器要带画幅**：`still.mjs` / `video.mjs` 默认 1920×1040；本模版按 16:9 构图，直接调用时带 `--size 1920x1080`（或它的整数倍），否则页面报画幅比不对。统一出片按 film.json 自动带上。
 - **镜头之间不留状态**：峰、松的材质两个镜头共用；逐帧要改的共享 uniform 一律经 `setToon` 每帧写全（含日出受光边 `sunUp`）。只在 S2 里改、S1 不复位，S1 的画面就取决于之前渲过哪一帧，乱序渲染对不上，验收第 5 条判不过。
-- **镜头里不写后期数值**：后期参数从 `preset()` 取；要调就写 `lookOverrides`，范围由画风登记表约束。想要登记表外的效果，说明是新画风，走 LOOKDEV。
+- **用登记过的画风时，镜头里不写后期数值**（只给这一部用的画风不登记，数值写在作品自己的 `look.js`，见 [LOOKDEV.md「常见画面怎么写」](LOOKDEV.md#常见画面怎么写)）：后期参数从 `preset()` 取；要调就写 `lookOverrides`，范围由画风登记表约束。想要登记表外的效果，说明是新画风，走 LOOKDEV。
 - **底板摆法**：在**起始机位**下按屏幕像素摆（`placeOnScreen`），视差交给真实透视；相机要平移时底板比画面宽（模版 1.4–1.6 倍，`node tools/plates/bleed.mjs` 算每条边要出血多少）；截断边永远在画外（`node tools/plates/check.mjs` 会标出直线淡出的边）。4K 交付先看 `check` 报告的细节密度：现有底板都是原图 ×2 放大，4K 下只有三维、墨线、纸纹与显示层是原生的。
 - **在亮的晨空上加色出不来光**：太阳四周用普通混合罩一层暖色（模版 `world.js` 的 `sunGlaze`），留白的日轮才「亮」；只靠加色辉光，后期的高光肩与纸纹会把日轮压成一块灰白圆片。
 - **材质里画的细线会被 Kuwahara 抹掉**：皴、层理这类画在材质里的线，笔宽要有 3–4 px 以上；要锐利的线走屏幕空间墨线（只认 `userData.outline`）。

@@ -7,6 +7,7 @@
 | 你的需求 | 路线 | 手册 |
 |---|---|---|
 | 延续《北冥》画风；品牌片、概念片里要精确控制色阶、阴影、墨线、纸纹与二维三维比例 | **A · 北冥风格路线 · WebGL 三渲二** | [a-webgl/README.md](a-webgl/README.md) |
+| 要做卡通、水彩、厚涂、木刻、剪纸这类风格化三维画面 | A：装好包谁都能用，常见画面有能直接贴的代码（[a-webgl/LOOKDEV.md「常见画面怎么写」](a-webgl/LOOKDEV.md#常见画面怎么写)） | [a-webgl/README.md](a-webgl/README.md) |
 | 用一组参考图探索新的三渲二画风，要能逐帧对照、能重建 | A（成熟的代码画法先到 C 取方法，再回 A 落地） | [a-webgl/README.md](a-webgl/README.md) |
 | 通用三维 / 二维混合画面、外部模型、骨骼或 morph 动画、程序化场景、原生 GPU 与更重的着色器 | **B · 北冥原生 · BNE** | [b-native/README.md](b-native/README.md) |
 | 要高分辨率或原生 GPU 的性能证据 | B | [b-native/README.md](b-native/README.md) |

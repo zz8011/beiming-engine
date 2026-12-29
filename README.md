@@ -33,7 +33,7 @@ Hand-painted plates, pitch artwork, AI-generated imagery, or public-domain foota
 
 <br>
 
-![three.js](https://img.shields.io/badge/three.js-r170-8C5F17?style=flat-square&labelColor=211F1C)
+![three.js](https://img.shields.io/badge/three.js-r187-8C5F17?style=flat-square&labelColor=211F1C)
 ![WebGPU / TSL](https://img.shields.io/badge/WebGPU-TSL-B07D2B?style=flat-square&labelColor=211F1C)
 ![Rust / WASM](https://img.shields.io/badge/Rust-WASM-302E2A?style=flat-square&labelColor=211F1C)
 ![FFmpeg](https://img.shields.io/badge/FFmpeg-H.264-8C5F17?style=flat-square&labelColor=211F1C)
