@@ -7,63 +7,84 @@
 <meta name="description" content="Open-source procedural film rendering engine with four render routes, reproducible showcase samples, and SSOT documentation.">
 <link rel="canonical" href="https://zz8011.github.io/beiming-engine/">
 <link rel="icon" href="assets/ui-icon.png" type="image/png" sizes="64x64">
-<link rel="stylesheet" href="css/tokens.css">
-<style>
-  :root { color-scheme: dark; }
-  * { box-sizing: border-box; }
-  body { margin: 0; font: 15px/1.6 system-ui, -apple-system, sans-serif; background: #141320; color: #eceaf6; }
-  a { color: #f6c97a; text-decoration: none; }
-  a:hover { text-decoration: underline; }
-  header, main, footer { max-width: 1120px; margin: 0 auto; padding: 20px 24px; }
-  header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; border-bottom: 1px solid #2b2940; }
-  .brand { font-weight: 700; letter-spacing: .04em; color: #eceaf6; }
-  nav { display: flex; align-items: center; gap: 18px; }
-  button.lang { background: #232136; color: #eceaf6; border: 1px solid #444068; border-radius: 6px; padding: 6px 12px; cursor: pointer; font: inherit; }
-  .hero { padding: 36px 0 24px; }
-  .hero h1 { margin: 0 0 10px; font-size: clamp(1.8rem, 4vw, 2.6rem); }
-  .muted { color: #b6b2cc; }
-  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 18px; margin-top: 16px; }
-  .card { background: #1b1a2b; border: 1px solid #2e2c46; border-radius: 10px; overflow: hidden; display: flex; flex-direction: column; }
-  .card img { width: 100%; aspect-ratio: 16 / 9; object-fit: cover; background: #0f0e18; display: block; }
-  .card-body { padding: 14px 16px; display: flex; flex-direction: column; gap: 8px; flex: 1; }
-  .badge { display: inline-block; width: fit-content; font-size: 12px; padding: 2px 8px; border-radius: 99px; background: #2b2846; color: #f6c97a; }
-  code { font-family: ui-monospace, SFMono-Regular, monospace; font-size: 12px; background: #11101b; padding: 2px 6px; border-radius: 4px; word-break: break-all; }
-  .docs-group { margin: 20px 0; }
-  .docs-list { list-style: none; padding: 0; margin: 10px 0 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 10px; }
-  .doc-item { background: #1b1a2b; border: 1px solid #2e2c46; border-radius: 8px; padding: 12px 14px; }
-  .doc-item button { all: unset; cursor: pointer; color: #f6c97a; font-weight: 600; display: block; }
-  .doc-reader { margin-top: 24px; padding: 18px; background: #181726; border: 1px solid #2e2c46; border-radius: 10px; white-space: pre-wrap; font-family: ui-monospace, SFMono-Regular, monospace; font-size: 13px; overflow-x: auto; }
-  footer { border-top: 1px solid #2b2940; font-size: 13px; color: #b6b2cc; }
-</style>
+<link rel="stylesheet" href="css/app.css">
 <script type="module" src="js/app.js"></script>
 </head>
 <body>
-<header>
-  <a class="brand" href="#top">BEIMING ENGINE · 北冥引擎</a>
-  <nav aria-label="Primary">
-    <a href="#showcase" data-i18n="navShowcase">Showcase</a>
-    <a href="#docs" data-i18n="navDocs">Docs</a>
-    <a href="https://github.com/zz8011/beiming-engine" target="_blank" rel="noopener">GitHub</a>
-    <button type="button" class="lang" data-lang-toggle>中文</button>
-  </nav>
+<header class="topbar">
+  <div class="shell topbar-inner">
+    <a class="brand" href="#top"><span class="brand-en">BEIMING ENGINE</span><span class="brand-zh">北冥引擎</span></a>
+    <nav class="nav" aria-label="Primary">
+      <a href="#showcase" data-i18n="navShowcase">Showcase</a>
+      <a href="#docs" data-i18n="navDocs">Docs</a>
+      <a href="https://github.com/zz8011/beiming-engine" target="_blank" rel="noopener">GitHub ↗</a>
+      <button type="button" class="btn-lang" data-lang-toggle>中文</button>
+    </nav>
+  </div>
 </header>
-<main id="top">
-  <section class="hero">
-    <h1 data-i18n="heroTitle">Code as Film · Open-Source Procedural Rendering</h1>
-    <p class="muted" data-i18n="heroSub">Deterministic multi-route film rendering (WebGPU Toon, Native BNE, 2D Code Animation, GPU PathTrace) with SSOT documentation.</p>
+<main id="top" class="shell">
+  <div class="error-banner" data-site-error role="alert" hidden></div>
+  <section class="hero" aria-labelledby="hero-title">
+    <div class="hero-copy">
+      <p class="eyebrow" data-i18n="heroEyebrow">OPEN-SOURCE PROCEDURAL FILM ENGINE</p>
+      <h1 id="hero-title" data-i18n="heroTitle">Code as Film, Rendered Deterministically</h1>
+      <p class="lead" data-i18n="heroSub">Four open-source render routes with reproducible CLI pipelines and single-source documentation.</p>
+      <div class="hero-actions">
+        <a class="btn-primary" href="#showcase" data-i18n="ctaShowcase">Explore Showcase</a>
+        <a class="btn-ghost" href="#docs" data-i18n="ctaDocs">Browse Docs</a>
+      </div>
+    </div>
+    <aside class="route-ledger" aria-label="Render Routes">
+      <div class="ledger-head"><span data-i18n="routesLabel">RENDER ROUTES</span><span class="mono">MIT</span></div>
+      <dl class="ledger-list">
+        <div><dt class="mono">A</dt><dd data-i18n="routeA">WebGPU TSL Toon</dd></div>
+        <div><dt class="mono">B</dt><dd data-i18n="routeB">Native BNE Runtime</dd></div>
+        <div><dt class="mono">C</dt><dd data-i18n="routeC">2D Code Animation</dd></div>
+        <div><dt class="mono">D</dt><dd data-i18n="routeD">GPU PathTrace</dd></div>
+      </dl>
+    </aside>
   </section>
-  <section id="showcase">
-    <h2 data-i18n="showcaseTitle">Open-Source Showcase</h2>
-    <div class="grid" data-showcase-grid></div>
+  <section id="showcase" class="band" aria-labelledby="showcase-title">
+    <div class="band-head">
+      <div><span class="index-num mono">01</span><h2 id="showcase-title" data-i18n="showcaseTitle">Open-Source Showcase</h2></div>
+      <p class="band-note" data-i18n="showcaseNote">Native renders from open-source scenes with verified CLI commands.</p>
+    </div>
+    <div class="showcase-grid" data-showcase-grid></div>
   </section>
-  <section id="docs">
-    <h2 data-i18n="docsTitle">Documentation (Single Source of Truth)</h2>
-    <div data-docs-list></div>
-    <article class="doc-reader" data-doc-reader hidden></article>
+  <section id="docs" class="band" aria-labelledby="docs-title">
+    <div class="band-head">
+      <div><span class="index-num mono">02</span><h2 id="docs-title" data-i18n="docsTitle">SSOT Documentation</h2></div>
+      <span class="mono muted" data-docs-count></span>
+    </div>
+    <div class="docs-controls">
+      <div class="filter-bar" role="tablist" aria-label="Documentation categories" data-doc-filters></div>
+      <label class="search-wrap">
+        <span class="sr-only" data-i18n="searchLabel">Search documentation</span>
+        <input type="search" class="search-input" data-doc-search placeholder="Filter docs by title or path">
+      </label>
+    </div>
+    <div class="docs-grid" data-docs-list></div>
   </section>
 </main>
-<footer>
-  <p>MIT License (code) · Open-source assets via <a href="https://github.com/zz8011/beiming-engine/releases/tag/pages-showcase-assets" target="_blank" rel="noopener">pages-showcase-assets</a> · Notices in <a href="https://github.com/zz8011/beiming-engine/blob/main/THIRD-PARTY.md" target="_blank" rel="noopener">THIRD-PARTY.md</a>.</p>
+<div class="drawer-backdrop" data-drawer-backdrop hidden></div>
+<aside class="drawer" data-doc-drawer role="dialog" aria-modal="true" aria-labelledby="drawer-title" hidden>
+  <div class="drawer-head">
+    <div class="drawer-meta"><span class="mono muted" data-drawer-path></span><h2 id="drawer-title" data-drawer-title></h2></div>
+    <div class="drawer-actions">
+      <a class="btn-ghost btn-sm" data-drawer-github href="https://github.com/zz8011/beiming-engine" target="_blank" rel="noopener">GitHub ↗</a>
+      <button type="button" class="btn-ghost btn-sm" data-drawer-close data-i18n="closeDrawer">Close</button>
+    </div>
+  </div>
+  <article class="drawer-body" data-drawer-body></article>
+</aside>
+<footer class="footer">
+  <div class="shell footer-inner">
+    <p data-i18n="footerMeta">MIT License (code) · Open-source media hosted on GitHub Releases.</p>
+    <div class="footer-links">
+      <a href="https://github.com/zz8011/beiming-engine/releases/tag/pages-showcase-assets" target="_blank" rel="noopener">pages-showcase-assets ↗</a>
+      <a href="https://github.com/zz8011/beiming-engine/blob/main/THIRD-PARTY.md" target="_blank" rel="noopener">THIRD-PARTY.md ↗</a>
+    </div>
+  </div>
 </footer>
 </body>
 </html>

@@ -1,20 +1,38 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
-// Zero-dependency Pages runtime: renders data/showcase.json & data/docs.json with EN/ZH toggle.
+// Zero-dependency Editorial Darkroom runtime: EN/ZH toggle, showcase preview/copy, SSOT docs drawer.
 const COPY = {
   en: {
     navShowcase: 'Showcase', navDocs: 'Docs', toggle: '中文',
-    heroTitle: 'Code as Film · Open-Source Procedural Rendering',
-    heroSub: 'Deterministic multi-route film rendering (WebGPU Toon, Native BNE, 2D Code Animation, GPU PathTrace) with SSOT documentation.',
-    showcaseTitle: 'Open-Source Showcase', docsTitle: 'Documentation (Single Source of Truth)',
-    watch: 'Watch MP4', source: 'GitHub Source', aigcNotice: 'Contains AI-generated imagery',
+    heroEyebrow: 'OPEN-SOURCE PROCEDURAL FILM ENGINE',
+    heroTitle: 'Code as Film, Rendered Deterministically',
+    heroSub: 'Four open-source render routes with reproducible CLI pipelines and single-source documentation.',
+    ctaShowcase: 'Explore Showcase', ctaDocs: 'Browse Docs', routesLabel: 'RENDER ROUTES',
+    routeA: 'WebGPU TSL Toon', routeB: 'Native BNE Runtime', routeC: '2D Code Animation', routeD: 'GPU PathTrace',
+    showcaseTitle: 'Open-Source Showcase', showcaseNote: 'Native renders from open-source scenes with verified CLI commands.',
+    docsTitle: 'SSOT Documentation', allGroups: 'All', searchLabel: 'Search documentation',
+    searchPlaceholder: 'Filter docs by title or path', docsCount: (n, total) => `${n} / ${total} docs`,
+    noDocs: 'No matching documentation found.', preview: 'Preview Clip', hidePreview: 'Show Poster',
+    copyCli: 'Copy CLI', copied: 'Copied', watch: 'Watch MP4', openDoc: 'Read', source: 'GitHub',
+    closeDrawer: 'Close', aigcNotice: 'Contains AI-generated imagery',
+    loadError: 'Unable to load site data. Please reload or check the GitHub repository.',
+    footerMeta: 'MIT License (code) · Open-source media hosted on GitHub Releases.',
   },
   zh: {
     navShowcase: '开源样片', navDocs: '在线文档', toggle: 'EN',
-    heroTitle: '代码即影片 · 开源程序化影视渲染引擎',
-    heroSub: '确定性四路线渲染（WebGPU 三渲二、原生 BNE、2D 代码动画、GPU 物理路径追踪）与单一真源在线文档。',
-    showcaseTitle: '开源合规样片', docsTitle: '在线文档（仓库单一真源）',
-    watch: '播放 MP4', source: '查看源码', aigcNotice: '含 AI 生成图像',
+    heroEyebrow: '开源程序化影视渲染引擎',
+    heroTitle: '代码即影片 确定性渲染管线',
+    heroSub: '四条开源渲染路线、可复现命令行出片流程与单一真源技术文档。',
+    ctaShowcase: '浏览样片', ctaDocs: '查阅文档', routesLabel: '四条渲染路线',
+    routeA: 'WebGPU 三渲二', routeB: '原生 BNE 运行时', routeC: '2D 代码动画', routeD: 'GPU 物理路径追踪',
+    showcaseTitle: '开源合规样片', showcaseNote: '开源场景原生渲染出片，附带已验证的命令行复现指令。',
+    docsTitle: '在线文档（仓库单一真源）', allGroups: '全部', searchLabel: '搜索文档',
+    searchPlaceholder: '按标题或路径筛选文档', docsCount: (n, total) => `${n} / ${total} 篇`,
+    noDocs: '没有匹配的文档条目。', preview: '站内预览', hidePreview: '返回海报',
+    copyCli: '复制命令', copied: '已复制', watch: '新窗播放', openDoc: '阅读', source: '源码',
+    closeDrawer: '关闭', aigcNotice: '含 AI 生成图像',
+    loadError: '站点数据加载失败，请刷新页面或前往 GitHub 仓库查看。',
+    footerMeta: '代码采用 MIT 许可 · 开源样片托管于 GitHub Releases。',
   },
 };
 
@@ -30,81 +48,159 @@ const el = (tag, attrs = {}, text = '') => {
   return node;
 };
 
-let lang = 'en';
+let lang = 'en', activeGroup = 'all', searchQuery = '', activeDoc = null, loadFailed = false, lastFocus = null;
 let state = { showcase: [], docs: [], groups: [] };
+
+function renderMarkdownSafe(container, markdown) {
+  const nodes = [];
+  let inCode = false, codeBuf = [], listBuf = null;
+  const flushList = () => { if (listBuf) { nodes.push(listBuf); listBuf = null; } };
+  for (const line of String(markdown || '').split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (trimmed.startsWith('```')) {
+      flushList();
+      if (inCode) { const pre = el('pre'); pre.append(el('code', {}, codeBuf.join('\n'))); nodes.push(pre); codeBuf = []; inCode = false; }
+      else { inCode = true; }
+      continue;
+    }
+    if (inCode) { codeBuf.push(line); continue; }
+    if (!trimmed || /^<\/?(?:div|picture|source|img|br|table|thead|tbody|tr|th|td|details|summary|hr)\b/i.test(trimmed)) { flushList(); continue; }
+    const clean = trimmed.replace(/<[^>]+>/g, '').replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').trim();
+    if (!clean) { flushList(); continue; }
+    const h = /^(#{1,3})\s+(.+)$/.exec(clean);
+    if (h) { flushList(); nodes.push(el(`h${h[1].length}`, {}, h[2].replace(/[`*_]/g, ''))); continue; }
+    if (clean.startsWith('> ')) { flushList(); nodes.push(el('blockquote', {}, clean.slice(2))); continue; }
+    const li = /^[-*]\s+(.+)$/.exec(clean);
+    if (li) { if (!listBuf) listBuf = el('ul'); listBuf.append(el('li', {}, li[1])); continue; }
+    flushList();
+    nodes.push(el('p', {}, clean));
+  }
+  flushList();
+  if (inCode && codeBuf.length) { const pre = el('pre'); pre.append(el('code', {}, codeBuf.join('\n'))); nodes.push(pre); }
+  container.replaceChildren(...nodes);
+}
+
+function openDrawer(doc, trigger) {
+  const drawer = document.querySelector('[data-doc-drawer]'), backdrop = document.querySelector('[data-drawer-backdrop]');
+  if (!drawer || !backdrop) return;
+  activeDoc = doc; lastFocus = trigger || document.activeElement;
+  document.querySelector('[data-drawer-path]').textContent = doc.path;
+  document.querySelector('[data-drawer-title]').textContent = doc.title;
+  const gh = document.querySelector('[data-drawer-github]');
+  if (gh) gh.href = doc.githubUrl;
+  renderMarkdownSafe(document.querySelector('[data-drawer-body]'), doc.markdown);
+  backdrop.hidden = false; drawer.hidden = false;
+  document.querySelector('[data-drawer-close]')?.focus();
+}
+
+function closeDrawer() {
+  const drawer = document.querySelector('[data-doc-drawer]'), backdrop = document.querySelector('[data-drawer-backdrop]');
+  if (!drawer || !backdrop || drawer.hidden) return;
+  drawer.hidden = true; backdrop.hidden = true; activeDoc = null;
+  if (lastFocus?.focus) lastFocus.focus();
+}
+
+function renderDocs() {
+  const t = COPY[lang];
+  const filtersRoot = document.querySelector('[data-doc-filters]');
+  if (filtersRoot) {
+    const pills = [{ id: 'all', label: t.allGroups }, ...state.groups.map((g) => ({ id: g.id, label: lang === 'zh' ? g.zh : g.en }))];
+    filtersRoot.replaceChildren(...pills.map((p) => {
+      const btn = el('button', { type: 'button', class: 'pill', role: 'tab', 'aria-selected': String(activeGroup === p.id), 'data-doc-filter': p.id }, p.label);
+      btn.addEventListener('click', () => { activeGroup = p.id; renderDocs(); });
+      return btn;
+    }));
+  }
+  const q = searchQuery.trim().toLowerCase();
+  const filtered = state.docs.filter((d) => (activeGroup === 'all' || d.group === activeGroup) && (!q || `${d.title} ${d.path} ${d.summary || ''}`.toLowerCase().includes(q)));
+  const countNode = document.querySelector('[data-docs-count]');
+  if (countNode) countNode.textContent = t.docsCount(filtered.length, state.docs.length);
+  const listRoot = document.querySelector('[data-docs-list]');
+  if (!listRoot) return;
+  if (!filtered.length) { listRoot.replaceChildren(el('p', { class: 'muted' }, t.noDocs)); return; }
+  listRoot.replaceChildren(...filtered.map((doc) => {
+    const item = el('article', { class: 'doc-item', 'data-doc-item': doc.id });
+    const top = el('div', { class: 'doc-top' });
+    const btn = el('button', { type: 'button', class: 'doc-open', 'data-doc-open': doc.id }, doc.title);
+    btn.addEventListener('click', () => openDrawer(doc, btn));
+    top.append(btn, el('span', { class: 'tag mono' }, (doc.lang || 'en').toUpperCase()));
+    const foot = el('div', { class: 'doc-foot' });
+    const readBtn = el('button', { type: 'button', class: 'btn-ghost btn-sm' }, t.openDoc);
+    readBtn.addEventListener('click', () => openDrawer(doc, readBtn));
+    foot.append(readBtn, el('a', { href: doc.githubUrl, target: '_blank', rel: 'noopener' }, `${t.source} ↗`));
+    item.append(top, el('span', { class: 'doc-path mono' }, doc.path), el('p', { class: 'doc-summary' }, doc.summary || doc.path), foot);
+    return item;
+  }));
+}
 
 function render() {
   const t = COPY[lang];
   document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
   for (const node of document.querySelectorAll('[data-i18n]')) {
     const key = node.getAttribute('data-i18n');
-    if (t[key]) node.textContent = t[key];
+    if (typeof t[key] === 'string') node.textContent = t[key];
   }
   const toggleBtn = document.querySelector('[data-lang-toggle]');
   if (toggleBtn) toggleBtn.textContent = t.toggle;
+  const searchInput = document.querySelector('[data-doc-search]');
+  if (searchInput) searchInput.setAttribute('placeholder', t.searchPlaceholder);
+  const errNode = document.querySelector('[data-site-error]');
+  if (errNode) { errNode.hidden = !loadFailed; errNode.textContent = loadFailed ? t.loadError : ''; }
 
   const grid = document.querySelector('[data-showcase-grid]');
   if (grid) {
     grid.replaceChildren(...state.showcase.map((item) => {
       const card = el('article', { class: 'card', 'data-showcase-card': item.id });
-      card.append(el('img', { src: item.poster_url, alt: lang === 'zh' ? item.title_zh : item.title_en, loading: 'lazy' }));
+      const media = el('div', { class: 'media-frame' });
+      const title = lang === 'zh' ? item.title_zh : item.title_en;
+      const makePoster = () => el('img', { src: item.poster_url, alt: title, loading: 'lazy' });
+      media.append(makePoster());
       const body = el('div', { class: 'card-body' });
+      const meta = el('div', { class: 'meta-row' });
       const aigcText = formatAigcDisclosure(item, lang);
-      body.append(
-        el('span', { class: 'badge' }, `${item.route} · ${item.resolution} · ${item.fps}fps · ${item.duration_sec}s`),
-        ...(aigcText ? [el('span', { class: 'badge', 'data-aigc-disclosure': 'true' }, aigcText)] : []),
-        el('h3', {}, lang === 'zh' ? item.title_zh : item.title_en),
-        el('p', { class: 'muted' }, lang === 'zh' ? item.summary_zh : item.summary_en),
-        el('code', {}, item.command),
-        ...(item.note ? [el('p', { class: 'muted', 'data-showcase-note': 'true' }, item.note)] : []),
-        el('a', { href: item.video_url, target: '_blank', rel: 'noopener' }, `${t.watch} ↗`),
-      );
-      card.append(body);
+      meta.append(el('span', { class: 'tag tag-route mono' }, item.route), el('span', { class: 'tag mono' }, `${item.resolution} · ${item.fps}fps · ${item.duration_sec}s`), ...(aigcText ? [el('span', { class: 'tag tag-aigc', 'data-aigc-disclosure': 'true' }, aigcText)] : []));
+      const cmdBar = el('div', { class: 'cmd-bar' });
+      const copyBtn = el('button', { type: 'button', class: 'btn-ghost btn-sm', 'data-copy-cli': item.id }, t.copyCli);
+      copyBtn.addEventListener('click', async () => {
+        try { await navigator.clipboard?.writeText(item.command); copyBtn.textContent = COPY[lang].copied; setTimeout(() => { copyBtn.textContent = COPY[lang].copyCli; }, 1600); } catch { /* clipboard unavailable */ }
+      });
+      cmdBar.append(el('code', {}, item.command), copyBtn);
+      const actions = el('div', { class: 'card-actions' });
+      let playing = false;
+      const previewBtn = el('button', { type: 'button', class: 'btn-ghost btn-sm', 'data-preview-toggle': item.id }, t.preview);
+      previewBtn.addEventListener('click', () => {
+        playing = !playing; previewBtn.textContent = playing ? COPY[lang].hidePreview : COPY[lang].preview;
+        media.replaceChildren(playing ? el('video', { src: item.video_url, poster: item.poster_url, controls: '', playsinline: '', preload: 'metadata' }) : makePoster());
+      });
+      actions.append(previewBtn, el('a', { href: item.video_url, target: '_blank', rel: 'noopener' }, `${t.watch} ↗`));
+      body.append(meta, el('h3', {}, title), el('p', { class: 'card-summary' }, lang === 'zh' ? item.summary_zh : item.summary_en), cmdBar, actions);
+      card.append(media, body);
       return card;
     }));
   }
+  renderDocs();
+  if (activeDoc) openDrawer(activeDoc, lastFocus);
+}
 
-  const docsRoot = document.querySelector('[data-docs-list]');
-  const reader = document.querySelector('[data-doc-reader]');
-  if (docsRoot) {
-    const byGroup = new Map();
-    for (const d of state.docs) {
-      if (!byGroup.has(d.group)) byGroup.set(d.group, []);
-      byGroup.get(d.group).push(d);
-    }
-    docsRoot.replaceChildren(...state.groups.map((g) => {
-      const sec = el('div', { class: 'docs-group', 'data-doc-group': g.id });
-      sec.append(el('h3', {}, lang === 'zh' ? g.zh : g.en));
-      const ul = el('ul', { class: 'docs-list' });
-      for (const doc of byGroup.get(g.id) || []) {
-        const li = el('li', { class: 'doc-item', 'data-doc-item': doc.id });
-        const btn = el('button', { type: 'button' }, doc.title);
-        btn.addEventListener('click', () => {
-          if (!reader) return;
-          reader.hidden = false;
-          reader.textContent = `${doc.path}\n\n${doc.markdown}`;
-        });
-        li.append(btn, el('p', { class: 'muted' }, doc.summary || doc.path), el('a', { href: doc.githubUrl, target: '_blank', rel: 'noopener' }, `${t.source} ↗`));
-        ul.append(li);
-      }
-      sec.append(ul);
-      return sec;
-    }));
-  }
+function bindShellControls() {
+  document.querySelector('[data-lang-toggle]')?.addEventListener('click', () => { lang = lang === 'en' ? 'zh' : 'en'; render(); });
+  document.querySelector('[data-doc-search]')?.addEventListener('input', (e) => { searchQuery = e.target.value || ''; renderDocs(); });
+  document.querySelector('[data-drawer-close]')?.addEventListener('click', closeDrawer);
+  document.querySelector('[data-drawer-backdrop]')?.addEventListener('click', closeDrawer);
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeDrawer(); });
 }
 
 async function init() {
+  bindShellControls();
+  render();
   const [scRes, docRes] = await Promise.all([fetch('./data/showcase.json'), fetch('./data/docs.json')]);
   if (!scRes.ok || !docRes.ok) throw new Error(`Failed to load site data (${scRes.status}/${docRes.status})`);
   const [sc, docs] = await Promise.all([scRes.json(), docRes.json()]);
   state = { showcase: sc.items || [], docs: docs.docs || [], groups: docs.groups || [] };
-  document.querySelector('[data-lang-toggle]')?.addEventListener('click', () => {
-    lang = lang === 'en' ? 'zh' : 'en';
-    render();
-  });
+  loadFailed = false;
   render();
 }
 
 if (typeof document !== 'undefined') {
-  init().catch((err) => { console.error('[beiming-pages]', err); });
+  init().catch((err) => { loadFailed = true; render(); console.error('[beiming-pages]', err); });
 }

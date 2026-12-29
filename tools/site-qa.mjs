@@ -119,12 +119,12 @@ export async function startServer(dir, port, kind) {
   return { stop: () => new Promise((r) => server.close(r)), log: '', port: server.address().port };
 }
 
-async function runBrowserSmoke(url, chromePath) {
+async function runBrowserSmoke(url, chromePath, outDir) {
   const rows = [];
   const check = (name, pass, info = '') => rows.push({ gate: 'S2', name, pass: Boolean(pass), info });
   const browser = await chromium.launch({ headless: true, ...(chromePath ? { executablePath: chromePath } : {}) });
   try {
-    const page = await browser.newPage();
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
     const errors = [];
     page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
     page.on('pageerror', (e) => errors.push(e.message));
@@ -134,6 +134,15 @@ async function runBrowserSmoke(url, chromePath) {
     await page.goto(url, { waitUntil: 'networkidle' });
     await page.waitForSelector('[data-showcase-card]');
     await page.waitForSelector('[data-doc-item]');
+    const shots = [];
+    const snap = async (name) => {
+      if (!outDir) return;
+      fs.mkdirSync(outDir, { recursive: true });
+      const file = path.join(outDir, name);
+      await page.screenshot({ path: file });
+      shots.push(name);
+    };
+    const overflow = () => page.evaluate(() => ({ sw: document.documentElement.scrollWidth, iw: window.innerWidth }));
     const enTitle = await page.textContent('h1');
     const counts = await page.evaluate(() => ({
       cards: document.querySelectorAll('[data-showcase-card]').length,
@@ -143,12 +152,39 @@ async function runBrowserSmoke(url, chromePath) {
       aigcCard: document.querySelector('[data-showcase-card="native-beiming-r3d"] [data-aigc-disclosure]')?.textContent?.trim() || '',
       nonAigcCard: document.querySelector('[data-showcase-card="pathtrace-studio"] [data-aigc-disclosure]')?.textContent?.trim() || '',
     }));
+    const deskOv = await overflow();
+    await snap('01-desktop-1440-home-en.png');
+    await page.locator('#showcase').scrollIntoViewIfNeeded();
+    await snap('02-desktop-1440-showcase-en.png');
+    await page.click('[data-doc-open]');
+    const drawerOpened = await page.evaluate(() => {
+      const d = document.querySelector('[data-doc-drawer]');
+      return Boolean(d && !d.hidden && document.querySelector('[data-drawer-body]')?.textContent?.trim());
+    });
+    await snap('03-desktop-1440-docs-drawer-en.png');
+    await page.click('[data-drawer-close]');
+    const drawerClosed = await page.evaluate(() => Boolean(document.querySelector('[data-doc-drawer]')?.hidden));
     await page.click('[data-lang-toggle]');
     const zhTitle = await page.textContent('h1');
     const aigcZh = await page.evaluate(() => document.querySelector('[data-showcase-card="native-beiming-r3d"] [data-aigc-disclosure]')?.textContent?.trim() || '');
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await snap('04-desktop-1440-home-zh.png');
+    await page.click('[data-lang-toggle]');
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.evaluate(() => window.scrollTo(0, 0));
+    const mobOv = await overflow();
+    await snap('05-mobile-390-home-en.png');
+    await page.click('[data-lang-toggle]');
+    await page.click('[data-doc-open]');
+    await snap('06-mobile-390-drawer-zh.png');
+    await page.click('[data-drawer-close]');
     check('rendered 4 showcase cards & >=30 docs', counts.cards === 4 && counts.docs >= 30, JSON.stringify(counts));
     check('EN/ZH toggle renders non-empty bilingual copy', Boolean(enTitle?.trim() && zhTitle?.trim() && enTitle !== zhTitle), `${enTitle} / ${zhTitle}`);
     check('D11 AIGC disclosure shown only on aigc=true cards', Boolean(aigcEn.aigcCard && aigcZh && !aigcEn.nonAigcCard), `${aigcEn.aigcCard} / ${aigcZh}`);
+    check('SSOT docs drawer opens and closes cleanly', drawerOpened && drawerClosed, `open=${drawerOpened} close=${drawerClosed}`);
+    check('desktop 1440x900 zero horizontal overflow', deskOv.sw <= deskOv.iw, `${deskOv.sw}<=${deskOv.iw}`);
+    check('mobile 390x844 zero horizontal overflow', mobOv.sw <= mobOv.iw, `${mobOv.sw}<=${mobOv.iw}`);
+    if (outDir) check('6 dual-viewport QA screenshots captured', shots.length === 6, shots.join(', '));
     check('zero console/page/local-HTTP errors', errors.length === 0, errors.join(' | '));
   } finally {
     await browser.close();
@@ -207,7 +243,7 @@ if (isMain(import.meta.url)) {
       process.once('SIGTERM', () => { void onSig('SIGTERM', 143); });
       process.once('SIGINT', () => { void onSig('SIGINT', 130); });
       if (srv.exitedEarly) results.push({ gate: 'S2', name: 'local server started', pass: false, info: srv.log.trim() });
-      else results.push(...await runBrowserSmoke(`http://127.0.0.1:${srv.port}/`, opts.chrome));
+      else results.push(...await runBrowserSmoke(`http://127.0.0.1:${srv.port}/`, opts.chrome, opts.out));
     }
     const failed = results.filter((r) => !r.pass);
     writeReport({ ok: failed.length === 0, status: failed.length === 0 ? 'passed' : 'failed', results });

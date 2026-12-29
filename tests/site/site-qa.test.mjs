@@ -206,3 +206,45 @@ test('R3 P1-1b: --server python normal exit cleanly terminates child process and
   assert.notEqual(srv.child.exitCode === null && srv.child.signalCode === null, true, 'python child must have exited');
   await assertPortBindable(port);
 });
+
+test('BE-PR416-P2-8: CLI normal exit with --server python passes dual-viewport QA, writes 6 PNGs, and leaves zero orphan server', async (t) => {
+  const base = makeTmp(t, 'bm-site-qa-cli-ok-');
+  const siteDir = path.join(base, 'site');
+  const qaOut = path.join(base, 'qa-out');
+  const buildRes = spawnSync(process.execPath, [path.join(ROOT, 'tools/build-pages.mjs'), '--out', siteDir], { cwd: ROOT, encoding: 'utf8' });
+  assert.equal(buildRes.status, 0);
+
+  const port = await allocateEphemeralPort();
+  const res = spawnSync(
+    process.execPath,
+    [SITE_QA, '--dir', siteDir, '--out', qaOut, '--server', 'python', '--port', String(port)],
+    { cwd: ROOT, encoding: 'utf8', timeout: 45000 },
+  );
+  assert.equal(res.status, 0, `site-qa normal CLI exit failed:\n${res.stdout}\n${res.stderr}`);
+  const report = JSON.parse(fs.readFileSync(path.join(qaOut, 'report.json'), 'utf8'));
+  assert.equal(report.ok, true);
+  assert.ok(report.results.some((r) => r.name.includes('1440x900') && r.pass));
+  assert.ok(report.results.some((r) => r.name.includes('390x844') && r.pass));
+  assert.ok(report.results.some((r) => r.name.includes('drawer') && r.pass));
+  const expectedPngs = [
+    '01-desktop-1440-home-en.png',
+    '02-desktop-1440-showcase-en.png',
+    '03-desktop-1440-docs-drawer-en.png',
+    '04-desktop-1440-home-zh.png',
+    '05-mobile-390-home-en.png',
+    '06-mobile-390-drawer-zh.png',
+  ];
+  for (const name of expectedPngs) {
+    const stat = fs.statSync(path.join(qaOut, name));
+    assert.ok(stat.size > 1000, `expected non-empty screenshot ${name}, got ${stat.size} bytes`);
+  }
+  await assertPortBindable(port);
+});
+
+test('BE-PR416-P2-4/5 & zero-innerHTML guard: static site JS/CSS enforce safe DOM and focus-visible', () => {
+  const js = fs.readFileSync(path.join(ROOT, 'site/js/app.js'), 'utf8');
+  const css = fs.readFileSync(path.join(ROOT, 'site/css/app.css'), 'utf8');
+  assert.doesNotMatch(js, /\binnerHTML\b/, 'site/js/app.js must not use innerHTML');
+  assert.ok(js.indexOf('bindShellControls()') < js.indexOf("fetch('./data/showcase.json')"), 'lang toggle must bind before fetch');
+  assert.match(css, /:focus-visible/, 'site/css/app.css must define :focus-visible ring');
+});
