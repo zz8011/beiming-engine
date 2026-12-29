@@ -19,7 +19,7 @@ import { exec as rawExec, isolatedEnv, killAll } from '../../tools/film/lib/proc
 import { fileHash, hashJson, hashTree, rel } from '../../tools/film/lib/repo.mjs';
 import { createRunDir } from '../../tools/film/lib/rundir.mjs';
 import { loadFilm } from '../../tools/film/lib/spec.mjs';
-import { openSession, closeSession, addOutput, planSession } from '../../tools/film/lib/session.mjs';
+import { openSession, closeSession, addOutput } from '../../tools/film/lib/session.mjs';
 import { runSteps } from '../../tools/film/lib/pipeline.mjs';
 import { deliverSteps } from '../../tools/film/lib/deliver.mjs';
 import { createPathtraceStep, pathtraceSteps, renderPathtraceFrames } from '../../tools/film/lib/pathtrace-steps.mjs';

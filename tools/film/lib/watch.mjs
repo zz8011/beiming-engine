@@ -283,7 +283,7 @@ function recheckPlan(film, flow, { id, run, outRoot }, view) {
 export const questionsFor = ({ styled, shots }) => WATCH_QUESTIONS.filter(q => (styled || !q.styled) && (shots > 1 || !q.compared));
 
 export async function writeSecond(film, flow, r, state) {
-  const { id, dir, run } = r, view = runView(film, run), home = path.join(ROOT, state.dir, 'second');
+  const { dir, run } = r, view = runView(film, run), home = path.join(ROOT, state.dir, 'second');
   const style = styleRefs(film, flow), styled = state.kind !== 'animatic' && style.images.length > 0;
   const plan = recheckPlan(film, flow, r, view), pairs = plan.filter(p => p.old).map(p => ({ ...p, code: newCode(), newSide: crypto.randomInt(2) ? '左' : '右' }));
   fs.mkdirSync(home, { recursive: true });

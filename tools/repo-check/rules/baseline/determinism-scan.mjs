@@ -11,7 +11,7 @@ export default {
   title: '渲染路径不用不确定的 API（Math.random、Date.now、performance.now、new Date）',
   run(ctx) {
     const out = [];
-    let allow = [];
+    let allow;
     try { allow = ctx.exists(ALLOW) ? loadAllow(ctx.abs(ALLOW)) : []; } catch (e) { return [{ level: 'error', file: ALLOW, message: `读不出来（${e.message}）` }]; }
     const r = scanFiles(ctx.root, listFiles(ctx.root, defaultTargets(ctx.root)), allow);
     for (const e of r.errors) {
