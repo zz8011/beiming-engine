@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
+import { fsRetryRm } from '../../core/foundation/atomic-fs.mjs';
 import { glbHint, specHash } from '../../engine/native/prepare.mjs';
 import { ENTRY, LOCK, hasFFmpeg, setup } from './fixtures/fake-runtime.mjs';
 
@@ -64,7 +65,7 @@ test('素材清单在 prepare 之后改过（改了 edge 没重做）：exit 4�
   } finally { rmSync(s.root, { recursive: true, force: true }); }
 });
 
-test('画面代码里的素材名写错了：说名字不在清单里，不叫人重新准备', { skip: !hasFFmpeg && '本机没有带 libx264 的 FFmpeg' }, () => {
+test('画面代码里的素材名写错了：说名字不在清单里，不叫人重新准备', { skip: !hasFFmpeg && '本机没有带 libx264 的 FFmpeg' }, async () => {
   const s = setup();
   try {
     writeFileSync(join(s.film, 'film.tsx'), "import { staticFile } from 'beiming-r3d';\nexport const sky = staticFile('skyy.png');\n");
@@ -72,7 +73,7 @@ test('画面代码里的素材名写错了：说名字不在清单里，不叫�
     assert.equal(r.status, 4, r.stderr);
     assert.match(error.message, /skyy\.png 不在 film\.json 的素材清单里/);
     assert.match(error.hint, /改代码/);
-  } finally { rmSync(s.root, { recursive: true, force: true }); }
+  } finally { await fsRetryRm(s.root, { recursive: true, force: true }); }
 });
 
 test('外部模型太大、用了没放行的扩展：提示里给出能直接贴的写法，原来写的 validate 留着', () => {
