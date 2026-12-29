@@ -629,7 +629,7 @@ export function validateFilm(input, opts = {}) {
     else if (eventIds.has(e.id)) err('event-id-duplicate', `${p}.id`, `事件 id 重复：${e.id}`);
     else eventIds.add(e.id);
     if (!nonNegInt(e.frame)) { err('event-frame-invalid', `${p}.frame`, `frame 必须是非负整数帧（结果帧），收到 ${JSON.stringify(e.frame)}`); return; }
-    if (frameCount !== null && e.frame >= frameCount) err('event-out-of-range', `${p}.frame`, `第 ${e.frame} 帧超出整片 [0, ${frameCount})`);
+    if (frameCount !== null && e.frame >= frameCount) err('event-out-of-range', `${p}.frame`, `事件 ${e.id} 在第 ${e.frame} 帧，超出整片 [0, ${frameCount})`);
     if (!isStr(e.shot)) err('event-shot-missing', `${p}.shot`, '每个事件写明所属镜头 shot（结果帧所在的镜头）');
     else if (!shotById.has(e.shot)) err('event-shot-unknown', `${p}.shot`, `没有镜头 ${e.shot}`, `可用：${[...shotById.keys()].join('、')}`);
     else if (shotsOk) {

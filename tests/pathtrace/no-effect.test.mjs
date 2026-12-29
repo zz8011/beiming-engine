@@ -88,7 +88,7 @@ test('干净的场景一条也不报；粒子的半透明、没有 environment �
 test('post 里没效果的键和拼错的键', () => {
   const presets = [{ bloom: { intensity: 1 }, motionBlur: { amount: 0 }, lensFlare: 0, tonemapper: { type: 'ue-filmic', slope: 0.9 }, colorGrading: { whiteTemp: 6500 } }];
   const post = o => noEffectInPost({ post: o }, presets);
-  for (const bad of [{ motionBlur: { amount: 0.5 } }, { tonemapper: { type: 'aces' } }, { colorGrading: { gain: [1, 1, 1] } }, { lensFlare: 1 }, { sharpen: 1 }, { bloom: { intensty: 2 } }]) {
+  for (const bad of [{ motionBlur: { amount: 0.5 } }, { motionBlur: 0.5 }, { motionBlur: true }, { lensFlare: { intensity: 1 } }, { tonemapper: { type: 'aces' } }, { colorGrading: { gain: [1, 1, 1] } }, { lensFlare: 1 }, { sharpen: 1 }, { bloom: { intensty: 2 } }]) {
     assert.equal(post(bad).length, 1, JSON.stringify(bad));
   }
   assert.match(whats(post({ bloom: { intensty: 2 } })), /bloom\.intensty/);

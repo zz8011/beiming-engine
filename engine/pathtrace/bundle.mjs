@@ -528,41 +528,64 @@ const stable = value => JSON.stringify(value, (_, v) => (!ArrayBuffer.isView(v) 
 /** 记下假引擎收到的指令：最后的样子（snapshot），和场景代码有没有做过离不开前面帧的事（armed 之后的才算）：
  *  只发生一次的动作（粒子出生、推一下），或者读物理推到哪了、碰没碰到（镜头跟拍、灯跟着走、落地才亮）。 */
 function recorder() {
-  const state = new Map(), nodes = new Map(), materials = new Map();
-  const rec = { armed: false, oneShot: false, posts: new Set() };
+  const state = new Map(), rec = { armed: false, oneShot: false, posts: new Set() };
+  // 每个物体的样子只存一个哈希；readers 记着哪几个物体用到了哪一项，那一项变了才重算它们：几千个物体的长片，一帧里动的只有几个
+  const looks = new Map(), readers = new Map(), stale = new Set();
+  let total = 0n, reading = null;
+  const put = (key, value) => {
+    if (typeof value === 'string' && state.get(key) === value) return;
+    state.set(key, value);
+    for (const id of readers.get(key) ?? []) stale.add(id);
+  };
+  const get = (method, id) => {
+    const key = `${method}:${id}`;
+    if (!readers.has(key)) readers.set(key, new Set());
+    readers.get(key).add(reading);
+    return state.get(key) ?? null;
+  };
   rec.onCall = (method, [id, ...rest]) => {
     if (['particlesSpawn', 'gridSources', 'physicsPoses'].includes(method) || (method === 'physics' && !PHYSICS_ROUTINE.has(id))) rec.oneShot ||= rec.armed;
-    else if (method === 'remove') nodes.delete(id);
-    else if (method === 'material') materials.set(id, rest[0]);
+    else if (method === 'remove') put(`object:${id}`, null);
+    else if (method === 'material') put(`material:${id}`, rest[0]);
     else if (method === 'object') {
       const { light = null, camera = null, animation = null, ...desc } = rest[0];
-      nodes.set(id, desc);
+      put(`object:${id}`, desc);
+      stale.add(id);
       // 新建的物体只在和默认值不同时才单独发这几项：先把默认值记上，「改过又改回来」才不会当成不一样
       const first = { visible: true, power: 1, customData: [0, 0, 0, 0], sway: null, light, camera, animation };
-      for (const [key, value] of Object.entries(first)) state.set(`${key}:${id}`, stable([value]));
+      for (const [key, value] of Object.entries(first)) put(`${key}:${id}`, stable([value]));
     } else if (method === 'environment' || method === 'settings') {
       state.set(method, stable(id));
       if (id?.overrides) rec.posts.add(stable(id.overrides));
     } else if (method === 'instances' || method === 'densityGrid') {
       // 这两条里的 null 表示「沿用原来的」
       const last = JSON.parse(state.get(`${method}:${id}`) ?? '[]');
-      state.set(`${method}:${id}`, stable(rest.map((v, i) => (v === null ? last[i] ?? null : stable(v)))));
-    } else if (OVERWRITES.has(method)) state.set(`${method}:${id}`, stable(rest));
+      put(`${method}:${id}`, stable(rest.map((v, i) => (v === null ? last[i] ?? null : stable(v)))));
+    } else if (OVERWRITES.has(method)) put(`${method}:${id}`, stable(rest));
   };
   // 只比画得出来又看得见的物体，连同它上面各层的位置；材质、贴图、形状按内容比。
   // 镜头切走后藏起来的停在哪一帧都不影响画面，编号先后只看谁先用到
+  const inline = desc => JSON.stringify(desc, (key, v) => (key === 'textures' ? v.map(t => get('texture', t)) : typeof v === 'number' && /map$/i.test(key) ? get('texture', v) : v));
+  const look = id => {
+    reading = id;
+    const node = get('object', id);
+    if (!node) return 0n;
+    const { geometry, grid, material, materials: more = [], ...own } = node, chain = [];
+    let up = id;
+    while (up != null && get('visible', up) !== '[false]') { chain.push(OBJECT_STATE.map(m => get(m, up))); up = get('object', up)?.parent; }
+    if (up != null || own.kind === 'group') return 0n;
+    const row = JSON.stringify([inline(own), chain, get('densityGrid', grid), ...SHAPES.map(m => get(m, geometry)), ...[material, ...more].map(m => inline(get('material', m)))]);
+    return BigInt(`0x${sha256(Buffer.from(row, 'utf8'))}`);
+  };
+  // 各物体的哈希加起来，先后不影响结果
   rec.snapshot = () => {
-    const get = (method, id) => state.get(`${method}:${id}`) ?? null;
-    const inline = desc => JSON.stringify(desc, (key, v) => (key === 'textures' ? v.map(t => get('texture', t)) : typeof v === 'number' && /map$/i.test(key) ? get('texture', v) : v));
-    const rows = [];
-    for (const [id, { geometry, grid, material, materials: more = [], ...own }] of nodes) {
-      const chain = [];
-      let up = id;
-      while (up != null && get('visible', up) !== '[false]') { chain.push(OBJECT_STATE.map(m => get(m, up))); up = nodes.get(up)?.parent; }
-      if (up != null || own.kind === 'group') continue;
-      rows.push(JSON.stringify([inline(own), chain, get('densityGrid', grid), ...SHAPES.map(m => get(m, geometry)), ...[material, ...more].map(m => inline(materials.get(m) ?? null))]));
+    for (const id of stale) {
+      const now = look(id);
+      total += now - (looks.get(id) ?? 0n);
+      looks.set(id, now);
     }
-    return JSON.stringify([state.get('environment'), state.get('settings'), rows.sort()]);
+    stale.clear();
+    return JSON.stringify([state.get('environment'), state.get('settings'), String(total)]);
   };
   return rec;
 }

@@ -35,7 +35,7 @@ case "$cmd" in
       -pix_fmt yuv420p -color_primaries bt709 -color_trc bt709 -colorspace bt709 -color_range tv "$out" || exit 1
     [ -n "$man" ] && echo '{}' > "$man"
     exit 0;;
-  floor|check) printf '%s' "$BNE_TEST_CHECK" > "$out"; exit 0;;
+  floor|check) printf '%s' "$BNE_TEST_CHECK" > "$out"; exit "\${BNE_TEST_FLOOR_EXIT:-0}";;
   *)
     if [ -n "$BNE_TEST_HELP_ENV_OUT" ]; then printf '%s:%s\n' "\${BEIMING_R3D_HOME:-UNSET}" "\${BEIMING_R3D_NO_TREE:-UNSET}" > "$BNE_TEST_HELP_ENV_OUT"; fi
     echo usage;;
@@ -168,6 +168,13 @@ test('成片检查（0.1.4 findings 格式）：findings 含 level=error → exi
     const okRec = JSON.parse(readFileSync(join(s.film, 'out', 'f014-warn', 'run.json'), 'utf8'));
     assert.equal(okRec.checks.r3dCheck.ok, true);
     assert.deepEqual(okRec.checks.r3dCheck.issues, warnCheck.findings);
+
+    // 停住不动由机器 QA 的 visual.freeze 判（它认 qa.intentional），运行时这一条不拦
+    const still = { check: 'frozen', level: 'error', frames: [2, 3], says: 'nothing changes for 3.6 s' };
+    const held = await runEntry([s.film, '--run-id', 'held', '--skip-qa', '--json'], { ...s.env, BNE_TEST_FLOOR_EXIT: '1', BNE_TEST_CHECK: JSON.stringify({ findings: [still] }) });
+    assert.equal(held.code, 0, held.err);
+    const both = await runEntry([s.film, '--run-id', 'both', '--skip-qa', '--json'], { ...s.env, BNE_TEST_FLOOR_EXIT: '1', BNE_TEST_CHECK: JSON.stringify({ findings: [still, failCheck.findings[0]] }) });
+    assert.match(JSON.parse(both.out).error.message, /严重问题 1 项：字幕超出画框/);
   } finally { rmSync(s.root, { recursive: true, force: true }); }
 });
 

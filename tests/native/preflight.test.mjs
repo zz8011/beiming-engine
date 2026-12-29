@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
-import { specHash } from '../../engine/native/prepare.mjs';
+import { glbHint, specHash } from '../../engine/native/prepare.mjs';
 import { ENTRY, LOCK, hasFFmpeg, setup } from './fixtures/fake-runtime.mjs';
 
 const envOf = r => JSON.parse(r.stdout);
@@ -62,6 +62,23 @@ test('素材清单在 prepare 之后改过（改了 edge 没重做）：exit 4�
     assert.equal(e.error.code, 'contract.stale-assets');
     assert.match(e.error.hint, /--only images/);
   } finally { rmSync(s.root, { recursive: true, force: true }); }
+});
+
+test('画面代码里的素材名写错了：说名字不在清单里，不叫人重新准备', { skip: !hasFFmpeg && '本机没有带 libx264 的 FFmpeg' }, () => {
+  const s = setup();
+  try {
+    writeFileSync(join(s.film, 'film.tsx'), "import { staticFile } from 'beiming-r3d';\nexport const sky = staticFile('skyy.png');\n");
+    const r = s.run(), { error } = envOf(r);
+    assert.equal(r.status, 4, r.stderr);
+    assert.match(error.message, /skyy\.png 不在 film\.json 的素材清单里/);
+    assert.match(error.hint, /改代码/);
+  } finally { rmSync(s.root, { recursive: true, force: true }); }
+});
+
+test('外部模型太大、用了没放行的扩展：提示里给出能直接贴的写法，原来写的 validate 留着', () => {
+  const m = { to: 'tree.glb', from: 'assets/tree.glb', validate: { animated: true } };
+  assert.match(glbHint(m, '文件 80861148 字节，超过上限 20000000'), /tree\.glb 这一条加 "validate": \{"animated":true,"maxBytes":100000000\}/);
+  assert.match(glbHint(m, '用了必需扩展 KHR_texture_transform（原生端不保证支持压缩 / 厂商扩展）'), /"allowExtensions":\["KHR_texture_transform"\]/);
 });
 
 test('specHash：键的顺序不影响指纹，内容变了指纹就变', () => {

@@ -22,16 +22,17 @@ const FILM_EXCLUDE = ['out', 'review', 'events.json', 'timeline.json'];
 export function preflightVerdict({ code, stdout = '', stderr = '' }, version) {
   if (code === 0) return { status: 'pass', message: `原生预检通过（R3D ${version}）` };
   const lines = (stdout + stderr).trim().split('\n').filter(Boolean), hint = lines.findLast(l => l.startsWith('提示：'))?.slice(3);
+  const status = code === EXIT.CONTRACT || /media\/ 缺少/.test(stderr) ? 'fail' : 'env';
   return {
-    status: code === EXIT.CONTRACT || /media\/ 缺少/.test(stderr) ? 'fail' : 'env',
-    message: `原生预检不通过：${lines.findLast(l => !l.startsWith('提示：')) || ''}`,
+    status, message: `原生预检不通过：${lines.findLast(l => !l.startsWith('提示：'))?.replace(/^错误\[[^\]]*\]：/, '') || ''}`,
+    ...(status === 'fail' && { reason: true }),
     ...(hint && { hint: /beiming b prepare/.test(hint) ? `${hint}（film build 会自动做）` : hint }),
   };
 }
 
 /** film check 用：每个镜头试渲一帧没成，是作品的错（渲染程序说 REFUSED，或自己查出 error，例如互相插进去），还是这台机器没试成（没有显卡、正忙、起不来）。 */
 export function probeVerdict(why, filmDir) {
-  const wrong = /(?:REFUSED|beiming_r3d(?: render)?: error)\s+(.*)/s.exec(why)?.[1].trim();
+  const wrong = /(?:REFUSED|beiming_r3d(?: render)?: error)\s+(.*?)(?:\s+EXPOSURE\s|$)/s.exec(why)?.[1].trim();
   return wrong && !/adapter|\bGPU\b/i.test(wrong)
     ? { status: 'fail', message: `试渲不通过：${wrong}`, reason: true, hint: `改 ${filmDir} 里的画面代码后重跑 film check` }
     : { status: 'info', message: `没有试渲：${why}` };

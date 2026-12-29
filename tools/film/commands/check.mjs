@@ -142,13 +142,14 @@ export async function checkCommand(opts, positionals) {
       const { tmp, drop } = tempDir('film-native-check-');
       try {
         const res = await exec(process.execPath, [path.join(ROOT, 'engine/render/native.mjs'), film.dir, '--run-dir', path.join(tmp, 'run'), '--at', firsts.join(','), '--json'],
-          { cwd: ROOT, quiet: true, timeoutSec: 300, okCodes: [0, 1, 2, 3, 4], label: '原生试渲', env: { ...process.env, TMPDIR: tmp, TMP: tmp, TEMP: tmp } });
+          { cwd: ROOT, quiet: true, timeoutSec: 300, okCodes: [0, 1, 2, 3, 4], label: '原生试渲', env: { BEIMING_GPU_BUSY_UTIL: '100', ...process.env, TMPDIR: tmp, TMP: tmp, TEMP: tmp } });   // 只渲一两张，显卡有人在用也试；显存不够照样不试
         const why = parseLast(res.stdout)?.error?.message || res.stderr.trim().split('\n').at(-1) || `退出码 ${res.code}`;
         const { status, message, ...more } = res.code === 0 ? { status: 'pass', message: `试渲通过（第 ${firsts.join('、')} 帧）` } : probeVerdict(why, film.relDir);
         add('render', status, message, more);
       } catch (e) { add('render', 'info', `没有试渲：${e.message}`); }
       finally { drop(); }
     }
+    add('texts', 'info', '画面上的字这里不查：离四边够不够远、看不看得清、停得够不够，出小样时会说');
   } else if (film.route === 'd') {
     const entryFile = path.resolve(film.pathBase, film.entry || 'scene.ts');
     if (!fs.existsSync(entryFile)) {

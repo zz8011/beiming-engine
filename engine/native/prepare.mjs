@@ -53,6 +53,15 @@ const need = (p, what) => { if (!existsSync(p)) throw fail(EXIT.ENV, 'missing-in
 
 export async function readFilm(dir) { return readFilmSpec(dir); }
 
+// 网上找来的模型最常见的两种不过，都能在 film.json 的那一条 models 里放开
+export function glbHint(m, why) {
+  const allow = extra => `在 film.json 里 ${m.to} 这一条加 "validate": ${JSON.stringify({ ...m.validate, ...extra })}`;
+  const ext = /必需扩展 (.+?)（/.exec(why)?.[1].split('、');
+  if (/^文件 \d+ 字节，超过上限/.test(why)) return `把贴图缩小、减面后再导出；就要用这么大的，${allow({ maxBytes: 100_000_000 })}`;
+  if (ext) return `导出时别用这个扩展；想试试能不能用，${allow({ allowExtensions: [...(m.validate?.allowExtensions ?? []), ...ext] })}，出一张图看贴图对不对`;
+  return '修好模型再导出一次';
+}
+
 // 每类素材清单的指纹（film.json native 段里对应的数组 / 对象，键排序后序列化）：渲染入口据此发现「清单改了、素材没重做」
 export const SPEC_KINDS = ['images', 'models', 'sequences', 'audio'];
 const canon = v => Array.isArray(v) ? `[${v.map(canon).join(',')}]` : v && typeof v === 'object' ? `{${Object.keys(v).sort().map(k => `${JSON.stringify(k)}:${canon(v[k])}`).join(',')}}` : JSON.stringify(v ?? null);
@@ -101,7 +110,7 @@ export async function prepare(dir, { only = null, preview = false, timeout = nul
       await copyFile(from, `${to}.part`);
       if (/\.glb$/i.test(m.to)) {
         let v;
-        try { v = await validateGLB(`${to}.part`, m.validate || {}); } catch (e) { await rm(`${to}.part`, { force: true }); throw fail(EXIT.CONTRACT, 'glb', `外部模型 ${m.to} 结构检查不通过：${e.message}`); }
+        try { v = await validateGLB(`${to}.part`, m.validate || {}); } catch (e) { await rm(`${to}.part`, { force: true }); throw fail(EXIT.CONTRACT, 'glb', `外部模型 ${m.to} 结构检查不通过：${e.message}`, glbHint(m, e.message)); }
         log(`外部模型 ${m.to}：${v.sceneTriangles} 三角面，${v.animations.map(a => `${a.name} ${a.duration}s`).join('、') || '无动画'}`);
       } else log(`外部模型 ${m.to}：.gltf 只复制不检查；它引用的 .bin / 贴图要一起列进 images`);
       await rename(`${to}.part`, to);

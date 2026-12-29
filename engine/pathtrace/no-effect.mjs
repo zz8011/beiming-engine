@@ -72,10 +72,10 @@ const EXTRA_POST = {
 };
 
 const POST = [
-  [p => p.motionBlur?.amount > 0, ['motionBlur'], '动态模糊（post.motionBlur）', '渲染程序不支持，删掉'],
+  [p => set(plain(p.motionBlur) ? p.motionBlur.amount : p.motionBlur), ['motionBlur'], '动态模糊（post.motionBlur）', '渲染程序不支持，删掉'],
   [p => set(p.tonemapper?.type) && p.tonemapper.type !== 'ue-filmic', [], 'post.tonemapper.type（只有一套胶片曲线）', '用 tonemapper 的 slope / toe / shoulder 调曲线'],
   [p => ['gain', 'gamma', 'offset'].some(k => p.colorGrading?.[k] !== undefined), ['colorGrading.gain', 'colorGrading.gamma', 'colorGrading.offset'], 'post.colorGrading 的 gain / gamma / offset', '用 contrast、saturation、shadowsGain'],
-  [p => p.lensFlare > 0, [], '镜头光晕（post.lensFlare）', '用 bloom.intensity'],
+  [p => set(p.lensFlare), ['lensFlare'], '镜头光晕（post.lensFlare）', '用 bloom.intensity'],
   [p => p.sharpen !== undefined, ['sharpen'], '锐化（post.sharpen）', '渲染程序不支持，删掉'],
 ];
 

@@ -573,10 +573,11 @@ test('film check 的原生预检：素材没准备、准备后又改了清单，
   const said = (code, reason, hint) => preflightVerdict({ code, stderr: `${reason}\n提示：${hint}\n` }, '1.0');
   const stale = said(4, '错误[contract.stale-assets]：film.json 的素材清单（images）在 prepare 之后改过', '重新准备：beiming b prepare films/x --only images');
   assert.equal(stale.status, 'fail');
+  assert.equal(stale.reason, true, '最后那句「检查不通过」要带上原因');
   assert.match(stale.message, /素材清单（images）在 prepare 之后改过/);
   assert.equal(stale.hint, '重新准备：beiming b prepare films/x --only images（film build 会自动做）');
   assert.equal(said(3, '错误[env.missing-assets]：media/ 缺少：a.png', '先准备素材：beiming b prepare films/x').status, 'fail');
-  assert.deepEqual(said(3, '错误[env.no-ffmpeg]：找不到 FFmpeg', '运行 beiming setup'), { status: 'env', message: '原生预检不通过：错误[env.no-ffmpeg]：找不到 FFmpeg', hint: '运行 beiming setup' });
+  assert.deepEqual(said(3, '错误[env.no-ffmpeg]：找不到 FFmpeg', '运行 beiming setup'), { status: 'env', message: '原生预检不通过：找不到 FFmpeg', hint: '运行 beiming setup' });
   assert.equal(preflightVerdict({ code: 0 }, '1.0').status, 'pass');
 });
 
@@ -597,6 +598,7 @@ test('film check 的原生试渲：写错了、模型互相插进去都算作品
   const clips = probeVerdict(`${failed}beiming_r3d: error clips  frame 12  a.glb, b.glb: a.glb passes 0.07 m into b.glb: move a.glb +0.41 along world y`, 'films/x');
   assert.equal(clips.status, 'fail');
   assert.match(clips.message, /^试渲不通过：clips .*move a\.glb \+0\.41/);
+  assert.doesNotMatch(probeVerdict(`${failed}beiming_r3d: error clips  frame 0  a.glb: move it EXPOSURE  mean luma 0.50, p01 0.07`, 'films/x').message, /EXPOSURE/, '跟在后面的曝光读数不是原因');
   assert.equal(probeVerdict(`${failed}REFUSED  no clip "Idel" (it has Idle)`, 'films/x').message, '试渲不通过：no clip "Idel" (it has Idle)');
   for (const why of [`${failed}REFUSED  no GPU adapter`, '原生试渲 失败（退出码 5）：共享工作站空闲后再渲', '找不到运行时']) assert.deepEqual(probeVerdict(why, 'films/x'), { status: 'info', message: `没有试渲：${why}` });
 });
