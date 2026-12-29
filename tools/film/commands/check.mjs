@@ -14,6 +14,7 @@ import { pathToFileURL } from 'node:url';
 import { EXIT, FilmError } from '../lib/exit.mjs';
 import { ROOT, rel, findPython } from '../lib/repo.mjs';
 import { filmJsonProblems } from '../../lib/filmspec.mjs';
+import { listFiles, scanFiles } from '../../../engine/production/determinism-scan.mjs';
 import { readRegistry } from '../../lib/routes.mjs';
 import { loadFilm, shotsAt } from '../lib/spec.mjs';
 import { fontsCheck, titleFont } from '../lib/fonts.mjs';
@@ -77,7 +78,15 @@ export async function checkCommand(opts, positionals) {
   const softOk = resolveGpuPolicy() !== 'required';
 
   // 质检会拦的记不过、要留意的记提醒，一条一行
-  const early = found => { for (const f of found || []) add('texts', f.level, f.message, f.level === 'fail' ? { reason: true } : {}); };
+  const early = found => { for (const f of found || []) add(f.check === 'page' ? 'page' : 'texts', f.level, f.message, f.level === 'fail' ? { reason: true } : {}); };
+  // 文字查完说一声结果：没查成的说原因，查过没事的也说，不然看不出查没查
+  const words = async (look, rest = '') => {
+    let why = '';
+    const found = await look({ onMiss: m => { why = m; } });
+    early(found);
+    if (!found) add('texts', 'warn', `没有查成文字：${why || '这台机器上没有质检工具'}`);
+    else if (!found.some(f => f.level === 'fail' || f.level === 'warn')) add('texts', 'pass', `画面上的字查过了，没有会被拦的${rest}`);
+  };
 
   // 1 作品描述（P05）
   if (fs.existsSync(P05)) {
@@ -86,6 +95,8 @@ export async function checkCommand(opts, positionals) {
       const j = parseLast(r.stdout);
       const ok = r.code === 0 && (j ? j.ok !== false : true);
       add('spec', ok ? 'pass' : r.code === 3 ? 'env' : 'fail', ok ? '作品描述通过 P05 校验' : `作品描述校验不通过（退出码 ${r.code}）${j?.error?.message ? `：${j.error.message}` : ''}`, { exitCode: r.code, diagnostics: j?.data?.diagnostics || j?.diagnostics || j?.warnings || null });
+      const notes = ok ? (j?.data?.diagnostics || []).filter(d => d.code === 'unknown-field').map(d => d.path) : [];
+      if (notes.length) add('spec', 'warn', `film.json 里这几项没人认识，写了不起作用：${notes.join('、')}`, { hint: '名字写错了就改正' });
     } catch (e) { add('spec', 'env', `作品描述校验器运行失败：${e.message}`); }
   } else {
     // 作品描述包的校验器还没合入：先用治理骨架的轻量结构自检（tools/lib/filmspec.mjs，与 new-film、规范检查同一套规则）
@@ -94,6 +105,13 @@ export async function checkCommand(opts, positionals) {
     const problems = filmJsonProblems(film.raw, { mode: 'film', routeIds, dirName: film.raw?.mirror ? undefined : film.id });
     add('spec', problems.length ? 'fail' : 'pass', problems.length ? `作品描述结构不合格：${problems.join('；')}` : '作品描述结构自检通过（tools/lib/filmspec.mjs；字段级完整校验等作品描述包的 engine/production/film.js 合入）', { by: 'tools/lib/filmspec.mjs' });
     warnings.push({ code: 'spec-validator-missing', message: '作品描述校验器 engine/production/film.js 还不存在：只做了结构自检（路线、片名、帧数、画幅、兼容字段一致）' });
+  }
+
+  // 2 随机数和时钟：同一帧每次渲都不一样，断点续出、多进程分段都接不上（B 的渲染程序按帧给随机数，不查）
+  if (film.route !== 'b') {
+    const found = scanFiles(film.dir, listFiles(film.dir, ['.'])).errors;
+    if (found.length) add('random', 'warn', `作品里用了随机数或时钟，同一帧每次渲出来会不一样：${found.slice(0, 5).map(f => `${f.file}:${f.line} ${f.api}`).join('、')}${found.length > 5 ? ` 等 ${found.length} 处` : ''}`,
+      { hint: '随机改用 engine/core/math.js 的 mulberry(种子)，时间只用传进来的 t；确实不影响画面的，在那一行写注释 determinism-ok: 理由' });
   }
 
   // 3 编排视图
@@ -171,12 +189,15 @@ export async function checkCommand(opts, positionals) {
               fps: profile?.fps || film.fps, sdkDir: rt.sdkDir, presetsDir: rt.presetsDir, titleFont: titleFont(film), env: process.env,
             });
             add('scene', 'pass', `光追场景打包与 ${b.frameCount} 帧文字探测通过`);
-            if (b.fromStart) add('from-start', 'info', '这部片的画面依赖前面的帧（逐帧出生的粒子、物理推动、逐帧累加等）：抽帧和补渲时会先从第 0 帧快速跑过来，画面和整片连着渲一致');
+            if (b.fromStart) add('from-start', 'info', '这部片的画面依赖前面的帧（逐帧出生的粒子、物理推动、逐帧累加等）：抽帧和补渲时会先从第 0 帧快速跑过来，画面和整片连着渲一致；模型多的场景大约每 100 帧多等 50 秒');
             for (const n of b.noEffect || []) add('no-effect', 'warn', `没照写的画：${n.what}。换成：${n.instead}`);
             // 场景里的字：藏字、停留、安全区不用看像素，现在就查
             if (film.pathtrace?.overlay !== 'page') {
-              early(await hiddenTextProblems(film, b.bundlePath, b.textsPath));
-              early(await sceneTexts(exec, { filmFile: path.join(film.dir, 'film.json'), textsFile: b.textsPath, profile }));
+              await words(async o => {
+                const hidden = await hiddenTextProblems(film, b.bundlePath, b.textsPath);
+                const scene = await sceneTexts(exec, { filmFile: path.join(film.dir, 'film.json'), textsFile: b.textsPath, profile }, o);
+                return scene ? [...hidden, ...scene] : hidden.length ? hidden : null;
+              }, '（对比度要到成片质检才知道）');
             }
             if (software) add('render', 'info', '没有试渲：没有硬件显卡。着色代码和渲染程序自己的检查要到出图时才知道');
             else {
@@ -206,8 +227,13 @@ export async function checkCommand(opts, positionals) {
     try {
       const pf = path.join(tmp, 'probe.json');
       const size = profile ? `${profile.width}x${profile.height}` : `${film.width}x${film.height}`;
-      await exec(process.execPath, [path.join(ROOT, 'engine/render/events.mjs'), film.pageDir, '--size', size, '--probe', pf, '--no-events'],
-        { cwd: ROOT, quiet: true, timeoutSec: 300, stallSec: 240, okCodes: [0, 4], label: '页面探测', env: { ...process.env, TMPDIR: tmp, TMP: tmp, TEMP: tmp } });
+      const r = await exec(process.execPath, [path.join(ROOT, 'engine/render/events.mjs'), film.pageDir, '--size', size, '--probe', pf, '--no-events', '--json'],
+        { cwd: ROOT, quiet: true, timeoutSec: 300, stallSec: 240, okCodes: [0, 1, 2, 3, 4, 5], label: '页面探测', env: { ...process.env, TMPDIR: tmp, TMP: tmp, TEMP: tmp } });
+      // 页面没打开成：缺浏览器、显卡在忙才是环境的事，其余是作品自己的错，把原因说出来
+      if (!fs.existsSync(pf)) {
+        const e = parseLast(r.stdout)?.error;
+        throw new FilmError([3, 5].includes(r.code) ? EXIT.ENV : EXIT.CONTRACT, 'page', e?.message || `退出码 ${r.code}`, e?.hint);
+      }
       const p = JSON.parse(fs.readFileSync(pf, 'utf8'));
       if (p.problems?.length) add('page', 'fail', `页面约定不满足：${p.problems.join('；')}`);
       else {
@@ -215,9 +241,12 @@ export async function checkCommand(opts, positionals) {
         add('page', got === frames ? 'pass' : 'fail', got === frames ? `页面约定满足：DUR ${p.dur} 秒 = ${got} 帧，TEXTS ${p.hasTexts ? '有' : '无'}` : `页面 DUR ${p.dur} 秒 = ${got} 帧，作品描述要求 ${frames} 帧`, { dur: p.dur, hasTexts: p.hasTexts, evCount: p.evCount });
         add('gpu', p.software ? (softOk ? 'info' : 'env') : 'pass', p.software ? `WebGL 落到了软件渲染（${String(p.gpu).slice(0, 80)}）` : `GPU：${p.gpu || '未知'}`, p.software && !softOk ? { hint: 'macOS 设 BEIMING_ANGLE=metal，RTX 机器设 BEIMING_ANGLE=vulkan' } : {});
         if (p.fps && p.fps !== fps) add('page-fps', 'warn', `页面自报 ${p.fps} fps，档位是 ${fps} fps`);
-        if (!p.hasTexts) add('texts', 'warn', '页面没有 window.TEXTS(t)：文字检查无从做起');
+        if (!p.hasTexts) add('texts', 'warn', '页面没有 window.TEXTS(t)：安全区和缺字改按画字记录和网页文字来查，停留时长只作提醒');
       }
-    } catch (e) { add('page', e.exitCode === EXIT.TIMEOUT ? 'fail' : 'env', `页面探测失败：${e.message}`); }
+    } catch (e) {
+      const own = e.exitCode === EXIT.TIMEOUT || e.exitCode === EXIT.CONTRACT;
+      add('page', own ? 'fail' : 'env', `页面打不开：${e.message}`, { ...(own && { reason: true }), ...(e.hint && { hint: e.hint }) });
+    }
     finally { drop(); }
   }
 
@@ -252,7 +281,7 @@ export async function checkCommand(opts, positionals) {
   // 网页画字的作品：打开页面隔几帧抽一次，查文字那一组（D 带网页叠层的也在这里）
   if (film.route !== 'b' && profile && !(fonts && !fonts.ok) && !checks.some(c => ['page', 'gpu', 'offscreen', 'offscreen-gpu'].includes(c.id) && c.status !== 'pass' && c.status !== 'info')) {
     const inputs = qaInputs({ film, runDir: film.dir, width: profile.width, height: profile.height, renderer: opts.renderer });
-    if (inputs.pageDir) early(await pageTexts(exec, { filmFile: path.join(film.dir, 'film.json'), pageDir: inputs.pageDir, size: [profile.width, profile.height], profile, offscreen: inputs.offscreen, fps: profile.fps }));
+    if (inputs.pageDir) await words(o => pageTexts(exec, { filmFile: path.join(film.dir, 'film.json'), pageDir: inputs.pageDir, size: [profile.width, profile.height], profile, offscreen: inputs.offscreen, fps: profile.fps }, o));
   }
 
   // 闸门要求；新片先看需求和镜头说明写清楚没有

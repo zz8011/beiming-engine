@@ -392,7 +392,11 @@ async function renderIntoCache(ctx, rt, presetsDir, cacheDir, sppMap, jobs, labe
   };
   let wire = jobs.map(({ _frame, _contrastFrame, ...clean }) => clean);
   // warmupDir 有值 = 要从头跑：同一帧只执行一次、帧号从小到大
-  if (warmupDir) wire = [...wire, ...warmupJobs(jobs, warmupDir, ctx.fps)].sort((a, b) => a.seq - b.seq);
+  if (warmupDir) {
+    const warm = warmupJobs(jobs, warmupDir, ctx.fps);
+    if (warm.length) ctx.log(`  这部片的画面依赖前面的帧：先从第 0 帧起补跑 ${warm.length} 帧（模型多的场景大约每 100 帧 50 秒）`);
+    wire = [...wire, ...warm].sort((a, b) => a.seq - b.seq);
+  }
   let stats;
   try {
     stats = await runServeJobs(ctx, rt, presetsDir, wire, label, { ...opts, onFrame, onStopped: trySave });   // 按 Ctrl+C 时子进程一停命令就退出，等不到下面的 catch

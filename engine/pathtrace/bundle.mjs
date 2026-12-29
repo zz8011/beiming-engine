@@ -493,8 +493,8 @@ async function openScene(bundlePath, code, end, boot, onCall, logs) {
   const sandbox = createSandbox(logs);
   sandbox.__BEIMING_FILM_BOOT__ = boot;
   sandbox.__engine = new Proxy({}, {
-    // physicsPoses 是可选的读接口：不给，场景库就当没有。physics 要回话，查询和指令都回 "null"
-    get: (_, method) => (method === 'physicsPoses' ? undefined : (...args) => { onCall(method, args); return 'null'; }),
+    // physics 要回话，查询和指令都回 "null"；physicsPoses 回空，场景库就当位置还没动
+    get: (_, method) => (...args) => { onCall(method, args); return method === 'physicsPoses' ? undefined : 'null'; },
   });
   vm.runInNewContext(code.slice(end + 2), sandbox, { filename: bundlePath, timeout: 60000 });
   const host = sandbox.__threert, mod = sandbox.__BEIMING_PT_MOD__;
@@ -520,17 +520,18 @@ async function openScene(bundlePath, code, end, boot, onCall, logs) {
 const OBJECT_STATE = ['transform', 'visible', 'power', 'customData', 'sway', 'light', 'camera', 'animation', 'instances'];
 const SHAPES = ['geometry', 'procedural', 'proceduralAsset'];
 const OVERWRITES = new Set([...OBJECT_STATE, ...SHAPES, 'texture', 'densityGrid']);
-// 只问不改的物理调用
-const PHYSICS_QUERIES = new Set(['state', 'ray', 'overlap', 'sweep', 'contacts', 'hash', 'faults', 'joint_changes']);
+// 场景库每帧例行问一遍的物理调用，和场景代码写了什么无关
+const PHYSICS_ROUTINE = new Set(['hash', 'faults', 'joint_changes']);
 // 位置这样的短数组写成数字：场景库拿 !== 看变没变，分不出 0 和 -0，按字节算哈希会当成不一样
 const stable = value => JSON.stringify(value, (_, v) => (!ArrayBuffer.isView(v) ? v : v.length <= 16 ? Array.from(v) : sha256(Buffer.from(v.buffer, v.byteOffset, v.byteLength))));
 
-/** 记下假引擎收到的指令：最后的样子（snapshot），和发没发过「只发生一次」的动作（armed 之后的才算）。 */
+/** 记下假引擎收到的指令：最后的样子（snapshot），和场景代码有没有做过离不开前面帧的事（armed 之后的才算）：
+ *  只发生一次的动作（粒子出生、推一下），或者读物理推到哪了、碰没碰到（镜头跟拍、灯跟着走、落地才亮）。 */
 function recorder() {
   const state = new Map(), nodes = new Map(), materials = new Map();
   const rec = { armed: false, oneShot: false, posts: new Set() };
   rec.onCall = (method, [id, ...rest]) => {
-    if (method === 'particlesSpawn' || method === 'gridSources' || (method === 'physics' && !PHYSICS_QUERIES.has(id))) rec.oneShot ||= rec.armed;
+    if (['particlesSpawn', 'gridSources', 'physicsPoses'].includes(method) || (method === 'physics' && !PHYSICS_ROUTINE.has(id))) rec.oneShot ||= rec.armed;
     else if (method === 'remove') nodes.delete(id);
     else if (method === 'material') materials.set(id, rest[0]);
     else if (method === 'object') {
@@ -570,10 +571,11 @@ const inspected = new Map();
 
 /**
  * 把整片从头跑一遍认两件事。
- * fromStart：渲染程序只对要出图的帧（外加开场第 0 帧）执行场景代码，下面任一条成立时，单抽一帧会和整片连着渲的不一样：
- *   第 0 帧以后发过粒子出生、网格源或改变物理世界的指令；或者有哪一帧看得见的东西，和另起一份、从后往前跑到同一帧的不一样。
+ * fromStart：渲染程序只对要出图的帧执行场景代码，下面任一条成立时，单抽一帧会和整片连着渲的不一样：
+ *   发过粒子出生、网格源或改变物理世界的指令，或者读过物理物体的位置和碰撞；或者有哪一帧看得见的东西，和另起一份、从后往前跑到同一帧的不一样。
+ *   第 0 帧也算：打开场景时它的代码已经跑过一遍，整片连着渲轮到它又跑一遍，单抽别的帧就少推一下、少撒一把。
  *   每一帧都倒着跑也一样，才说明场景代码只看当前帧：只抽几帧比，中途打开、过几帧又关上的灯会漏掉。
- *   跑不通就算要：认错了只是多花一两秒，漏认了画面就错。
+ *   跑不通就算要：认错了只是多花补帧的时间，漏认了画面就错。
  * noEffect / posts：渲染程序没照写的画的场景设置（no-effect.mjs），和场景交给引擎的 overrides。
  */
 export function inspectScene(bundlePath) {
@@ -603,15 +605,14 @@ async function inspectCode(bundlePath, code) {
     };
     const at = [], seen = rec => sha256(Buffer.from(rec.snapshot(), 'utf8'));
     scan();
+    full.armed = true;
     for (let f = 0; f < count; f++) {
       await scene.frame(f);
-      full.armed = true;
       scan();
       at.push(seen(full));
     }
     if (full.oneShot) return result(true);
     const back = recorder(), again = await openScene(bundlePath, code, end, readBoot(), back.onCall);
-    await again.frame(0);
     for (let f = count - 1; f > 0; f--) {
       await again.frame(f);
       if (seen(back) !== at[f]) return result(true);

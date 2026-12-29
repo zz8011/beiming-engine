@@ -698,12 +698,16 @@ test('真打包器：按新采样数渲好的帧，写进缓存时中途停掉�
   }
 }));
 
-// 画面依赖前面帧的场景：第 0 帧以后有逐帧出生的粒子，或者逐帧累加
-const SPAWN_SCENE = REAL_SCENE.replace('renderFrame() {}', 'renderFrame(f) { if (f > 0 && f <= 20) globalThis.__engine?.particlesSpawn(1, []); }');
+// 画面依赖前面帧的场景：有逐帧出生的粒子、逐帧累加，或者场景代码看物理推到哪了
+const frameScene = body => REAL_SCENE.replace('renderFrame() {}', `renderFrame(f) { ${body} }`);
+const SPAWN_SCENE = frameScene('if (f > 0 && f <= 20) globalThis.__engine?.particlesSpawn(1, []);');
 const ACCUMULATE_SCENE = REAL_SCENE.replace('scene: {}, camera: {}, renderFrame() {},', 'scene: { x: 0 }, camera: {}, renderFrame() { this.scene.x += 1; },');
 const warmFrames = jobs => jobs.filter(j => j.width === 64 && j.spp === 1).map(j => j.state.frame);
 const range = n => Array.from({ length: n }, (_, f) => f);
-for (const [what, scene] of [['逐帧出生的粒子', SPAWN_SCENE], ['逐帧累加', ACCUMULATE_SCENE]]) {
+for (const [what, scene] of [['逐帧出生的粒子', SPAWN_SCENE], ['逐帧累加', ACCUMULATE_SCENE],
+  ['第 0 帧推一下', frameScene("if (f === 0) globalThis.__engine?.physics('impulse', { body: 1 });")],
+  ['镜头跟着物理物体', frameScene('globalThis.__engine?.physicsPoses?.();')],
+  ['落地才亮灯', frameScene("globalThis.__engine?.physics('contacts', {});")]]) {
   test(`真打包器：${what}的场景单抽一帧，先按顺序补跑前面的帧，补的帧不进缓存、不算渲了几帧`, () => withRealBundler(async ({ setScene, stills, calls, outRoot }) => {
     setScene(scene);
     assert.equal((await stills([9])).rendered, 1);

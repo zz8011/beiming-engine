@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // 北冥引擎 · D 路线路径追踪 IPC-JSONL 协议桥接 worker（beiming-pt / beiming-vork）：
 // 将 caps/open/query/probe/render/close 翻译到真实光追 CLI（info + 常驻 serve [--presets <dir>]），
-// 复用 png-rgba8.mjs 解码真实 PNG 输出；全程异步 spawn 并追踪孙进程树，确保取消/超时/关闭时彻底回收。
+// 只执行收到的那一帧，画面依赖前面帧的场景（粒子、物理）要从第 0 帧按顺序要；复用 png-rgba8.mjs 解码真实 PNG 输出；全程异步 spawn 并追踪孙进程树，确保取消/超时/关闭时彻底回收。
 // 严禁直读 process.env。
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
