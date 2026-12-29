@@ -82,6 +82,13 @@ test('复用混音时被拦停：运行记录里这一步是失败，带原因�
   }
 });
 
+test('一步没做成：最后那句总结说的是原因，不是跟在后面的提示', async () => {
+  const say = s => ['-e', `console.error(${JSON.stringify(s)}); process.exit(4)`];
+  for (const s of ['错误[contract.x]：没有字体能画「试」\n提示：换一款字体', '没有字体能画「试」']) {
+    await assert.rejects(exec(process.execPath, say(s), { quiet: true, label: '出图' }), { message: '出图 失败（退出码 4）：没有字体能画「试」' });
+  }
+});
+
 test('被叫停的渲染进程收尾时说的话不进终端，免得排在真正的原因前面', { skip: process.platform === 'win32' }, async () => {
   const ac = new AbortController(), said = [], write = process.stderr.write;
   process.stderr.write = s => { said.push(String(s)); if (/开始/.test(s)) ac.abort(new Error('声音和画面没对上')); return true; };

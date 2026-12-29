@@ -362,7 +362,8 @@ export function exec(cmd, args, o = {}) {
             return reject(ae);
           }
           if (!okCodes.includes(code)) {
-            const lastLine = (stderr.trim() || stdout.trim()).split('\n').filter(Boolean).slice(-1)[0] || '';
+            const lines = (stderr.trim() || stdout.trim()).split('\n').filter(Boolean);   // 末行常是「提示：」，原因在它前面
+            const lastLine = (lines.findLast(l => !l.startsWith('提示：')) || '').replace(/^错误\[[^\]]*\]：/, '');
             return reject(new FilmError(EXIT.RUN, 'step-failed', `${label} 失败（退出码 ${code ?? sig}）${lastLine ? `：${lastLine.slice(0, 300)}` : ''}`, logFile ? `完整输出见 ${logFile}` : null, { code, signal: sig, stdout, stderr, seconds, exited }));
           }
           resolve({ code, stdout, stderr, seconds, exited });
