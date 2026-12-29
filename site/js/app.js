@@ -9,14 +9,14 @@ const COPY = {
     heroSub: 'Four open-source render routes with reproducible CLI pipelines and single-source documentation.',
     ctaShowcase: 'Explore Showcase', ctaDocs: 'Browse Docs', routesLabel: 'RENDER ROUTES',
     routeA: 'Beiming Style · WebGL Cel-Shading', routeB: 'Beiming Native Edition (BNE)', routeC: 'Beiming Code-Animation Styles · 86 Styles', routeD: 'Beiming Ray Tracing · Physical Path Tracing',
-    showcaseTitle: 'Open-Source Showcase', showcaseNote: 'Native renders from open-source scenes with verified CLI commands.',
+    showcaseTitle: 'Open-Source Showcase', showcaseNote: 'Deterministic renders from open-source scenes with verified CLI commands.',
     docsTitle: 'SSOT Documentation', allGroups: 'All', searchLabel: 'Search documentation',
     searchPlaceholder: 'Filter docs by title or path', docsCount: (n, total) => `${n} / ${total} docs`,
     noDocs: 'No matching documentation found.', preview: 'Preview Clip', hidePreview: 'Show Poster',
     copyCli: 'Copy CLI', copied: 'Copied', copyFailed: 'Copy failed', watch: 'Watch MP4', openDoc: 'Read', source: 'GitHub',
     closeDrawer: 'Close', aigcNotice: 'Contains AI-generated imagery',
     loadError: 'Unable to load site data. Please reload or check the GitHub repository.',
-    footerMeta: 'MIT License (code) · Open-source media hosted on GitHub Releases.',
+    footerMeta: 'MIT License (core & routes A/C/D) · Route B packages/r3d under separate source-available boundary · Open-source media on GitHub Releases.',
   },
   zh: {
     navShowcase: '开源样片', navDocs: '在线文档', toggle: 'EN',
@@ -25,14 +25,14 @@ const COPY = {
     heroSub: '四条开源渲染路线、可复现命令行出片流程与单一真源技术文档。',
     ctaShowcase: '浏览样片', ctaDocs: '查阅文档', routesLabel: '四条渲染路线',
     routeA: '北冥风格路线 · WebGL 三渲二', routeB: '北冥原生 · BNE', routeC: '北冥代码动画风格 · 86 式', routeD: '北冥光追 · 物理路径追踪',
-    showcaseTitle: '开源合规样片', showcaseNote: '开源场景原生渲染出片，附带已验证的命令行复现指令。',
+    showcaseTitle: '开源合规样片', showcaseNote: '开源场景确定性渲染出片，附带已验证的命令行复现指令。',
     docsTitle: '在线文档（仓库单一真源）', allGroups: '全部', searchLabel: '搜索文档',
     searchPlaceholder: '按标题或路径筛选文档', docsCount: (n, total) => `${n} / ${total} 篇`,
     noDocs: '没有匹配的文档条目。', preview: '站内预览', hidePreview: '返回海报',
     copyCli: '复制命令', copied: '已复制', copyFailed: '复制失败', watch: '新窗播放', openDoc: '阅读', source: '源码',
     closeDrawer: '关闭', aigcNotice: '含 AI 生成图像',
     loadError: '站点数据加载失败，请刷新页面或前往 GitHub 仓库查看。',
-    footerMeta: '代码采用 MIT 许可 · 开源样片托管于 GitHub Releases。',
+    footerMeta: '核心与 A/C/D 路线采用 MIT 许可 · B 路线 packages/r3d 遵循独立源码可用边界 · 开源样片托管于 GitHub Releases。',
   },
 };
 
@@ -52,18 +52,60 @@ let lang = 'en', activeGroup = 'all', searchQuery = '', activeDoc = null, loadFa
 let state = { showcase: [], docs: [], groups: [] };
 const copyTimers = new WeakMap();
 
+const REPO_BLOB_BASE = 'https://github.com/zz8011/beiming-engine/blob/main/';
 const HTML_ENTITIES = { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&#39;': "'", '&apos;': "'", '&nbsp;': ' ' };
 const HTML_TAG_RE = /<\/?(?:br|div|span|p|a|img|picture|source|table|thead|tbody|tr|th|td|details|summary|hr|sup|sub|strong|em|b|i|code|pre|h[1-6]|ul|ol|li)\b[^>]*>/gi;
 export const decodeHtmlEntities = (s) => String(s || '').replace(/&(?:amp|lt|gt|quot|#39|apos|nbsp);/g, (m) => HTML_ENTITIES[m] || m);
 
-export function cleanMarkdownText(s) {
+const hasControlChar = (s) => {
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c <= 0x1f || c === 0x7f) return true;
+  }
+  return false;
+};
+
+export function resolveSafeDocHref(rawHref, docPath = '') {
+  const raw = String(rawHref || '').trim();
+  if (!raw || hasControlChar(raw) || raw.startsWith('//')) return null;
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(raw)) {
+    try {
+      const u = new URL(raw);
+      return u.protocol === 'https:' || u.protocol === 'http:' ? u.href : null;
+    } catch { return null; }
+  }
+  const hashIdx = raw.indexOf('#');
+  const hash = hashIdx >= 0 ? raw.slice(hashIdx) : '';
+  const pathPart = (hashIdx >= 0 ? raw.slice(0, hashIdx) : raw).split('?')[0];
+  if (pathPart.includes('\\')) return null;
+  const cleanDoc = String(docPath || '').replace(/^\/+/, '');
+  if (!pathPart) return hash && cleanDoc ? `${REPO_BLOB_BASE}${cleanDoc}${hash}` : null;
+  const stack = pathPart.startsWith('/') ? [] : (cleanDoc.includes('/') ? cleanDoc.slice(0, cleanDoc.lastIndexOf('/')).split('/').filter(Boolean) : []);
+  for (const rawSeg of pathPart.split('/')) {
+    if (!rawSeg || rawSeg === '.') continue;
+    let decoded;
+    try { decoded = decodeURIComponent(rawSeg); } catch { return null; }
+    if (decoded.includes('/') || decoded.includes('\\') || decoded.includes(':')) return null;
+    if (decoded === '.') continue;
+    if (decoded === '..') {
+      if (!stack.length) return null;
+      stack.pop();
+    } else {
+      stack.push(rawSeg);
+    }
+  }
+  return stack.length ? `${REPO_BLOB_BASE}${stack.join('/')}${hash}` : null;
+}
+
+export function cleanMarkdownText(s, { preserveLinks = false } = {}) {
   return String(s || '').split(/(`[^`]+`)/g).map((seg, i) => {
     if (i % 2 === 1) return decodeHtmlEntities(seg);
-    return decodeHtmlEntities(seg)
+    let out = decodeHtmlEntities(seg)
       .replace(/\[!\[[^\]]*\]\([^)]*\)\]\([^)]*\)/g, '')
       .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
-      .replace(HTML_TAG_RE, ' ')
-      .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1');
+      .replace(HTML_TAG_RE, ' ');
+    if (!preserveLinks) out = out.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1');
+    return out;
   }).join('').replace(/\s+/g, ' ').trim();
 }
 
@@ -71,26 +113,54 @@ export function sanitizeExcerpt(s) {
   return cleanMarkdownText(s).replace(/[`*_]+/g, '').replace(/\s+/g, ' ').trim();
 }
 
-function appendInlineMarkdown(parent, text) {
-  const re = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*\s][^*]*\*)/g;
+function appendInlineMarkdown(parent, text, docPath = '', allowLinks = true) {
+  const re = allowLinks
+    ? /(`[^`]+`|\[([^\]]+)\]\(([^)\s]+)\)|\*\*[^*]+\*\*|\*[^*\s][^*]*\*)/g
+    : /(`[^`]+`|\*\*[^*]+\*\*|\*[^*\s][^*]*\*)/g;
   let last = 0;
   for (const m of text.matchAll(re)) {
     if (m.index > last) parent.append(document.createTextNode(text.slice(last, m.index)));
     const tok = m[0];
     if (tok.startsWith('`')) parent.append(el('code', {}, tok.slice(1, -1)));
-    else if (tok.startsWith('**')) parent.append(el('strong', {}, tok.slice(2, -2)));
+    else if (allowLinks && m[2] !== undefined) {
+      const href = resolveSafeDocHref(m[3], docPath);
+      if (href) {
+        const a = el('a', { href, target: '_blank', rel: 'noopener noreferrer' });
+        appendInlineMarkdown(a, m[2], docPath, false);
+        parent.append(a);
+      } else {
+        appendInlineMarkdown(parent, m[2], docPath, false);
+      }
+    } else if (tok.startsWith('**')) parent.append(el('strong', {}, tok.slice(2, -2)));
     else parent.append(el('em', {}, tok.slice(1, -1)));
     last = m.index + tok.length;
   }
   if (last < text.length) parent.append(document.createTextNode(text.slice(last)));
 }
 
-function renderMarkdownSafe(container, markdown) {
+const isTableSep = (s) => /^\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)*\|?$/.test(s);
+const splitTableRow = (s) => {
+  const trimmed = s.trim();
+  const cells = [];
+  let cur = '', endedWithDelim = false;
+  for (let i = 0; i < trimmed.length; i++) {
+    if (trimmed[i] === '\\' && trimmed[i + 1] === '|') { cur += '|'; i++; endedWithDelim = false; }
+    else if (trimmed[i] === '|') { cells.push(cur.trim()); cur = ''; endedWithDelim = true; }
+    else { cur += trimmed[i]; endedWithDelim = false; }
+  }
+  if (!endedWithDelim) cells.push(cur.trim());
+  if (trimmed.startsWith('|')) cells.shift();
+  return cells;
+};
+
+export function renderMarkdownSafe(container, markdown, docPath = '') {
   const nodes = [];
   let inCode = false, codeBuf = [], listBuf = null;
   const flushList = () => { if (listBuf) { nodes.push(listBuf); listBuf = null; } };
-  const makeInline = (tag, text) => { const n = el(tag); appendInlineMarkdown(n, text); return n; };
-  for (const line of String(markdown || '').split(/\r?\n/)) {
+  const makeInline = (tag, text) => { const n = el(tag); appendInlineMarkdown(n, text, docPath); return n; };
+  const lines = String(markdown || '').split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
     const trimmed = line.trim();
     if (trimmed.startsWith('```')) {
       flushList();
@@ -100,10 +170,29 @@ function renderMarkdownSafe(container, markdown) {
     }
     if (inCode) { codeBuf.push(line); continue; }
     if (!trimmed || /^<\/?(?:div|picture|source|img|br|table|thead|tbody|tr|th|td|details|summary|hr)\b/i.test(trimmed) || /^!?\[!\[/.test(trimmed) || /^!\[[^\]]*\]\([^)]*\)$/.test(trimmed)) { flushList(); continue; }
-    const clean = cleanMarkdownText(trimmed);
+    if (trimmed.includes('|') && i + 1 < lines.length && isTableSep(lines[i + 1].trim())) {
+      flushList();
+      const wrap = el('div', { class: 'table-wrap' }), table = el('table'), thead = el('thead'), tbody = el('tbody');
+      const headRow = el('tr');
+      for (const cell of splitTableRow(trimmed)) headRow.append(makeInline('th', cleanMarkdownText(cell, { preserveLinks: true })));
+      thead.append(headRow);
+      i += 2;
+      while (i < lines.length && lines[i].trim().includes('|') && !lines[i].trim().startsWith('```')) {
+        const tr = el('tr');
+        for (const cell of splitTableRow(lines[i].trim())) tr.append(makeInline('td', cleanMarkdownText(cell, { preserveLinks: true })));
+        tbody.append(tr);
+        i++;
+      }
+      i--;
+      table.append(thead, tbody);
+      wrap.append(table);
+      nodes.push(wrap);
+      continue;
+    }
+    const clean = cleanMarkdownText(trimmed, { preserveLinks: true });
     if (!clean || /^![A-Za-z0-9]/.test(clean)) { flushList(); continue; }
-    const h = /^(#{1,3})\s+(.+)$/.exec(clean);
-    if (h) { flushList(); nodes.push(el(`h${h[1].length}`, {}, h[2].replace(/[`*_]/g, ''))); continue; }
+    const h = /^(#{1,6})\s+(.+)$/.exec(clean);
+    if (h) { flushList(); nodes.push(el(`h${h[1].length}`, {}, cleanMarkdownText(h[2]).replace(/[`*_]/g, ''))); continue; }
     if (clean.startsWith('> ')) { flushList(); nodes.push(makeInline('blockquote', clean.slice(2))); continue; }
     const li = /^[-*]\s+(.+)$/.exec(clean);
     if (li) { if (!listBuf) listBuf = el('ul'); listBuf.append(makeInline('li', li[1])); continue; }
@@ -125,9 +214,11 @@ function openDrawer(doc, trigger) {
   document.querySelector('[data-drawer-title]').textContent = doc.title;
   const gh = document.querySelector('[data-drawer-github]');
   if (gh) gh.href = doc.githubUrl;
-  renderMarkdownSafe(document.querySelector('[data-drawer-body]'), doc.markdown);
+  const bodyEl = document.querySelector('[data-drawer-body]');
+  renderMarkdownSafe(bodyEl, doc.markdown, doc.path);
   setBgInert(true);
   backdrop.hidden = false; drawer.hidden = false;
+  if (bodyEl) bodyEl.scrollTop = 0;
   document.querySelector('[data-drawer-close]')?.focus();
 }
 
@@ -218,7 +309,9 @@ function render() {
         media.replaceChildren(playing ? el('video', { src: item.video_url, poster: item.poster_url, controls: '', playsinline: '', preload: 'metadata' }) : makePoster());
       });
       actions.append(previewBtn, el('a', { href: item.video_url, target: '_blank', rel: 'noopener' }, `${t.watch} ↗`));
-      body.append(meta, el('h3', {}, title), el('p', { class: 'card-summary' }, lang === 'zh' ? item.summary_zh : item.summary_en), cmdBar, actions);
+      const noteText = typeof item.note === 'string' ? item.note.trim() : '';
+      const noteNode = noteText ? [el('p', { class: 'card-note mono', 'data-showcase-note': item.id }, noteText)] : [];
+      body.append(meta, el('h3', {}, title), el('p', { class: 'card-summary' }, lang === 'zh' ? item.summary_zh : item.summary_en), ...noteNode, cmdBar, actions);
       card.append(media, body);
       return card;
     }));

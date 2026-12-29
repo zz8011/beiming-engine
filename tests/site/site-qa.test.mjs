@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { fsRetryRm } from '../../core/foundation/atomic-fs.mjs';
 import { BUILD_MARKER_FILE, BUILD_MARKER_ID } from '../../tools/build-pages.mjs';
 import { allocateEphemeralPort, runStaticAudit, startServer } from '../../tools/site-qa.mjs';
-import { cleanMarkdownText, decodeHtmlEntities, formatAigcDisclosure, sanitizeExcerpt } from '../../site/js/app.js';
+import { cleanMarkdownText, decodeHtmlEntities, formatAigcDisclosure, renderMarkdownSafe, resolveSafeDocHref, sanitizeExcerpt } from '../../site/js/app.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const SITE_QA = path.join(ROOT, 'tools/site-qa.mjs');
@@ -278,4 +278,243 @@ test('inline Markdown & HTML entity sanitizer preserves CLI placeholders and str
   );
   assert.equal(cleanMarkdownText('Run `beiming mcp setup <tool>` in <目录> with <档位><br/>'), 'Run `beiming mcp setup <tool>` in <目录> with <档位>');
   assert.equal(sanitizeExcerpt('Run `beiming mcp setup <tool>` in <目录> with <档位><br/>'), 'Run beiming mcp setup <tool> in <目录> with <档位>');
+});
+
+function createMiniDom() {
+  class MiniNode {
+    constructor(tag, attrs = {}) {
+      this.nodeType = 1;
+      this.tagName = tag.toUpperCase();
+      this.attrs = { ...attrs };
+      this.children = [];
+      this.hidden = false;
+      this.inert = false;
+      this.scrollTop = 0;
+      this.href = '';
+      this.listeners = new Map();
+      this._text = '';
+    }
+    setAttribute(k, v) { this.attrs[k] = String(v); if (k === 'href') this.href = String(v); }
+    getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; }
+    append(...items) { this.children.push(...items); }
+    replaceChildren(...items) { this.children = [...items]; }
+    addEventListener(type, fn) { (this.listeners.get(type) || this.listeners.set(type, []).get(type)).push(fn); }
+    click() { for (const fn of this.listeners.get('click') || []) fn({ target: this, preventDefault() {} }); }
+    focus() {}
+    contains(other) { return other === this || this.children.some((c) => c instanceof MiniNode && c.contains(other)); }
+    get textContent() { return this.children.length ? this.children.map((c) => c.textContent).join('') : this._text; }
+    set textContent(v) { this.children = []; this._text = String(v); }
+    findAll(pred, out = []) {
+      if (pred(this)) out.push(this);
+      for (const c of this.children) if (c instanceof MiniNode) c.findAll(pred, out);
+      return out;
+    }
+  }
+  const byAttr = new Map();
+  const reg = (attr, tag = 'div', extra = {}) => {
+    const n = new MiniNode(tag, { [attr]: '', ...extra });
+    byAttr.set(`[${attr}]`, n);
+    return n;
+  };
+  const errBanner = reg('data-site-error'); errBanner.hidden = true;
+  const langToggle = reg('data-lang-toggle', 'button');
+  const drawer = reg('data-doc-drawer', 'aside'); drawer.hidden = true;
+  const backdrop = reg('data-drawer-backdrop', 'div'); backdrop.hidden = true;
+  const drawerBody = reg('data-drawer-body', 'article');
+  const drawerClose = reg('data-drawer-close', 'button');
+  reg('data-drawer-path', 'span');
+  reg('data-drawer-title', 'h2');
+  reg('data-drawer-github', 'a');
+  const grid = reg('data-showcase-grid', 'div');
+  reg('data-doc-filters', 'div');
+  reg('data-docs-count', 'span');
+  const docsList = reg('data-docs-list', 'div');
+  reg('data-doc-search', 'input');
+  const landmarks = [new MiniNode('header'), new MiniNode('main'), new MiniNode('footer')];
+  const i18nNodes = ['heroTitle', 'showcaseNote', 'footerMeta'].map((k) => new MiniNode('span', { 'data-i18n': k }));
+  const doc = {
+    documentElement: { lang: 'en' },
+    activeElement: null,
+    createElement: (tag) => new MiniNode(tag),
+    createTextNode: (text) => ({ nodeType: 3, textContent: String(text) }),
+    addEventListener: () => {},
+    querySelector: (sel) => byAttr.get(sel) || null,
+    querySelectorAll: (sel) => {
+      if (sel === '[data-i18n]') return i18nNodes;
+      if (sel === 'body > header, body > main, body > footer') return landmarks;
+      return [];
+    },
+  };
+  return { doc, MiniNode, errBanner, langToggle, drawer, drawerBody, drawerClose, grid, docsList, i18nNodes };
+}
+
+test('BE-PR418-P2-1: resolveSafeDocHref & renderMarkdownSafe render safe links, h4-h6, and GFM tables while blocking dangerous protocols/traversal', () => {
+  assert.equal(resolveSafeDocHref('https://example.com/docs?x=1#top'), 'https://example.com/docs?x=1#top');
+  assert.equal(resolveSafeDocHref('http://example.com/a'), 'http://example.com/a');
+  assert.equal(resolveSafeDocHref('docs/architecture/README.md', 'README.md'), 'https://github.com/zz8011/beiming-engine/blob/main/docs/architecture/README.md');
+  assert.equal(resolveSafeDocHref('CLI.md', 'docs/README.md'), 'https://github.com/zz8011/beiming-engine/blob/main/docs/CLI.md');
+  assert.equal(resolveSafeDocHref('../DECISIONS.md#D21', 'docs/rights/fsl-boundary.md'), 'https://github.com/zz8011/beiming-engine/blob/main/docs/DECISIONS.md#D21');
+  for (const bad of [
+    'javascript:alert(1)',
+    'JAVASCRIPT:void(0)',
+    'data:text/html,<script>alert(1)</script>',
+    'vbscript:msgbox(1)',
+    '//evil.example/x',
+    '../../../etc/passwd',
+    '../../escape.md',
+    '%2e%2e/%2e%2e/escape.md',
+    'docs\\CLI.md',
+  ]) {
+    assert.equal(resolveSafeDocHref(bad, 'docs/CLI.md'), null, `must block unsafe href: ${bad}`);
+  }
+  assert.equal(resolveSafeDocHref('../escape.md', 'README.md'), null, 'must block ../ escape from repo root');
+
+  const prevDoc = globalThis.document;
+  const { doc, MiniNode } = createMiniDom();
+  globalThis.document = doc;
+  try {
+    const box = new MiniNode('article');
+    const md = [
+      '#### Level Four',
+      '##### Level Five',
+      '###### Level Six',
+      'Read [CLI](docs/CLI.md), [Ext](https://example.com/ok), [BadJS](javascript:alert(1)), [BadData](data:text/html,x), [Esc](../../secret).',
+      '',
+      '| Item | Link |',
+      '| --- | --- |',
+      '| API | [Arch](docs/architecture/README.md) |',
+      '| `--route a\\|b\\|c\\|d` | Select route |',
+    ].join('\n');
+    renderMarkdownSafe(box, md, 'README.md');
+    assert.equal(box.findAll((n) => n.tagName === 'H4').length, 1);
+    assert.equal(box.findAll((n) => n.tagName === 'H5').length, 1);
+    assert.equal(box.findAll((n) => n.tagName === 'H6').length, 1);
+    const links = box.findAll((n) => n.tagName === 'A');
+    assert.equal(links.length, 3, 'only safe https and repo-relative links may render as <a>');
+    for (const a of links) {
+      assert.equal(a.attrs.target, '_blank');
+      assert.equal(a.attrs.rel, 'noopener noreferrer');
+      assert.doesNotMatch(a.attrs.href, /^(?:javascript|data):/i);
+    }
+    assert.ok(links.some((a) => a.attrs.href === 'https://github.com/zz8011/beiming-engine/blob/main/docs/CLI.md'));
+    assert.ok(links.some((a) => a.attrs.href === 'https://github.com/zz8011/beiming-engine/blob/main/docs/architecture/README.md'));
+    assert.match(box.textContent, /BadJS.*BadData.*Esc/, 'unsafe links must degrade to plain text');
+    assert.equal(box.findAll((n) => n.tagName === 'TABLE').length, 1);
+    assert.equal(box.findAll((n) => n.tagName === 'THEAD').length, 1);
+    assert.equal(box.findAll((n) => n.tagName === 'TBODY').length, 1);
+    assert.equal(box.findAll((n) => n.tagName === 'TH').length, 2);
+    const tds = box.findAll((n) => n.tagName === 'TD');
+    assert.equal(tds.length, 4, 'escaped pipes inside table cells must not split into extra columns');
+    assert.equal(tds[2].findAll((n) => n.tagName === 'CODE')[0]?.textContent, '--route a|b|c|d');
+    assert.equal(tds[3].textContent, 'Select route');
+
+    // Inline formatting inside link labels (**bold**, *italic*, `code`) without raw asterisks or nested <a>
+    const fmtBox = new MiniNode('article');
+    renderMarkdownSafe(
+      fmtBox,
+      'Visit [**WonderX**](https://wonderx.video), [*Guide*](https://example.com/g), [`CLI`](docs/CLI.md), and [**NoLink**](javascript:alert(1)).',
+      'README.md',
+    );
+    const fmtLinks = fmtBox.findAll((n) => n.tagName === 'A');
+    assert.equal(fmtLinks.length, 3);
+    assert.equal(fmtLinks[0].attrs.href, 'https://wonderx.video/');
+    assert.equal(fmtLinks[0].findAll((n) => n.tagName === 'STRONG').length, 1);
+    assert.equal(fmtLinks[0].textContent, 'WonderX');
+    assert.equal(fmtLinks[1].findAll((n) => n.tagName === 'EM').length, 1);
+    assert.equal(fmtLinks[2].findAll((n) => n.tagName === 'CODE').length, 1);
+    assert.doesNotMatch(fmtBox.textContent, /\*\*/, 'rendered link labels must not leak raw **');
+    for (const a of fmtLinks) assert.equal(a.findAll((n) => n.tagName === 'A').length, 1, 'links must not nest <a>');
+  } finally {
+    globalThis.document = prevDoc;
+  }
+});
+
+const flushMicrotasks = async () => {
+  for (let i = 0; i < 8; i++) await Promise.resolve();
+};
+
+test('BE-PR418-P2-2 & P2-5: openDrawer resets scrollTop=0 and showcase cards render item.note + D12-aligned copy', async () => {
+  const prevDoc = globalThis.document;
+  const prevFetch = globalThis.fetch;
+  const { doc, drawerBody, grid, docsList } = createMiniDom();
+  globalThis.document = doc;
+  globalThis.fetch = async (url) => {
+    if (String(url).includes('showcase.json')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          items: [
+            { id: 'with-note', route: 'PathTrace', title_en: 'With Note', title_zh: '带说明', summary_en: 's', summary_zh: 's', command: 'cmd', note: '72 frames, 32 spp', resolution: '1280x720', fps: 24, duration_sec: 3, video_url: 'https://example.com/a.mp4', poster_url: 'https://example.com/a.webp', aigc: false },
+            { id: 'no-note', route: 'Toon', title_en: 'No Note', title_zh: '无说明', summary_en: 's', summary_zh: 's', command: 'cmd', resolution: '1920x1080', fps: 24, duration_sec: 6, video_url: 'https://example.com/b.mp4', poster_url: 'https://example.com/b.webp', aigc: false },
+          ],
+        }),
+      };
+    }
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        groups: [{ id: 'core', en: 'Core', zh: '核心' }],
+        docs: [
+          { id: 'd1', group: 'core', lang: 'en', title: 'Doc 1', path: 'README.md', summary: 's1', githubUrl: 'https://github.com/zz8011/beiming-engine/blob/main/README.md', markdown: '# Doc 1\nBody' },
+          { id: 'd2', group: 'core', lang: 'en', title: 'Doc 2', path: 'docs/CLI.md', summary: 's2', githubUrl: 'https://github.com/zz8011/beiming-engine/blob/main/docs/CLI.md', markdown: '# Doc 2\nBody' },
+        ],
+      }),
+    };
+  };
+  try {
+    await import('../../site/js/app.js?case=p2-2-5');
+    await flushMicrotasks();
+    const notes = grid.findAll((n) => n.getAttribute('data-showcase-note') !== null);
+    assert.equal(notes.length, 1, 'only cards with non-empty item.note should render note element');
+    assert.equal(notes[0].getAttribute('data-showcase-note'), 'with-note');
+    assert.equal(notes[0].textContent, '72 frames, 32 spp');
+
+    const openBtns = docsList.findAll((n) => n.getAttribute('data-doc-open') !== null);
+    assert.equal(openBtns.length, 2);
+    openBtns[0].click();
+    drawerBody.scrollTop = 320;
+    openBtns[1].click();
+    assert.equal(drawerBody.scrollTop, 0, 'openDrawer must reset drawerBody.scrollTop to 0');
+  } finally {
+    globalThis.document = prevDoc;
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test('BE-PR418-P2-4: data-site-error banner renders on failed fetch and switches cleanly between EN and ZH', async () => {
+  const prevDoc = globalThis.document;
+  const prevFetch = globalThis.fetch;
+  const prevConsoleErr = console.error;
+  const { doc, errBanner, langToggle } = createMiniDom();
+  globalThis.document = doc;
+  globalThis.fetch = async () => ({ ok: false, status: 503, json: async () => ({}) });
+  console.error = () => {};
+  try {
+    await import('../../site/js/app.js?case=p2-4');
+    await flushMicrotasks();
+    assert.equal(errBanner.hidden, false, 'error banner must be visible when data fetch fails');
+    assert.match(errBanner.textContent, /Unable to load site data/);
+    langToggle.click();
+    assert.equal(errBanner.hidden, false, 'error banner must stay visible after switching to ZH');
+    assert.match(errBanner.textContent, /站点数据加载失败/);
+    langToggle.click();
+    assert.match(errBanner.textContent, /Unable to load site data/);
+  } finally {
+    console.error = prevConsoleErr;
+    globalThis.document = prevDoc;
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test('BE-PR418-P2-3 & P2-5: Route Ledger distinguishes MIT core vs Route B license boundary and showcaseNote avoids Native/原生 misuse', () => {
+  const html = fs.readFileSync(path.join(ROOT, 'site/index.html'), 'utf8');
+  const js = fs.readFileSync(path.join(ROOT, 'site/js/app.js'), 'utf8');
+  assert.match(html, /MIT · B: FSL-1\.1-ALv2/, 'Route Ledger head must distinguish MIT core from Route B boundary');
+  assert.match(html, /packages\/r3d · <span class="nowrap">FSL-1\.1-ALv2<\/span>/, 'Route B ledger entry must keep Route B license badge non-wrapping');
+  assert.doesNotMatch(html, /\bRAEA\b/i, 'site/index.html must not leak banned upstream codename');
+  assert.doesNotMatch(js, /\b(?:innerHTML|outerHTML|document\.write)\b/, 'site/js/app.js must not use unsafe DOM sinks');
+  assert.doesNotMatch(html, /Native renders from open-source scenes/, 'showcaseNote must align with D12 and not misuse Native');
+  assert.doesNotMatch(js, /Native renders from open-source scenes|开源场景原生渲染出片/, 'COPY.showcaseNote must align with D12');
 });
