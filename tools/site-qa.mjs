@@ -119,7 +119,7 @@ export async function startServer(dir, port, kind) {
   return { stop: () => new Promise((r) => server.close(r)), log: '', port: server.address().port };
 }
 
-async function runBrowserSmoke(url, chromePath, outDir) {
+async function runBrowserSmoke(url, chromePath, outDir, { liveMedia = false } = {}) {
   const rows = [];
   const check = (name, pass, info = '') => rows.push({ gate: 'S2', name, pass: Boolean(pass), info });
   const browser = await chromium.launch({ headless: true, ...(chromePath ? { executablePath: chromePath } : {}) });
@@ -130,10 +130,22 @@ async function runBrowserSmoke(url, chromePath, outDir) {
     page.on('pageerror', (e) => errors.push(e.message));
     page.on('response', (r) => { if (r.url().startsWith(url) && r.status() >= 400) errors.push(`${r.status()} ${r.url()}`); });
     const stubPng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=', 'base64');
-    await page.route(/^https?:\/\/(?!127\.0\.0\.1|localhost)/i, (route) => route.fulfill({ status: 200, contentType: 'image/png', body: stubPng }));
+    if (!liveMedia) {
+      await page.route(/^https?:\/\/(?!127\.0\.0\.1|localhost)/i, (route) => route.fulfill({ status: 200, contentType: 'image/png', body: stubPng }));
+    }
     await page.goto(url, { waitUntil: 'networkidle' });
     await page.waitForSelector('[data-showcase-card]');
     await page.waitForSelector('[data-doc-item]');
+    await page.evaluate(() => Promise.race([
+      Promise.all([...document.querySelectorAll('.media-frame img')].map((img) => (
+        img.complete ? Promise.resolve() : new Promise((r) => { img.addEventListener('load', r, { once: true }); img.addEventListener('error', r, { once: true }); })
+      ))),
+      new Promise((r) => setTimeout(r, 15000)),
+    ]));
+    const posters = await page.evaluate(() => [...document.querySelectorAll('[data-showcase-card]')].map((c) => {
+      const img = c.querySelector('.media-frame img');
+      return { id: c.getAttribute('data-showcase-card'), complete: Boolean(img?.complete), naturalWidth: img?.naturalWidth || 0, naturalHeight: img?.naturalHeight || 0 };
+    }));
     const shots = [];
     const snap = async (name) => {
       if (!outDir) return;
@@ -179,6 +191,8 @@ async function runBrowserSmoke(url, chromePath, outDir) {
     await snap('06-mobile-390-drawer-zh.png');
     await page.click('[data-drawer-close]');
     check('rendered 4 showcase cards & >=30 docs', counts.cards === 4 && counts.docs >= 30, JSON.stringify(counts));
+    const posterInfo = posters.map((p) => `${p.id}:${p.complete ? p.naturalWidth : 0}x${p.naturalHeight}`).join(', ');
+    check('all 4 showcase posters loaded', posters.length === 4 && posters.every((p) => p.complete && p.naturalWidth > (liveMedia ? 1 : 0)), posterInfo);
     check('EN/ZH toggle renders non-empty bilingual copy', Boolean(enTitle?.trim() && zhTitle?.trim() && enTitle !== zhTitle), `${enTitle} / ${zhTitle}`);
     check('D11 AIGC disclosure shown only on aigc=true cards', Boolean(aigcEn.aigcCard && aigcZh && !aigcEn.nonAigcCard), `${aigcEn.aigcCard} / ${aigcZh}`);
     check('SSOT docs drawer opens and closes cleanly', drawerOpened && drawerClosed, `open=${drawerOpened} close=${drawerClosed}`);
@@ -193,7 +207,7 @@ async function runBrowserSmoke(url, chromePath, outDir) {
 }
 
 function parseArgs(argv) {
-  const opts = { dir: path.join(ROOT, 'out/site'), port: 0, out: path.join(ROOT, 'out/qa/site'), server: 'range', only: 'all', build: false, chrome: process.env.BEIMING_CHROME || '' };
+  const opts = { dir: path.join(ROOT, 'out/site'), port: 0, out: path.join(ROOT, 'out/qa/site'), server: 'range', only: 'all', build: false, liveMedia: false, chrome: process.env.BEIMING_CHROME || '' };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '-h' || a === '--help') return { help: true };
@@ -204,6 +218,7 @@ function parseArgs(argv) {
     else if (a === '--only') opts.only = argv[++i];
     else if (a === '--chrome') opts.chrome = argv[++i];
     else if (a === '--build') opts.build = true;
+    else if (a === '--live-media') opts.liveMedia = true;
     else throw Object.assign(new Error(`不认识的参数：${a}`), { exitCode: 2 });
   }
   return opts;
@@ -243,7 +258,7 @@ if (isMain(import.meta.url)) {
       process.once('SIGTERM', () => { void onSig('SIGTERM', 143); });
       process.once('SIGINT', () => { void onSig('SIGINT', 130); });
       if (srv.exitedEarly) results.push({ gate: 'S2', name: 'local server started', pass: false, info: srv.log.trim() });
-      else results.push(...await runBrowserSmoke(`http://127.0.0.1:${srv.port}/`, opts.chrome, opts.out));
+      else results.push(...await runBrowserSmoke(`http://127.0.0.1:${srv.port}/`, opts.chrome, opts.out, { liveMedia: opts.liveMedia }));
     }
     const failed = results.filter((r) => !r.pass);
     writeReport({ ok: failed.length === 0, status: failed.length === 0 ? 'passed' : 'failed', results });

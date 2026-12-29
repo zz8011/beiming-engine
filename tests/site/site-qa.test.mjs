@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { fsRetryRm } from '../../core/foundation/atomic-fs.mjs';
 import { BUILD_MARKER_FILE, BUILD_MARKER_ID } from '../../tools/build-pages.mjs';
 import { allocateEphemeralPort, runStaticAudit, startServer } from '../../tools/site-qa.mjs';
-import { formatAigcDisclosure } from '../../site/js/app.js';
+import { decodeHtmlEntities, formatAigcDisclosure, sanitizeExcerpt } from '../../site/js/app.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const SITE_QA = path.join(ROOT, 'tools/site-qa.mjs');
@@ -247,4 +247,13 @@ test('BE-PR416-P2-4/5 & zero-innerHTML guard: static site JS/CSS enforce safe DO
   assert.doesNotMatch(js, /\binnerHTML\b/, 'site/js/app.js must not use innerHTML');
   assert.ok(js.indexOf('bindShellControls()') < js.indexOf("fetch('./data/showcase.json')"), 'lang toggle must bind before fetch');
   assert.match(css, /:focus-visible/, 'site/css/app.css must define :focus-visible ring');
+  assert.match(js, /loading:\s*'eager'/, 'showcase posters must load eagerly');
+});
+
+test('inline Markdown & HTML entity sanitizer strips raw tags, badges, and decodes entities safely', () => {
+  assert.equal(decodeHtmlEntities('sample &amp; &lt;rebuild&gt; &quot;ok&quot; &#39;x&#39;'), 'sample & <rebuild> "ok" \'x\'');
+  assert.equal(
+    sanitizeExcerpt('**Code** is `film`<br/>[![badge](https://ex/a.svg)](https://ex) *Kun* &amp; [Docs](docs/CLI.md)'),
+    'Code is film Kun & Docs',
+  );
 });

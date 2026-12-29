@@ -51,10 +51,39 @@ const el = (tag, attrs = {}, text = '') => {
 let lang = 'en', activeGroup = 'all', searchQuery = '', activeDoc = null, loadFailed = false, lastFocus = null;
 let state = { showcase: [], docs: [], groups: [] };
 
+const HTML_ENTITIES = { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&#39;': "'", '&apos;': "'", '&nbsp;': ' ' };
+export const decodeHtmlEntities = (s) => String(s || '').replace(/&(?:amp|lt|gt|quot|#39|apos|nbsp);/g, (m) => HTML_ENTITIES[m] || m);
+
+export function sanitizeExcerpt(s) {
+  return decodeHtmlEntities(String(s || ''))
+    .replace(/\[!\[[^\]]*\]\([^)]*\)\]\([^)]*\)/g, '')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/[`*_]+/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function appendInlineMarkdown(parent, text) {
+  const re = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*\s][^*]*\*)/g;
+  let last = 0;
+  for (const m of text.matchAll(re)) {
+    if (m.index > last) parent.append(document.createTextNode(text.slice(last, m.index)));
+    const tok = m[0];
+    if (tok.startsWith('`')) parent.append(el('code', {}, tok.slice(1, -1)));
+    else if (tok.startsWith('**')) parent.append(el('strong', {}, tok.slice(2, -2)));
+    else parent.append(el('em', {}, tok.slice(1, -1)));
+    last = m.index + tok.length;
+  }
+  if (last < text.length) parent.append(document.createTextNode(text.slice(last)));
+}
+
 function renderMarkdownSafe(container, markdown) {
   const nodes = [];
   let inCode = false, codeBuf = [], listBuf = null;
   const flushList = () => { if (listBuf) { nodes.push(listBuf); listBuf = null; } };
+  const makeInline = (tag, text) => { const n = el(tag); appendInlineMarkdown(n, text); return n; };
   for (const line of String(markdown || '').split(/\r?\n/)) {
     const trimmed = line.trim();
     if (trimmed.startsWith('```')) {
@@ -64,16 +93,16 @@ function renderMarkdownSafe(container, markdown) {
       continue;
     }
     if (inCode) { codeBuf.push(line); continue; }
-    if (!trimmed || /^<\/?(?:div|picture|source|img|br|table|thead|tbody|tr|th|td|details|summary|hr)\b/i.test(trimmed)) { flushList(); continue; }
-    const clean = trimmed.replace(/<[^>]+>/g, '').replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').trim();
-    if (!clean) { flushList(); continue; }
+    if (!trimmed || /^<\/?(?:div|picture|source|img|br|table|thead|tbody|tr|th|td|details|summary|hr)\b/i.test(trimmed) || /^!?\[!\[/.test(trimmed) || /^!\[[^\]]*\]\([^)]*\)$/.test(trimmed)) { flushList(); continue; }
+    const clean = decodeHtmlEntities(trimmed.replace(/\[!\[[^\]]*\]\([^)]*\)\]\([^)]*\)/g, '').replace(/!\[[^\]]*\]\([^)]*\)/g, '').replace(/<[^>]+>/g, ' ').replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')).replace(/\s+/g, ' ').trim();
+    if (!clean || /^![A-Za-z0-9]/.test(clean)) { flushList(); continue; }
     const h = /^(#{1,3})\s+(.+)$/.exec(clean);
     if (h) { flushList(); nodes.push(el(`h${h[1].length}`, {}, h[2].replace(/[`*_]/g, ''))); continue; }
-    if (clean.startsWith('> ')) { flushList(); nodes.push(el('blockquote', {}, clean.slice(2))); continue; }
+    if (clean.startsWith('> ')) { flushList(); nodes.push(makeInline('blockquote', clean.slice(2))); continue; }
     const li = /^[-*]\s+(.+)$/.exec(clean);
-    if (li) { if (!listBuf) listBuf = el('ul'); listBuf.append(el('li', {}, li[1])); continue; }
+    if (li) { if (!listBuf) listBuf = el('ul'); listBuf.append(makeInline('li', li[1])); continue; }
     flushList();
-    nodes.push(el('p', {}, clean));
+    nodes.push(makeInline('p', clean));
   }
   flushList();
   if (inCode && codeBuf.length) { const pre = el('pre'); pre.append(el('code', {}, codeBuf.join('\n'))); nodes.push(pre); }
@@ -128,7 +157,7 @@ function renderDocs() {
     const readBtn = el('button', { type: 'button', class: 'btn-ghost btn-sm' }, t.openDoc);
     readBtn.addEventListener('click', () => openDrawer(doc, readBtn));
     foot.append(readBtn, el('a', { href: doc.githubUrl, target: '_blank', rel: 'noopener' }, `${t.source} ↗`));
-    item.append(top, el('span', { class: 'doc-path mono' }, doc.path), el('p', { class: 'doc-summary' }, doc.summary || doc.path), foot);
+    item.append(top, el('span', { class: 'doc-path mono' }, doc.path), el('p', { class: 'doc-summary' }, sanitizeExcerpt(doc.summary || doc.path)), foot);
     return item;
   }));
 }
@@ -153,7 +182,7 @@ function render() {
       const card = el('article', { class: 'card', 'data-showcase-card': item.id });
       const media = el('div', { class: 'media-frame' });
       const title = lang === 'zh' ? item.title_zh : item.title_en;
-      const makePoster = () => el('img', { src: item.poster_url, alt: title, loading: 'lazy' });
+      const makePoster = () => el('img', { src: item.poster_url, alt: title, loading: 'eager', decoding: 'async' });
       media.append(makePoster());
       const body = el('div', { class: 'card-body' });
       const meta = el('div', { class: 'meta-row' });
