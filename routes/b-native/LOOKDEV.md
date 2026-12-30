@@ -15,7 +15,7 @@ beiming new b my-film --title 我的片子
 
 | 文件 | 是什么 |
 |---|---|
-| `sky.exr` | 实景环境图（等距柱状全景，HDR）。挑阴天或不带太阳的；带太阳的会在粗糙的表面上糊出一块块白斑，改用同一张的普通 `.jpg`（文件名跟着改）就没了，太阳本来就由 `DirectionalLight` 给 |
+| `sky.exr` | 实景环境图（等距柱状全景，HDR）。挑阴天或不带太阳、不带刺眼大灯的；带的会在粗糙的表面和影子里糊出一块块亮斑，改用同一张的普通 `.jpg`（文件名跟着改）就没了，太阳本来就由 `DirectionalLight` 给 |
 | `ground_diff.jpg`、`ground_nor.jpg`、`ground_rough.jpg` | 一套地面贴图：颜色、法线（OpenGL 方向）、粗糙度 |
 | `subject.glb`、`back.glb` | 主体模型和一件背景道具。高 1 米左右、底部在原点最省事 |
 
@@ -220,6 +220,7 @@ beiming film stills films/my-film --frames 12   # 图在 films/my-film/out/<运�
 - 要关 MSAA。参数照抄，默认参数满屏噪点；照抄后暗处相邻帧仍有细噪点。
 - 开了以后弱发光体会变黑，发光倍数要上千。
 - 单抽一帧和整片里的同一帧不完全一样（它靠前面的帧攒光），看准了以小样为准。
+- 一台相机中途跳到另一个机位（切镜），在那一帧写 `reset={f === 48}`，不然新镜头头几帧带着上一镜的光。其他参数全片写一样的，中途变会拒绝出图。
 
 ### 光线追踪
 
@@ -230,7 +231,7 @@ beiming film stills films/my-film --frames 12   # 图在 films/my-film/out/<运�
 <AntiAliasing mode="none" />
 ```
 
-- `samples` 是每帧每像素走几轮光线。1920×1080 的起手场景在 RTX 5090 上 64 约 0.15 秒一帧、颗粒明显，256 约 0.6 秒一帧。
+- `samples` 是每帧每像素走几轮光线，至少写 2；不写或写 1，视频里前几帧会攒在一起，动的东西拖影。1920×1080 的起手场景在 RTX 5090 上 64 约 0.15 秒一帧、颗粒明显，256 约 0.6 秒一帧。
 - 搭配不上的：胶片颗粒那类 `FramePass` 一加满屏噪点；`Bloom` 没有反应；`DepthOfField` 不虚；`<Instances>` 的 `at` 里各给 `color`，这些物体整个看不见（颜色写在材质上）。
 - 发光面要乘到几万以上（`.mul(300000)`）才照得亮周围。
 - 窗户采光配 `portals`（见“灯：天空照明”）。
@@ -287,7 +288,7 @@ beiming film stills films/my-film --frames 12   # 图在 films/my-film/out/<运�
 <ToneMapping mode="agx" />
 ```
 
-冷暖、饱和、暗部、暗角、色差，全写在一个 `Grade` 上（一个场景只能有一个，写两个会拒绝出图），背景跟着一起变；只写 `vignette`、`aberration` 时影调不变。换掉起手场景里的 `Grade` 那行：
+冷暖、饱和、暗部、暗角、色差，全写在一个 `Grade` 上（一个场景只能有一个，写两个会拒绝出图；两个镜头各有自己的 `<Canvas3D>`、叠化时有几帧同时在场，也算一个场景），背景跟着一起变；只写 `vignette`、`aberration` 时影调不变。换掉起手场景里的 `Grade` 那行：
 
 ```tsx
 <Grade temperature={0.12} saturation={1.2} shadows={{ lift: 0.02, gain: 0.8 }} vignette={{ intensity: 0.3, radius: 0.6 }} aberration={0.004} />

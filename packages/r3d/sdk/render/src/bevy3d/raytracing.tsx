@@ -307,8 +307,9 @@ export function SolariLighting(p: SolariLightingProps = {}) {
 export interface PathtracerProps {
   /** start the accumulation again */
   reset?: boolean;
-  /** how many times a render draws each frame, each draw one more sample a pixel, the last kept (1 by default): 256 or
-   * more converges a reference still. Its accumulation starts afresh each frame, so a moved part isn't smeared */
+  /** how many times a render draws each frame, each draw one more sample a pixel, the last kept: 256 or more converges a
+   * reference still. From 2 its accumulation starts afresh each frame, so a moved part isn't smeared; at 1 (the default)
+   * a video's frames add up while the view holds still, and what moves leaves a trail */
   samples?: number;
   /** whether its rays walk the fog volumes, scattering in the air (true by default); false for a frame without the
    * air */

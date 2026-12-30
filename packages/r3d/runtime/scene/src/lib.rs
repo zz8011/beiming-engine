@@ -199,16 +199,30 @@ pub fn carries_state(scene: &[Node3]) -> bool {
     scene.iter().any(|n| (&*n.kind == "Compute" && n.props.get("shader").is_some_and(|s| s.get("file").is_some() || s.get("buffers").and_then(Value::as_object).is_some_and(|b| !b.is_empty()))) || (&*n.kind == "PerspectiveCamera" && n.props.get("target").is_some_and(Value::is_string)) || carries_state(&n.kids))
 }
 
+/// What a camera's component asks of the ray-traced lighting (SolariLighting and its settings), which is set up once for
+/// a whole render; its `reset` is a frame's own (a cut starts the light's history again). The path tracer isn't it.
+fn traced_lighting(c: &Value) -> Option<String> {
+    let t = c.get("type").and_then(Value::as_str)?.to_ascii_lowercase();
+    if !t.contains("solari") || t.contains("pathtracer") {
+        return None;
+    }
+    let mut c = c.clone();
+    if let Some(v) = c.get_mut("value").and_then(Value::as_object_mut) {
+        v.remove("reset");
+    }
+    Some(c.to_string())
+}
+
 /// What a render can't do with these frames' parts, said before anything is drawn: which component, which frame, and
 /// how to write it instead.
 pub fn refusals<'a>(frames: impl Iterator<Item = (i64, &'a [Item])>) -> Result<(), String> {
-    let solari = |its: &[Item]| -> String { its.iter().filter(|i| i.kind == "camera").flat_map(|i| i.props.get("components").and_then(Value::as_array).into_iter().flatten()).filter(|c| c.get("type").and_then(Value::as_str).is_some_and(|t| t.to_ascii_lowercase().contains("solari"))).map(Value::to_string).collect() };
+    let solari = |its: &[Item]| -> String { its.iter().filter(|i| i.kind == "camera").flat_map(|i| i.props.get("components").and_then(Value::as_array).into_iter().flatten()).filter_map(traced_lighting).collect() };
     let mut first: Option<String> = None;
     let mut resources: std::collections::BTreeSet<String> = Default::default();
     let mut sources: std::collections::BTreeSet<String> = Default::default();
     for (f, its) in frames {
         if its.iter().filter(|i| i.kind == "grade").count() > 1 {
-            return Err(format!("Grade: two of them on frame {f}, and only one would take; write them as one <Grade> with all their props"));
+            return Err(format!("Grade: two of them on frame {f}, and only one would take; write them as one <Grade> with all their props (two <Canvas3D> on one frame are one scene, so shots that overlap in a cross-fade count together: fade inside one <Canvas3D>, or don't let them overlap)"));
         }
         let now = solari(its);
         if first.get_or_insert_with(|| now.clone()) != &now {
@@ -250,7 +264,7 @@ pub fn opening_only(its: &[Item]) -> String {
             "surface_shader" => format!("surface_shader {}", p("shader")),
             "grass" => format!("grass {}", p("spec")),
             "resource" => format!("resource {}", p("type")),
-            "camera" => i.props.get("components").and_then(Value::as_array).into_iter().flatten().filter_map(|c| c.get("type").and_then(Value::as_str).map(|t| if t.to_ascii_lowercase().contains("solari") { c.to_string() } else { t.to_string() })).collect::<Vec<_>>().join(" "),
+            "camera" => i.props.get("components").and_then(Value::as_array).into_iter().flatten().filter_map(|c| traced_lighting(c).or_else(|| Some(c.get("type")?.as_str()?.to_string()))).collect::<Vec<_>>().join(" "),
             _ => return None,
         })
     }).filter(|s| !s.is_empty()).collect();
@@ -420,6 +434,21 @@ mod mid_film {
         let grade = node("Grade", json!({}), vec![]);
         let its = items_of(&[grade.clone(), grade]);
         assert!(refusals(std::iter::once((7, &its[..]))).unwrap_err().contains("frame 7"));
+    }
+
+    #[test]
+    fn traced_lighting_holds_for_a_whole_render_but_its_reset_and_the_path_tracer_are_a_frame_s_own() {
+        let cam = |c: Vec<(&str, Value)>| items_of(&[node("PerspectiveCamera", json!({}), c.into_iter().map(|(t, v)| node("BevyComponent", json!({"type": t, "value": v}), vec![])).collect())]);
+        let said = |a: Vec<Item>, b: Vec<Item>| (refusals([(5, &a[..]), (6, &b[..])].into_iter()).err().unwrap_or_default(), opening_only(&a) == opening_only(&b));
+        let (light, path) = ("bevy_solari::realtime::SolariLighting", "bevy_solari::pathtracer::Pathtracer");
+        assert_eq!(said(cam(vec![(light, json!({"max_bounces": 3, "reset": false}))]), cam(vec![(light, json!({"max_bounces": 3, "reset": true}))])), (String::new(), true));
+        assert_eq!(said(cam(vec![(path, json!({"reset": false}))]), cam(vec![(path, json!({"reset": true}))])), (String::new(), true));
+        assert_eq!(said(cam(vec![]), cam(vec![(path, json!({"reset": false}))])), (String::new(), false));
+        for other in [cam(vec![]), cam(vec![(light, json!({"max_bounces": 1}))])] {
+            assert!(said(cam(vec![(light, json!({"max_bounces": 3}))]), other).0.starts_with("SolariLighting: it comes, goes or changes on frame 6"));
+        }
+        let set = items_of(&[node("BevyResource", json!({"type": "R", "value": 1}), vec![])]);
+        assert!(refusals([(0, &set[..]), (4, &[][..])].into_iter()).unwrap_err().contains("BevyResource R: it's gone on frame 4"));
     }
 
     #[test]

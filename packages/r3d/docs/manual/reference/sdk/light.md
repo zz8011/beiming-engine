@@ -127,7 +127,7 @@ view holds still. For stills to check a look against, not for motion. Same GPU n
 | Prop | Type | What it does |
 | --- | --- | --- |
 | `reset` | `boolean` | start the accumulation again |
-| `samples` | `number` | how many times a render draws each frame, each draw one more sample a pixel, the last kept (1 by default): 256 or more converges a reference still. Its accumulation starts afresh each frame, so a moved part isn't smeared |
+| `samples` | `number` | how many times a render draws each frame, each draw one more sample a pixel, the last kept: 256 or more converges a reference still. From 2 its accumulation starts afresh each frame, so a moved part isn't smeared; at 1 (the default) a video's frames add up while the view holds still, and what moves leaves a trail |
 | `media` | `boolean` | whether its rays walk the fog volumes, scattering in the air (true by default); false for a frame without the air |
 
 ### `PointLight`
