@@ -1,0 +1,1 @@
+- CI `env-smoke` 提速：`tools/smoke-packed-packages.mjs` 新增无损分片参数 `--part c-final|c-previs|cli-abd-mcp`（不传参数仍默认跑全量，非法值立即 fail-closed 退出码 2），`.github/workflows/ci.yml` 的 `env-smoke-matrix` 在 Linux / Windows 各并行扇出 3 路（Windows 增加托管机 Defender 实时扫描排除），`env-smoke` 汇总门保持检查名不变并经 `gate-legs.mjs` 逐路核验全部 6 路结果。
