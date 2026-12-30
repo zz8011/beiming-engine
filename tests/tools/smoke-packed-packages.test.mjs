@@ -534,6 +534,8 @@ test('installSmoke 分片 parity：所有分片并集与全量阶段严格 1:1 �
   const src = readFileSync(CLI, 'utf8');
   const referenced = [...new Set([...src.matchAll(/phaseSet\.has\('([^']+)'\)/g)].map((m) => m[1]))].sort();
   assert.deepEqual(referenced, [...INSTALL_SMOKE_PHASES].sort(), '源码 phaseSet.has 引用必须与 INSTALL_SMOKE_PHASES 逐项一致');
+  // c-final 分片只豁免 animatic、不双豁免 look,animatic（避免切入 direct=true 破坏正常看片流程语义）
+  assert.doesNotMatch(src, /'waive',\s*'look,animatic'/, 'c-final 不得同时豁免 look,animatic 切入 direct 模式');
 });
 
 test('负例（Fail-Closed）：非法 --part、空 --part、原型键与未带 --install 的 --part 一律非零退出（exit 2）', () => {

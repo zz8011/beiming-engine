@@ -699,10 +699,13 @@ async function makeFilms({ step, said, beiming, dir, phaseSet }) {
       await ok('C 路线新建', ['new', 'c', 'smoke-c', '--title', title]);
       smokeCCreated = true;
       writeUp(film('smoke-c'));
-      // 分片独立直出正式版时通过正式 CLI 记录样张与小样豁免；look 与 animatic 的完整流转由 c-previs 分片实测
-      await ok('记下样张与小样的分片豁免', [
-        'film', 'review', 'waive', 'look,animatic', 'films/smoke-c',
-        '--reason', '装包测试分片并行：样张与小样由 c-previs 分片独立实测',
+      // 保留正常看片流程（approve look + 仅豁免 animatic，避免双豁免切入 direct=true 跳过 watch 语义）；
+      // 完整 animatic 与拒出防线由 c-previs 分片独立实测
+      await ok('C 路线出样张', ['film', 'stills', 'films/smoke-c']);
+      await ok('记下样张的认可', ['film', 'review', 'approve', 'look', 'films/smoke-c', '--quote', '装包测试：颜色可以', '--source', '装包测试', '--reviewer', '装包测试']);
+      await ok('记下小样的分片豁免', [
+        'film', 'review', 'waive', 'animatic', 'films/smoke-c',
+        '--reason', '装包测试分片并行：小样与两遍答卷由 c-previs 分片独立实测',
         '--quote', '装包测试：分片直接出正式版',
         '--source', '装包测试',
         '--reviewer', '装包测试',
