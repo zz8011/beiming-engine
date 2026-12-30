@@ -91,7 +91,8 @@ test('一步没做成：最后那句总结说的是原因，不是跟在后面�
     await assert.rejects(exec(process.execPath, say(s), { quiet: true, label: '出图' }), { message: '出图 失败（退出码 4）：没有字体能画「试」' });
   }
   await assert.rejects(exec(process.execPath, ['-e', "throw new Error('palette.json 里没有 sky')"], { quiet: true, label: '出图' }), { message: '出图 失败（退出码 1）：Error: palette.json 里没有 sky' });
-  await assert.rejects(exec(process.execPath, ['-e', "require('fs').readFileSync('/没有/palette.json')"], { quiet: true, label: '出图' }), { message: "出图 失败（退出码 1）：Error: ENOENT: no such file or directory, open '/没有/palette.json'" });
+  const missing = path.resolve('/没有/palette.json'); // Windows 上前面带盘符
+  await assert.rejects(exec(process.execPath, ['-e', `require('fs').readFileSync(${JSON.stringify(missing)})`], { quiet: true, label: '出图' }), { message: `出图 失败（退出码 1）：Error: ENOENT: no such file or directory, open '${missing}'` });
   await assert.rejects(exec(process.execPath, ['-e', "try { JSON.parse('{x') } catch (e) { console.error(e) } console.error('找不到旁白'); process.exit(1)"], { quiet: true, label: '混音' }), /：SyntaxError: .*；找不到旁白$/, '接住了一个错、最后因为别的事退出：两句都说');
   await assert.rejects(exec(process.execPath, say('[vost#0:0/libx264] Error while opening encoder - maybe incorrect width or height\n[out#0/mp4] Nothing was written into output file\nConversion failed!'), { quiet: true, label: '编码' }), /：\[vost#0:0\/libx264\] Error while opening encoder/);
 });
