@@ -1022,6 +1022,24 @@
       ]
     },
     {
+      "name": "BEIMING_R3D_MEDIA",
+      "group": "B 路线（北冥原生 · BNE）",
+      "purpose": "渲染程序的编解码后端；native.mjs 固定设为 ffmpeg（libx264 编码、FFmpeg 解码），环境里写的值不生效",
+      "default": "ffmpeg（由 native.mjs 固定）",
+      "readBy": [
+        "engine/render/native.mjs"
+      ]
+    },
+    {
+      "name": "BEIMING_R3D_NV",
+      "group": "B 路线（北冥原生 · BNE）",
+      "purpose": "渲染程序改用 NVENC 的开关；native.mjs 启动渲染程序前删掉它，出片固定用 libx264",
+      "default": "不设（native.mjs 会删掉）",
+      "readBy": [
+        "engine/render/native.mjs"
+      ]
+    },
+    {
       "name": "CARGO_TARGET_DIR",
       "group": "B 路线（北冥原生 · BNE）",
       "purpose": "Cargo 编译缓存目录；engine/native/runtime.mjs build 未传 --target-dir 时读取，未设则落到仓库外缓存 <缓存>/beiming/r3d/target",

@@ -3,7 +3,7 @@
 //         推算总时长、成片体积与渲染时要的磁盘；可用空间不够 1.5 倍余量时退出码 3）。画幅、帧率、路数与出片（build）同一口径。
 //   A / C 离屏 WebGPU（backend = webgpu 默认或显式 --renderer offscreen，与 build 共用 resolveRenderer）：转调 engine/offscreen/cli.mjs render 试渲少量样本帧，
 //         推算整片耗时、成片体积、所需磁盘与 GPU 适配器，与实际出片路径保持一致。
-//   B 原生运行时没有估算接口：直接说明（用法错误），建议先出 --quality draft 的预演看耗时。
+//   B 原生运行时没有估算接口：直接说明（用法错误），建议先出一遍预演看耗时。
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';

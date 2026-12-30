@@ -3,7 +3,7 @@
 //   preflight  node engine/render/native.mjs <作品> --check-only   运行时版本、工具与素材齐全；不启动 GPU
 //   native     node engine/render/native.mjs <作品> --run-dir <运行目录>/native --json --skip-qa --no-web   原生母版（画面逐位复制原生编码，
 //              声音按 BS.1770 线性增益编 AAC）；网页版、AIGC 标识、联系表、机器 QA 由编排器的交付步骤统一做。
-//              预演用 --quality draft 出 animatic.mp4。实测设备、图形后端、编码器取 native/run.json。
+//              预演的画幅和压法都和母版一样，成片叫 animatic.mp4。实测设备、图形后端、编码器取 native/run.json。
 // B 的画幅与帧率来自 film.json（native.mjs 与 film.tsx 都读它），档位不一致时拒绝（退出码 4），不偷偷改画面尺寸。
 // 渲染程序先认 R3D_BIN，没设就找 beiming install r3d（装包和 beiming setup 时也会自动跑）装在默认缓存里的那份；都没有或已过期时一行中文指引 + 退出码 3。
 import fs from 'node:fs';
@@ -12,6 +12,7 @@ import { EXIT } from './exit.mjs';
 import { ROOT } from './repo.mjs';
 import { addUsageRecord } from './session.mjs';
 import { BUILD_HINT, REINSTALL_HINT, discoverCachedRuntime } from '../../../engine/native/runtime.mjs';
+import { hashAsset } from '../../../engine/native/film.mjs';
 
 const NATIVE = path.join(ROOT, 'engine/render/native.mjs');
 const PREPARE = path.join(ROOT, 'engine/native/prepare.mjs');
@@ -117,11 +118,12 @@ export const prepare = {
     });
   },
   // 产物在作品的 media/（不在运行目录）：缓存只记哈希，命中条件是 media/prepared.json 列的每个文件都还在且哈希不变
-  cacheHit(ctx, key) {
+  async cacheHit(ctx, key) {
     const m = readJson(path.join(ctx.outRoot, 'cache', 'prepare', key, 'manifest.json'));
     const p = readJson(path.join(ctx.film.dir, 'media', 'prepared.json'));
     if (!m || !p?.assets || JSON.stringify(m.assets) !== JSON.stringify(p.assets)) return null;
-    for (const [f, h] of Object.entries(p.assets)) { const fp = path.join(ctx.film.dir, 'media', f); if (!fs.existsSync(fp) || ctx.fileHash(fp) !== h) return null; }
+    // 和 prepare 记哈希用同一个函数：序列帧在记录里是一个文件夹
+    for (const [f, h] of Object.entries(p.assets)) { const fp = path.join(ctx.film.dir, 'media', f); if (!fs.existsSync(fp) || await hashAsset(fp) !== h) return null; }
     return { runId: m.runId };
   },
   cacheStore(ctx, key) {
@@ -155,10 +157,10 @@ function nativeStep({ kind }) {
   const draft = kind === 'animatic';
   const outName = draft ? 'animatic.mp4' : 'master.mp4';
   return {
-    id: 'native', title: draft ? '原生预演（--quality draft）' : '原生渲染与母版（native.mjs）',
+    id: 'native', title: draft ? '原生预演' : '原生渲染与母版（native.mjs）',
     key: ctx => ctx.hashJson({
       step: `native@2:${kind}`, film: ctx.hashTree(ctx.film.dir, { exclude: FILM_EXCLUDE, film: true }), native: ctx.hashTree(path.join(ROOT, 'engine/native')),
-      entry: ctx.fileHash(NATIVE), quality: draft ? 'draft' : 'master', r3d: (ctx.r3d || {}).version || null, sourceTree: (ctx.r3d || {}).sourceTree || null,
+      entry: ctx.fileHash(NATIVE), r3d: (ctx.r3d || {}).version || null, sourceTree: (ctx.r3d || {}).sourceTree || null,
       binarySha256: (ctx.r3d || {}).binarySha256 || null,
       backend: process.env.WGPU_BACKEND || null, platform: `${process.platform}-${process.arch}`,
     }),
@@ -169,7 +171,7 @@ function nativeStep({ kind }) {
       // 显卡秒：原生渲染器把用量定稿（或 unmetered）写进 native/run.json，起进程前先登记
       addUsageRecord(ctx, path.join(nd, 'run.json'));
       // 原生入口自己的网页版与机器 QA 交给编排器的交付步骤（网页版、AIGC 标识、联系表、QA 门四条路线同一套）
-      const args = [NATIVE, ctx.film.dir, '--run-dir', nd, '--json', '--skip-qa', '--no-web', '--quality', draft ? 'draft' : 'master'];
+      const args = [NATIVE, ctx.film.dir, '--run-dir', nd, '--json', '--skip-qa', '--no-web'];
       if (ctx.opts.timeout) args.push('--timeout', String(ctx.opts.timeout));
       await ctx.exec(process.execPath, args, { label: draft ? '原生预演' : '原生渲染', env: ctx.env, timeoutSec: ctx.opts.timeout || Math.round(300 + ctx.frames * 2), stallSec: ctx.opts.stall || 600, ipcStop: true });
       const src = path.join(nd, 'master.mp4');

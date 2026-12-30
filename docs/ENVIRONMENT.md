@@ -237,6 +237,8 @@ doctor 的 `env.vars` 一项会列出当前生效的变量，并提示 `BEIMING_
 | `BEIMING_SKIP_R3D_INSTALL` | B 路线 | 设为 `1` / `true` 时，npm `postinstall` 和 `beiming setup` 跳过自动拉取预编译 `beiming-r3d`（不影响之后手动执行 `beiming install r3d`） | 不设 |
 | `BEIMING_R3D_AUDIO_MUTE` | B 路线 | 原生运行时静音开关；`native.mjs` 默认传 `1` 使渲染与测试保持静音，设 `0` 取消静音 | `1`（由 `native.mjs` 补全） |
 | `BEIMING_R3D_GOAL_RENDER` | B 路线 | 原生渲染结束后的目标检查开关；`native.mjs` 渲染无声中间视频 `native.mp4` 时设为 `0`，成片检查由 `beiming-r3d floor` 单独执行 | `0`（由 `native.mjs` 设置） |
+| `BEIMING_R3D_MEDIA` | B 路线 | 渲染程序的编解码后端；`native.mjs` 固定设为 `ffmpeg`（libx264 编码、FFmpeg 解码），环境里写的值不生效 | `ffmpeg`（由 `native.mjs` 固定） |
+| `BEIMING_R3D_NV` | B 路线 | 渲染程序改用 NVENC 的开关；`native.mjs` 启动渲染程序前删掉它 | 不设 |
 | `CARGO_TARGET_DIR` | B 路线（Cargo） | `node engine/native/runtime.mjs build` 的 Cargo 编译缓存目录（`--target-dir` 优先）；默认落仓库外缓存 | `<缓存>/beiming/r3d/target` |
 | `BNE_ALLOW_VERSION` | B 路线 | 临时放行光追外部后端 rt 与外置网格整备工具 cond 的未验证版本（B 路线原生运行时已改用源码树锁，不读取此变量） | 不设 |
 | `BNE_RT_BIN` | B 路线 | 光追外部后端 rt（实验）的渲染器可执行文件的完整路径；渲染器不随仓库分发，版本与哈希按 `engine/native/rt.lock.json` 核对 | 不设（只有用 `npm run b:rt` 时需要） |

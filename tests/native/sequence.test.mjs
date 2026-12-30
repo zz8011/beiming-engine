@@ -2,13 +2,15 @@
 // 打开页面失败时静态服务必须关闭以免挂住进程。使用测试夹具页面与无头浏览器（BEIMING_GPU=software-ok）。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { browserOk } from '../ci/browser.mjs';
 import { EXIT } from '../../engine/native/cli.mjs';
+import { makeSequence } from '../../engine/native/sequence.mjs';
+import { fsRetryRm } from '../../core/foundation/atomic-fs.mjs';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const ENTRY = fileURLToPath(new URL('../../engine/native/sequence.mjs', import.meta.url));
@@ -306,4 +308,21 @@ console.log(JSON.stringify({ firstErr, mid, end: globalThis.__SEQ_REUSE_STATE__,
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('图片目录：PNG 原样拷过去，JPG 转成 PNG，按文件名排序', { skip: !hasFFmpeg && '没有 FFmpeg', timeout: 30000 }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bne-seq-dir-'));
+  try {
+    const src = join(dir, 'src');
+    mkdirSync(src);
+    // compression_level 0：重新编码过的话字节一定不一样
+    for (const [name, extra] of [['a.png', ['-compression_level', '0']], ['b.jpg', []]]) {
+      assert.equal(spawnSync(ff, ['-loglevel', 'error', '-f', 'lavfi', '-i', 'color=c=red:s=32x16', '-frames:v', '1', ...extra, join(src, name)], { timeout: 10000 }).status, 0);
+    }
+    const sheet = await makeSequence({ kind: 'frames', src, out: join(dir, 'out'), output: 'frames' });
+    assert.equal(sheet.frames, 2);
+    assert.deepEqual(sheet.size, [32, 16]);
+    assert.ok(readFileSync(join(dir, 'out', '000000.png')).equals(readFileSync(join(src, 'a.png'))));
+    assert.equal(readFileSync(join(dir, 'out', '000001.png')).subarray(1, 4).toString(), 'PNG');
+  } finally { await fsRetryRm(dir, { recursive: true, force: true }); }
 });

@@ -23,13 +23,13 @@
 //
 // 限制：图集最长边不超过 8192 像素（常见 GPU 纹理上限），超了就报错让你缩小 cell 或减少帧数；整张图集一次进显存，
 // 所以它适合几秒的小窗口 / 屏幕 / 贴图动画；更长或全画幅的叠层用 output: "frames"。
-import { copyFile, mkdtemp, mkdir, readdir, rm, writeFile, readFile, rename } from 'node:fs/promises';
+import { copyFile, mkdtemp, mkdir, open, readdir, rm, writeFile, readFile, rename } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { tmpdir } from 'node:os';
+import { availableParallelism, tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { EXIT, bind, exitWith, fail, log, onCleanup, offCleanup, runQuick } from './cli.mjs';
+import { EXIT, bind, exitWith, fail, log, onCleanup, offCleanup, runQuick, spawnStream } from './cli.mjs';
 import { defineCommand, isMain, runCli } from '../../core/foundation/cli.mjs';
 import { ffmpegBins } from '../../core/foundation/config.mjs';
 
@@ -41,6 +41,20 @@ const ffmpeg = () => ffmpegBins(process.env).ffmpeg;
 function run(args, timeoutMs = 600000) {
   const p = runQuick(ffmpeg(), ['-hide_banner', '-loglevel', 'error', '-nostdin', '-y', ...args], { timeoutMs, label: 'FFmpeg' });
   if (p.status !== 0) throw fail(EXIT.FAIL, 'ffmpeg', `FFmpeg 失败：${p.stderr.trim().slice(0, 400)}`);
+}
+// 逐张转图要各起一次 FFmpeg，几百张时几张同时转
+async function convert(pairs, filters = []) {
+  const n = Math.min(8, availableParallelism());
+  for (let i = 0; i < pairs.length; i += n) {
+    await Promise.all(pairs.slice(i, i + n).map(async ([from, to]) => {
+      const p = await spawnStream(ffmpeg(), ['-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-i', from, ...filters, to], { timeoutMs: 600000, quiet: true, label: 'FFmpeg' });
+      if (p.code !== 0) throw fail(EXIT.FAIL, 'ffmpeg', `FFmpeg 失败：${p.stderr.trim().slice(0, 400)}`);
+    }));
+  }
+}
+async function isPng(file) {
+  const h = await open(file);
+  try { return (await h.read(Buffer.alloc(8), 0, 8, 0)).buffer.toString('hex') === '89504e470d0a1a0a'; } finally { await h.close(); }
 }
 const pair = (s, name) => { const m = /^(\d+)x(\d+)$/.exec(String(s)); if (!m) throw fail(EXIT.USAGE, 'bad-value', `${name} 要写成 WxH：${s}`); return [+m[1], +m[2]]; };
 
@@ -116,7 +130,13 @@ async function dirFrames(src, tmp) {
   if (!existsSync(src)) throw fail(EXIT.ENV, 'missing-input', `找不到图片目录 ${src}`);
   const files = (await readdir(src)).filter(f => /\.(png|jpe?g|webp)$/i.test(f)).sort();
   if (!files.length) throw fail(EXIT.ENV, 'missing-input', `${src} 里没有图片`);
-  files.forEach((f, i) => run(['-i', join(src, f), join(tmp, `f${String(i).padStart(5, '0')}.png`)]));
+  const rest = [];
+  for (const [i, f] of files.entries()) {
+    const from = join(src, f), to = join(tmp, `f${String(i).padStart(5, '0')}.png`);
+    if (await isPng(from)) await copyFile(from, to);
+    else rest.push([from, to]);
+  }
+  await convert(rest);
 }
 
 export async function makeSequence({ kind, src, from = 0, until, fps = 12, size = [1920, 1080], cell, out, query = '', output = 'atlas', alpha = false, crop, frameTimeoutMs = 30000 }) {
@@ -138,11 +158,9 @@ export async function makeSequence({ kind, src, from = 0, until, fps = 12, size 
       const dir = resolve(out), staging = `${dir}.part`;
       await rm(staging, { recursive: true, force: true });
       await mkdir(staging, { recursive: true });
-      for (let i = 0; i < n; i++) {
-        const name = `${String(i).padStart(6, '0')}.png`;
-        if (cell) run(['-i', join(tmp, list[i]), '-vf', `scale=${cell[0]}:${cell[1]}:flags=lanczos,format=rgba`, join(staging, name)]);
-        else await copyFile(join(tmp, list[i]), join(staging, name));   // 临时目录可能在另一个卷上，不能 rename
-      }
+      const pairs = list.map((f, i) => [join(tmp, f), join(staging, `${String(i).padStart(6, '0')}.png`)]);
+      if (cell) await convert(pairs, ['-vf', `scale=${cell[0]}:${cell[1]}:flags=lanczos,format=rgba`]);
+      else for (const [from, to] of pairs) await copyFile(from, to);   // 临时目录可能在另一个卷上，不能 rename
       await rm(dir, { recursive: true, force: true });
       await rename(staging, dir);
       const first = runQuick(ffmpegBins(process.env).ffprobe, ['-v', 'error', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', join(dir, '000000.png')], { label: 'ffprobe' }).stdout.trim().split(',').map(Number);

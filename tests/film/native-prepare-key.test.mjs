@@ -2,10 +2,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { prepare as prepareStep } from '../../tools/film/lib/native-steps.mjs';
+import { hashAsset } from '../../engine/native/film.mjs';
+import { fsRetryRm } from '../../core/foundation/atomic-fs.mjs';
 
 const pipe = '| weld()';
 
@@ -29,4 +31,18 @@ test('出片的素材准备缓存：用了整备的作品换工具后键值改�
   assert.ok(!Object.hasOwn(keyOf(true, { BNE_COND_BIN: join(dir, 'missing') }), 'cond'));
   // 误填成目录时不在算键值这一步报错，留给素材准备去报「工具不可用」。
   assert.ok(!Object.hasOwn(keyOf(true, { BNE_COND_BIN: dir }), 'cond'));
+});
+
+test('出片的素材准备缓存：序列帧记的是一个文件夹，第二次照样命中，换掉一张就重做', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'bne-prepare-hit-'));
+  t.after(() => fsRetryRm(dir, { recursive: true, force: true }));
+  const plate = join(dir, 'media', 'plate');
+  mkdirSync(plate, { recursive: true });
+  writeFileSync(join(plate, '000000.png'), '一');
+  writeFileSync(join(dir, 'media', 'prepared.json'), JSON.stringify({ assets: { plate: await hashAsset(plate) } }));
+  const ctx = { film: { dir }, outRoot: join(dir, 'out'), run: { id: 'r1' } };
+  prepareStep.cacheStore(ctx, 'k');
+  assert.deepEqual(await prepareStep.cacheHit(ctx, 'k'), { runId: 'r1' });
+  writeFileSync(join(plate, '000000.png'), '二');
+  assert.equal(await prepareStep.cacheHit(ctx, 'k'), null);
 });
