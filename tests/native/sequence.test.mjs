@@ -9,7 +9,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { browserOk } from '../ci/browser.mjs';
 import { EXIT } from '../../engine/native/cli.mjs';
-import { makeSequence } from '../../engine/native/sequence.mjs';
+import { checkImage, makeSequence } from '../../engine/native/sequence.mjs';
 import { fsRetryRm } from '../../core/foundation/atomic-fs.mjs';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
@@ -333,5 +333,13 @@ test('图片目录：PNG 原样拷过去，JPG 转成 PNG，按文件名排序',
     assert.ok(readFileSync(join(dir, 'named-out', '000000.png')).equals(whole), 'f_2 要排在 f_10 前面');
     writeFileSync(join(named, 'f_3.png'), whole.subarray(0, whole.length >> 1));
     await assert.rejects(makeSequence({ kind: 'frames', src: named, out: join(dir, 'broken'), output: 'frames' }), /FFmpeg 读不了 f_3\.png/);
+    await assert.rejects(makeSequence({ kind: 'frames', src: named, out: join(dir, 'broken.png'), cell: [32, 16] }), /FFmpeg 读不了 f_3\.png/, '拼成一张大图的也一样');
+    const jpg = join(dir, 'half.jpg');
+    assert.equal(spawnSync(ff, ['-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc=s=320x240', '-frames:v', '1', jpg], { timeout: 10000 }).status, 0);
+    await checkImage(jpg);
+    await checkImage(join(src, 'a.png'));
+    writeFileSync(jpg, readFileSync(jpg).subarray(0, 3000));
+    await assert.rejects(checkImage(jpg), /FFmpeg 读不了 half\.jpg/);
+    await assert.rejects(checkImage(join(named, 'f_3.png')), /FFmpeg 读不了 f_3\.png/);
   } finally { await fsRetryRm(dir, { recursive: true, force: true }); }
 });

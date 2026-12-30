@@ -47,7 +47,7 @@ async function convert(pairs, filters = []) {
   const n = Math.min(8, availableParallelism());
   for (let i = 0; i < pairs.length; i += n) {
     await Promise.all(pairs.slice(i, i + n).map(async ([from, to]) => {
-      const p = await spawnStream(ffmpeg(), ['-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-i', from, ...filters, to], { timeoutMs: 600000, quiet: true, label: 'FFmpeg' });
+      const p = await spawnStream(ffmpeg(), ['-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-err_detect', 'explode', '-i', from, ...filters, to], { timeoutMs: 600000, quiet: true, label: 'FFmpeg' });
       if (p.code !== 0) throw fail(EXIT.FAIL, 'ffmpeg', `FFmpeg 读不了 ${basename(from)}：${p.stderr.trim().slice(0, 400)}`, '多半是这张图没写完或坏了：重新导出它再来');
     }));
   }
@@ -59,6 +59,10 @@ async function wholePng(file) {
     const { size } = await h.stat();
     return size > 20 && await at(8, 0) === '89504e470d0a1a0a' && await at(12, size - 12) === '0000000049454e44ae426082';
   } finally { await h.close(); }
+}
+/** 现成的一张图原样拿来用之前：没写完、坏了的停下来说是哪一张 */
+export async function checkImage(file) {
+  if (/\.(png|jpe?g)$/i.test(file) && !await wholePng(file)) await convert([[file, '-']], ['-f', 'null']);
 }
 const pair = (s, name) => { const m = /^(\d+)x(\d+)$/.exec(String(s)); if (!m) throw fail(EXIT.USAGE, 'bad-value', `${name} 要写成 WxH：${s}`); return [+m[1], +m[2]]; };
 

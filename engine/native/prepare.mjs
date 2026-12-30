@@ -38,7 +38,7 @@ import { readFilmSpec, hashAsset } from './film.mjs';
 import { checkProductNames, exportModels, isGenerated } from './bridge/export.mjs';
 import { validateGLB } from './bridge/validate.mjs';
 import { runCond } from './cond-cli.mjs';
-import { makeSequence } from './sequence.mjs';
+import { checkImage, makeSequence } from './sequence.mjs';
 import { applyEdge } from './edge.mjs';
 
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -82,6 +82,7 @@ export async function prepare(dir, { only = null, preview = false, timeout = nul
   if (want('images')) for (const im of N.images || []) {
     const to = resolve(media, name(im.to)), from = need(resolve(dir, im.from), '图片');
     await mkdir(dirname(to), { recursive: true });
+    await checkImage(from);
     await recordInput(from);
     if (im.edge || im.crop || im.flip) {
       await applyEdge(from, to, im.edge, { crop: im.crop, flip: Boolean(im.flip) });
