@@ -23,20 +23,21 @@ function leg(part, { only, skip, extra_args, extra_only, ...extra } = {}) {
   };
 }
 
-// unit-matrix（托管 ubuntu-24.04，Node 22，不装浏览器与 FFmpeg）：
-//   - tests-beiming 合并原 tests-audio（--kind node）一起跑，减少一路轻量片；
-//   - tests-media 跑 env / beiming-bench / film；
-//   - tests-ci 单独把 ci 域拆出来；
-//   - 原 tests-rest（实测 457s）按 LPT 均衡拆为两片：
-//     * tests-rest-a 跑 engine / offscreen（约 224s，浅克隆 fetch-depth: 1）；
-//     * tests-rest-b 兜底其余各域（约 233s，保留 --skip 兜底与 fetch-depth: 0 覆盖 tools/golden）；
+// unit-matrix（托管 ubuntu-24.04，Node 22，不装浏览器与 FFmpeg，Run 52675913968 LPT 重平衡）：
+//   - tests-beiming-a/b/c 按 splitBeiming 三分 beiming:node（原单片 302s → 每片 ~100s）；
+//   - tests-media 跑 env / beiming-bench / film（~180s）；
+//   - tests-ci 合并 ci 与 audio（--kind node，~55s）；
+//   - tests-rest-a 跑 engine / offscreen（~156s，浅克隆 fetch-depth: 1）；
+//   - 原 tests-rest-b（实测 363s）按 LPT 拆出 tests-rest-c [core,comp,native,paint,c-style,qa,render,production,style ~179s]，
+//     tests-rest-b 保留 --skip 兜底与 fetch-depth: 0 覆盖 tools/golden（~200s）；
 //   - Python 3.12 音频文件仍由 render (tests-audio-a/b) 与 windows-paths (tests-audio-py-a/b/c) 双平台 100% 覆盖。
 export const UNIT_LEGS = [
-  leg('tests-beiming', { only: ['beiming', 'audio'], extra_args: '--kind node' }),
+  ...['a', 'b', 'c'].map(shard => leg(`tests-beiming-${shard}`, { only: ['beiming'], shard, shard_domain: 'beiming' })),
   leg('tests-media', { only: ['env', 'beiming-bench', 'film'] }),
-  leg('tests-ci', { only: ['ci'] }),
+  leg('tests-ci', { only: ['ci', 'audio'], extra_args: '--kind node' }),
   leg('tests-rest-a', { only: ['engine', 'offscreen'] }),
-  leg('tests-rest-b', { skip: ['beiming', 'audio', 'env', 'beiming-bench', 'film', 'ci', 'engine', 'offscreen'] }),
+  leg('tests-rest-c', { only: ['core', 'comp', 'native', 'paint', 'c-style', 'qa', 'render', 'production', 'style'] }),
+  leg('tests-rest-b', { skip: ['beiming', 'audio', 'env', 'beiming-bench', 'film', 'ci', 'engine', 'offscreen', 'core', 'comp', 'native', 'paint', 'c-style', 'qa', 'render', 'production', 'style'] }),
 ];
 
 // Run 49094980266：ci 独占 251s（pre-push-snapshot 244s + pre-push-policy 203s 同机争抢），其余 13 域合计 103s。
@@ -69,11 +70,11 @@ export const RENDER_LEGS = [
 ];
 
 // render 矩阵的运行器路由常量：默认托管 ubuntu-24.04；ENABLE_ISOLATED_CI_RUNNERS=true 时全部 12 路走隔离自托管容器；
-// ENABLE_ISOLATED_CI_RUNNERS=hybrid 时仅将 4 路无 cc 依赖且吃浏览器/FFmpeg 预装缓存的作业路由到自托管容器，
-// 其余 8 路（含带 cc 依赖的 tests-beiming-b/c、tests-audio-b 与 tests-rest-a/b）留在免费托管 ubuntu-24.04，实现混合并发零降质。
+// ENABLE_ISOLATED_CI_RUNNERS=hybrid 时将 5 路无 cc 依赖且最吃浏览器/FFmpeg 预装缓存的重型作业路由到 5 槽 ci-isolated-cpu 自托管池（满槽零排队），
+// 其余 7 路（含带 cc 依赖的 tests-beiming-b/c、tests-audio-b 与轻型 tests-audio-a / tests-engine-a/b / tests-rest-b）留在免费托管 ubuntu-24.04，实现混合并发零降质。
 export const RENDER_HOSTED_RUNS_ON = 'ubuntu-24.04';
 export const RENDER_ISOLATED_RUNS_ON = Object.freeze(['self-hosted', 'linux', 'x64', 'ci-isolated-cpu']);
-export const RENDER_HYBRID_ISOLATED_PARTS = Object.freeze(['golden', 'smoke', 'tests-audio-a', 'tests-beiming-a']);
+export const RENDER_HYBRID_ISOLATED_PARTS = Object.freeze(['golden', 'smoke', 'tests-beiming-a', 'tests-rest-a', 'tests-render-env']);
 const HYBRID_ISOLATED_SET = new Set(RENDER_HYBRID_ISOLATED_PARTS);
 
 export function renderRunsOn(part, mode = 'false') {
@@ -82,8 +83,8 @@ export function renderRunsOn(part, mode = 'false') {
   return RENDER_HOSTED_RUNS_ON;
 }
 
-// Windows 实测（49094980266）：慢路先入队。--skip 兜底独立保留完整历史和字体。
-// needs_python 严格 fail-closed：逐片静态+动态核对后，仅纯 Node 且零 Python 调用的 tests-offscreen 标 false，
+// Windows 实测（Run 52675913968 LPT 重平衡）：慢路先入队。--skip 兜底独立保留完整历史和字体。
+// needs_python 严格 fail-closed：逐片静态+动态核对后，仅纯 Node 且零 Python 调用的 tests-offscreen-a/b 标 false，
 // 其余 13 路均含 .py 套件、字体子集/py_compile 或直接拉起 Python 子进程，统一保持 true 并复用 .venv-ci 缓存。
 const winLeg = (part, opts = {}) => leg(part, { needs_python: true, ...opts });
 export const WINDOWS_LEGS = [
@@ -91,13 +92,14 @@ export const WINDOWS_LEGS = [
   ...['a', 'b', 'c'].map(shard => winLeg(`tests-audio-py-${shard}`, { only: ['audio'], extra_args: '--kind python', shard, shard_domain: 'audio' })),
   ...['a', 'b'].map(shard => winLeg(`tests-rest-${shard}`, { only: ['ci'], shard, shard_domain: 'ci' })),
   ...['a', 'b'].map(shard => winLeg(`tests-beiming-${shard}`, { only: ['beiming'], shard, shard_domain: 'beiming' })),
-  winLeg('tests-offscreen', { only: ['offscreen'], needs_python: false }),
-  // Run 49094980266 实测配平：120.0+54.2+28.9+13.6+9.0+5.6=231.3s vs 103.7+85.1+39.4=228.2s。
+  ...['a', 'b'].map(shard => winLeg(`tests-offscreen-${shard}`, { only: ['offscreen'], shard, shard_domain: 'offscreen', needs_python: false })),
+  // Run 52675913968 实测配平：原 tests-core-media-b 293.1s（film 116.6 + env 100.3 + c-style 75.9）与 tests-bench 70.4s 失衡，
+  // 将无字体子集依赖的 env（100.3s）挪至 tests-bench 后：tests-core-media-b=192.5s vs tests-bench=170.7s。
   winLeg('tests-core-media-a', { only: ['engine', 'cli', 'comp', 'render', 'style', 'site'] }),
-  winLeg('tests-core-media-b', { only: ['env', 'c-style', 'film'] }),
+  winLeg('tests-core-media-b', { only: ['c-style', 'film'] }),
   winLeg('tests-api-prod', { only: ['production', 'qa', 'governance', 'invariants', 'native', 'lab', 'assets', 'packages', 'pathtrace', 'routes', 'audio'], extra_args: '--kind node' }),
   winLeg('tests-other', { skip: ['audio', 'beiming', 'offscreen', 'beiming-bench', 'agent-layer', 'engine', 'film', 'render', 'env', 'cli', 'c-style', 'comp', 'style', 'site', 'production', 'qa', 'governance', 'invariants', 'native', 'lab', 'assets', 'packages', 'pathtrace', 'routes', 'ci'] }),
-  winLeg('tests-bench', { only: ['beiming-bench', 'agent-layer'] }),
+  winLeg('tests-bench', { only: ['beiming-bench', 'agent-layer', 'env'] }),
 ];
 
 // Windows unittest 的 Ran ... in ...s（Run 49094980266 实测，取整；串行文件按实际墙钟计）。
@@ -177,6 +179,21 @@ export function splitAudioPy(files, parts = ['a', 'b']) {
 
 // Windows spec 日志按测试文件/目录累计。observe 的串行探针单独就要 120s，须与 jobs、sources 分开。
 const WIN_BEIMING = { jobs: 135, kernel: 128, observe: 127, sources: 112, cards: 90, verify: 35, calib: 5, infer: 2, comp: 2, host: 1 };
+// Windows offscreen:node 实测权重（Run 52675913968）：webgpu-scaffold.test.mjs 独占 263s（A 路线 242.8s + C 路线 20.2s），
+// 其余 55 个文件合计 ~200s；按 LPT 无数量上限二分自然把 webgpu-scaffold 隔离到 a 片、其余 55 个文件落入 b 片，两片均衡在 ~200-263s。
+export const OFFSCREEN_HEAVY_WEIGHTS = Object.freeze({
+  'webgpu-scaffold.test.mjs': 263,
+  'work-root-and-exports.test.mjs': 35,
+  'beiming-10s-full.test.mjs': 31,
+  'kuwahara-fast.test.mjs': 20,
+  'ink-fast.test.mjs': 15,
+  'daemon.test.mjs': 9,
+});
+export const offscreenWeight = file => OFFSCREEN_HEAVY_WEIGHTS[file.split('/').at(-1)] ?? 2;
+export function splitOffscreen(files, parts = ['a', 'b']) {
+  return splitLpt(files, offscreenWeight, parts);
+}
+
 // ci 域按单文件实测耗时均衡二分（Windows tests-rest-a/b 与 Linux unit-node24-a/b 共用）：确保 pre-push-snapshot 与 pre-push-policy 拆到不同片。
 const CI_SHARD_WEIGHTS = {
   'pre-push-snapshot': 244, 'pre-push-policy': 203, 'run-tests': 58, workflows: 15,
@@ -198,6 +215,7 @@ export function splitWindows(domain, files) {
     return splitLpt(files, audioWeight, parts, Math.ceil(files.length / parts.length));
   }
   if (domain === 'ci') return splitCi(files, parts);
+  if (domain === 'offscreen') return splitOffscreen(files, parts);
   if (domain !== 'beiming') throw new Error(`不支持的 Windows 分片域 ${domain}`);
   const dir = f => f.split('/')[1];
   const groups = splitLpt(new Set(files.map(dir)), d => WIN_BEIMING[d] ?? 1, parts);
@@ -295,7 +313,7 @@ export function normalizeRepoPath(raw, { gitNull = false } = {}) {
   if (hasWindowsIncompatibleSegment(parsed.segs)) return null;
   return parsed.p;
 }
-export const TESTS_READ_BY_OTHERS = ['beiming/cards/m1a-cards.test.mjs', 'beiming/jobs/safety.test.mjs', 'engine/audio/test_audio.py', 'engine/look/look.test.mjs', 'engine/look/r187-look-patch-build.test.mjs', 'engine/look/r187-look-regression.test.mjs', 'engine/look/r187-look-single-install.test.mjs', 'lab/regress.test.mjs', 'tests/audio/test_audio_stream.py', 'tests/audio/test_cli_signal_state.py'];
+export const TESTS_READ_BY_OTHERS = ['beiming/cards/m1a-cards.test.mjs', 'beiming/jobs/safety.test.mjs', 'engine/audio/test_audio.py', 'engine/look/look.test.mjs', 'engine/look/r187-look-patch-build.test.mjs', 'engine/look/r187-look-regression.test.mjs', 'engine/look/r187-look-single-install.test.mjs', 'lab/regress.test.mjs', 'tests/audio/test_audio_stream.py', 'tests/audio/test_cli_signal_state.py', 'tests/offscreen/webgpu-scaffold.test.mjs'];
 
 // 目录扫描根（readdirSync directory scan）：beiming/kernel/conformance/scan.mjs 的 renderSourceFiles() 按目录遍历这 4 个根（含子目录）下的 .js / .mjs，
 // beiming/cards/m1a-cards.test.mjs（a 片）与 beiming/kernel/conformance/conformance.test.mjs（b 片）把扫到的文件当数据读；静态 import 图里没有从这两个
