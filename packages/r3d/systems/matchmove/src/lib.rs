@@ -144,7 +144,7 @@ pub fn camera_view(world: &mut World, e: Entity, vals: &BTreeMap<String, V>, fra
 /// The camera's roll, window and lens each frame: after scene3d::sync_camera (which places it with +Y up and leaves a
 /// custom projection alone) and before the looks copy its place (look::sync_looks). A look's camera (no row of its
 /// own) copied the window when it was made; it gets each new one here, so a model drawn in a look stays locked as a
-/// crop moves.
+/// crop moves. A frame whose row has a window after frames without one gets it; sync_camera takes the last one off.
 pub fn sync_view(frame: Res<FrameRows>, edit: Res<Edit>, mut q: Query<(Entity, &mut Projection, &mut Transform), With<Camera3d>>) {
     let size = Vec2::new(edit.prog.width as f32, edit.prog.height as f32);
     let mut window: Option<OffAxis> = None;
@@ -155,10 +155,12 @@ pub fn sync_view(frame: Res<FrameRows>, edit: Res<Edit>, mut q: Query<(Entity, &
                 *t = nt;
             }
         }
-        let Projection::Custom(c) = &*p else { continue };
-        let Some(old) = c.get::<OffAxis>() else { continue };
-        let Some(new) = off_axis(&v, size, old.persp.near, old.persp.far) else { continue };
-        if new.persp.fov != old.persp.fov || new.full != old.full || new.offset != old.offset {
+        if num(&v, "ortho", 0.0) > 0.0 {
+            continue;
+        }
+        let Some(new) = off_axis(&v, size, num(&v, "near", 0.1), num(&v, "far", 1000.0)) else { continue };
+        let old = match &*p { Projection::Custom(c) => c.get::<OffAxis>(), _ => None };
+        if !old.is_some_and(|old| new.persp.fov == old.persp.fov && new.full == old.full && new.offset == old.offset) {
             *p = Projection::custom(new.clone());
         }
         // a look's camera copies the screen's window, never an image's own aspect

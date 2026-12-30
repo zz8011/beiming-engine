@@ -74,6 +74,12 @@ fn surface_ident(it: &Item) -> String {
             sh.and_then(|s| s.get(k)).and_then(Value::as_str).hash(&mut h);
         }
         it.props.get("spec").map(Value::to_string).hash(&mut h);
+        // where a pass runs, its entry and what it reads are set when it's built: one with others is another pass
+        if it.kind == "frame_pass" {
+            for k in ["at", "prepass", "entry", "frame", "defs"] {
+                sh.and_then(|s| s.get(k)).map(Value::to_string).hash(&mut h);
+            }
+        }
         return format!("|{:016x}", h.finish());
     }
     let Some(m) = it.material.as_ref().filter(|_| it.kind == "mesh") else { return String::new() };

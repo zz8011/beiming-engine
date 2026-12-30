@@ -73,7 +73,7 @@ material sits inside the `Mesh3d` it covers.
 - Animate `base_color`, `shadow_color`, `emissive`, `rim_intensity`, `highlight_intensity` and `outline_width` (an
   outline popping in) from the frame or with `animate`: in an ExtendedMaterial, the base StandardMaterial's `animate`
   takes `base_color` and `emissive`, ToonExtension's the other four. The bands, rim, highlight and outline themselves
-  are the first frame's.
+  can change at a cut, but not on every frame: the part is made again each time.
 
 ```tsx
 // cel-shaded: a Manifold banana with two bands, a rim and an ink line, and a rigged glTF robot gone toon (its own

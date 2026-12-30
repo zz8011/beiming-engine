@@ -128,6 +128,40 @@ pub fn model_shaders(t: &Tup) -> Result<Vec<(Option<String>, serde_json::Value)>
     Ok(list.into_iter().map(|v| (v.get("material").and_then(serde_json::Value::as_str).map(str::to_string), v)).collect())
 }
 
+/// On a model once it's shaded: each spec's shader as built and the materials made with it, and the row's uniforms
+/// (`shader_u`) last packed into them.
+#[derive(Component)]
+pub struct ModelShaders {
+    at: String,
+    made: Vec<Option<(ShaderExt, Vec<Handle<ShadedMaterial>>)>>,
+}
+
+/// Each shaded model's uniforms, the frame's (its row's `shader_u`, a list as long as its `shader`): they were its first
+/// frame's, as a mesh's were before own_live.rs.
+pub fn sync_model_shaders(frame: Res<FrameRows>, mut models: Query<(Entity, &mut ModelShaders)>, mut mats: ResMut<Assets<ShadedMaterial>>, mut error: ResMut<Error>) {
+    for (e, mut m) in &mut models {
+        let Some(now) = beiming_r3d_sys_frame::keyed(|c| frame.get(e, c), "shader_u") else { continue };
+        if now == m.at {
+            continue;
+        }
+        let given: Vec<Option<serde_json::Map<String, serde_json::Value>>> = serde_json::from_str(&now).unwrap_or_default();
+        for (made, given) in m.made.iter_mut().zip(given) {
+            let Some((ext, made)) = made else { continue };
+            match ext.follow(&given.unwrap_or_default()) {
+                Ok(moved) => {
+                    for h in made.iter().filter(|_| moved) {
+                        if let Some(mut mat) = mats.get_mut(h) {
+                            mat.extension = ext.clone();
+                        }
+                    }
+                }
+                Err(err) => drop(error.0.get_or_insert(format!("model: shader: {err}"))),
+            }
+        }
+        m.at = now;
+    }
+}
+
 /// A model's meshes given their shaders once its scene is spawned (after its surfaces and toon, toon_models): each glTF
 /// material the spec for its name covers swapped for a shaded one over it, shared materials swapped once. Returns
 /// whether it found the meshes.
@@ -145,18 +179,21 @@ pub fn shade_model(world: &mut World, root: Entity, specs: &[(Option<String>, se
     if found.is_empty() {
         return Ok(false);
     }
-    let mut built: Vec<Option<ShaderExt>> = vec![None; specs.len()];
+    let mut built: Vec<Option<(ShaderExt, Vec<Handle<ShadedMaterial>>)>> = vec![None; specs.len()];
     let mut made = Made::new();
     for (x, name) in found {
         let pick = specs.iter().position(|(m, _)| m.is_some() && m.as_deref() == name.as_deref()).or_else(|| specs.iter().position(|(m, _)| m.is_none()));
         let Some(k) = pick else { continue };
         if built[k].is_none() {
-            built[k] = Some(shader_ext::build(world, &specs[k].1, plugins::image)?);
+            built[k] = Some((shader_ext::build(world, &specs[k].1, plugins::image)?, Vec::new()));
         }
-        let ext = built[k].clone().unwrap();
-        shader_ext::shade(world, x, &ext, &mut made);
+        let Some((ext, mats)) = built[k].as_mut() else { continue };
+        shader_ext::shade(world, x, ext, &mut made);
+        if let Some(h) = world.get::<MeshMaterial3d<ShadedMaterial>>(x).map(|m| m.0.clone()).filter(|h| !mats.contains(h)) {
+            mats.push(h);
+        }
     }
-    world.entity_mut(root).insert(OwnSurface);
+    world.entity_mut(root).insert((OwnSurface, ModelShaders { at: String::new(), made: built }));
     Ok(true)
 }
 

@@ -21,27 +21,22 @@ pub(crate) fn program_of(frames: &[(i64, Frame)], w: u32, h: u32, fps: f64, has3
         r.insert("id".into(), V::S(id.into()));
         r
     };
-    // --alpha: nothing under the pages, so what the composition leaves empty stays transparent
-    // with no holder background: black under 2D pages, and for 3D no `bg`, so the camera clears to Bevy's ClearColor
-    // resource (srgb 43, 44, 47 unless a <BevyResource type="bevy_camera::clear_color::ClearColor"> sets it), as a Bevy
-    // scene does (docs/control conventions C17)
-    let clear = if ALPHA.load(std::sync::atomic::Ordering::Relaxed) { Some("#00000000".into()) } else { frames.first().and_then(|(_, f)| f.clear.clone()).and_then(|c| hex_of(&c)).or_else(|| (!has3d).then(|| "#000000".into())) };
-    let mut cam = row("cam", clear.map(|c| ("bg", V::S(c))).into_iter().collect());
-    // a holder's background that changes over the frames: the clear keyed frame by frame (bg_r, bg_g, bg_b, bg_a, sRGB),
-    // as the page over it changes. Before, the first frame's clear held for the whole render.
-    if has3d && !ALPHA.load(std::sync::atomic::Ordering::Relaxed) {
-        let mut last = None;
-        let each: Vec<Option<[f64; 4]>> = frames.iter().map(|(_, f)| f.clear.as_deref().and_then(hex_of).and_then(|c| beiming_r3d_runtime_scene::rgba_of(&c))).collect();
-        if each.iter().flatten().any(|c| Some(c) != each[0].as_ref()) {
-            let cols: Vec<[f64; 4]> = each.iter().map(|c| *last.insert((*c).or(last).unwrap_or([0.0, 0.0, 0.0, 1.0]))).collect();
-            for (k, name) in ["bg_r", "bg_g", "bg_b", "bg_a"].iter().enumerate() {
-                beiming_r3d_runtime_scene::column(&mut p, &mut cam, "cam", name, &cols.iter().map(|c| c[k]).collect::<Vec<_>>());
-            }
-        }
-    }
+    // the page's colour behind each frame. --alpha: nothing under the pages, so what the composition leaves empty stays
+    // transparent. With no holder background: black under 2D pages, and for 3D none (""), so the camera clears to Bevy's
+    // ClearColor resource (srgb 43, 44, 47 unless a <BevyResource type="bevy_camera::clear_color::ClearColor"> sets it), as a
+    // Bevy scene does (docs/control conventions C17)
+    let alpha = ALPHA.load(std::sync::atomic::Ordering::Relaxed);
+    let page = |f: &Frame| if alpha { Some("#00000000".to_string()) } else { f.clear.as_deref().and_then(hex_of) };
+    let mut cam = row("cam", vec![]);
     // where it is and looks, frame by frame; its lens, ambient light and post-processing (beiming_r3d-runtime-scene); a second
     // camera's row after it, drawn over it
-    let more = if has3d { beiming_r3d_runtime_scene::camera(&scene::all_items(frames), &mut p, &mut cam) } else { Vec::new() };
+    let more = if has3d {
+        let pages: Vec<String> = frames.iter().map(|(_, f)| page(f).unwrap_or_default()).collect();
+        beiming_r3d_runtime_scene::camera(&scene::all_items(frames), &pages, &mut p, &mut cam)
+    } else {
+        cam.insert("bg".into(), V::S(frames.first().and_then(|(_, f)| page(f)).unwrap_or_else(|| if alpha { "#00000000" } else { "#000000" }.into())));
+        Vec::new()
+    };
     p.spawns.push(("camera".into(), std::iter::once(cam).chain(more).collect()));
     // the pages: each distinct page shown for the frames in a row it's the same
     let mut runs: Vec<(String, usize, usize)> = Vec::new();

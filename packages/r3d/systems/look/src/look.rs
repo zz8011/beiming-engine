@@ -19,6 +19,7 @@ use bevy::core_pipeline::tonemapping::{DebandDither, Tonemapping};
 use bevy::pbr::{Material, MaterialPlugin, MeshMaterial3d};
 use bevy::render::render_resource::{AsBindGroup, ShaderType};
 use bevy::shader::ShaderRef;
+use beiming_r3d_sys_frame::camera::{clear_of, drawing, same_clear};
 
 mod frame_look;
 pub use frame_look::*;
@@ -135,14 +136,6 @@ pub struct FrameLookState {
     on: bool,
 }
 
-fn same_clear(a: &ClearColorConfig, b: &ClearColorConfig) -> bool {
-    match (a, b) {
-        (ClearColorConfig::Default, ClearColorConfig::Default) | (ClearColorConfig::None, ClearColorConfig::None) => true,
-        (ClearColorConfig::Custom(x), ClearColorConfig::Custom(y)) => x == y,
-        _ => false,
-    }
-}
-
 /// A frame look's parameters from the camera's row this frame (cells, size and the paint look's sky aside).
 fn frame_params(v: &BTreeMap<String, V>, mode: &str) -> LookParams {
     let sky = |k: &str| match v.get(k) {
@@ -210,8 +203,37 @@ impl LookParams {
     }
 }
 
+/// A looked model's own numbers this frame: its cells (a cell's size in the frame's pixels; their target is the frame's
+/// size over it, rounded up), its theme, edge, lift and gain.
+fn params_of(v: &BTreeMap<String, V>, w: u32, h: u32) -> LookParams {
+    let px = num(v, "look_px", 6.0).max(1.0);
+    let word = |c: &str| beiming_r3d_sys_frame::keyed(|c| v.get(c).cloned(), c);
+    let dark = word("look_theme").as_deref() != Some("light");
+    LookParams {
+        dark: dark as u32,
+        size: Vec2::new((w as f32 / px).ceil().max(1.0), (h as f32 / px).ceil().max(1.0)),
+        edge: match word("look_edge") {
+            Some(s) if s.is_empty() || s == "none" => Vec4::ZERO,
+            c => Vec4::from_array(colour(c.map(V::S).as_ref(), [0.0, 0.0, 0.0, 1.0]).to_linear().to_f32_array()),
+        },
+        // on the light greys ink is darkness, and a dark model needs more of the range to show its light
+        lift: num(v, "look_lift", if dark { 0.28 } else { 0.35 }),
+        gain: num(v, "look_gain", if dark { 0.9 } else { 0.75 }),
+        threshold: 0.5,
+        band: 1.0,
+        ..default()
+    }
+}
+
+/// The image a looked model's cells are drawn into.
+fn cells_of(p: &LookParams) -> Image {
+    let mut img = Image::new_target_texture(p.size.x as u32, p.size.y as u32, TextureFormat::Rgba8UnormSrgb, None);
+    img.sampler = bevy::image::ImageSampler::nearest();
+    img
+}
+
 /// Looks set up for models that ask for one (once each, when the model is ready), then each frame: the model's
-/// meshes on its layer or the scene's, its camera where the scene's is, its composite's mode.
+/// meshes on its layer or the scene's, its camera where the scene's is, its composite's mode and numbers.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn sync_looks(
     mut commands: Commands,
@@ -225,12 +247,13 @@ pub fn sync_looks(
     layered: Query<(Entity, Option<&RenderLayers>), With<Mesh3d>>,
     lights: Query<Entity, Or<(With<DirectionalLight>, With<PointLight>, With<SpotLight>)>>,
     main: Query<(Entity, &Transform, Option<&Projection>, Option<&AmbientLight>, Option<&Tonemapping>, Option<&bevy::camera::Exposure>, &RenderTarget, &Msaa, Has<bevy::camera::Hdr>, Has<super::bevy_api::Untonemapped>), (With<Camera3d>, Without<LookCam>)>,
-    mut cams: Query<(&mut Camera, &mut Transform, Option<&mut Projection>), (With<LookCam>, Without<Look>)>,
+    mut cams: Query<(&mut Camera, &mut Transform, Option<&mut Projection>, &mut RenderTarget), (With<LookCam>, Without<Look>)>,
     mut quads: Query<&mut Visibility, (With<Mesh3d>, With<LookCam>)>,
     composite: Query<(Entity, Has<bevy::camera::Hdr>, Has<bevy::ui::IsDefaultUiCamera>), (With<LookCam>, With<Camera3d>, Without<Mesh3d>)>,
     mut next: Local<usize>,
 ) {
-    let Ok((scene_cam, ct, proj, amb, tm, ev, target, msaa, hdr, untonemapped)) = main.single() else { return };
+    let mut on = main.iter().filter(|m| drawing(&frame, m.0));
+    let (Some((scene_cam, ct, proj, amb, tm, ev, target, msaa, hdr, untonemapped)), None) = (on.next(), on.next()) else { return };
     let (w, h) = (edit.prog.width, edit.prog.height);
     let mut made = false;
     for (e, look) in &models {
@@ -240,12 +263,8 @@ pub fn sync_looks(
             if !v.contains_key("look") {
                 continue;
             }
-            // a cell's size in the frame's pixels; the cells' target is the frame's size over it, rounded up
-            let px = num(v, "look_px", 6.0).max(1.0);
-            let (cw, ch) = (((w as f32) / px).ceil().max(1.0) as u32, ((h as f32) / px).ceil().max(1.0) as u32);
-            let mut img = Image::new_target_texture(cw, ch, TextureFormat::Rgba8UnormSrgb, None);
-            img.sampler = bevy::image::ImageSampler::nearest();
-            let cells = images.add(img);
+            let p = params_of(v, w, h);
+            let cells = images.add(cells_of(&p));
             *next += 1;
             let layer = *next;
             if layer >= COMPOSITE {
@@ -261,8 +280,8 @@ pub fn sync_looks(
                 tm.copied().unwrap_or_default(),
                 LookCam,
             ));
-            if let Some(p) = proj {
-                cam.insert(p.clone());
+            if let Some(x) = proj {
+                cam.insert(x.clone());
             }
             if let Some(a) = amb {
                 cam.insert(a.clone());
@@ -274,30 +293,7 @@ pub fn sync_looks(
                 cam.insert(super::bevy_api::Untonemapped);
             }
             let cam = cam.id();
-            let edge = match v.get("look_edge") {
-                Some(V::S(s)) if s.is_empty() || s == "none" => Vec4::ZERO,
-                c => Vec4::from_array(colour(c, [0.0, 0.0, 0.0, 1.0]).to_linear().to_f32_array()),
-            };
-            let theme_dark = !matches!(v.get("look_theme"), Some(V::S(s)) if s == "light");
-            let mat = mats.add(LookMaterial {
-                p: LookParams {
-                    mode: 0,
-                    dark: theme_dark as u32,
-                    size: Vec2::new(cw as f32, ch as f32),
-                    edge,
-                    // on the light greys ink is darkness, and a dark model needs more of the range to show its light
-                    lift: num(v, "look_lift", if theme_dark { 0.28 } else { 0.35 }),
-                    gain: num(v, "look_gain", if theme_dark { 0.9 } else { 0.75 }),
-                    color: 0.0,
-                    paper: Vec4::ZERO,
-                    line: 0.0,
-                    threshold: 0.5,
-                    band: 1.0,
-                    ..default()
-                },
-                cells,
-                mask: Handle::default(),
-            });
+            let mat = mats.add(LookMaterial { p, cells, mask: Handle::default() });
             let quad = commands
                 .spawn((Mesh3d(meshes.add(Rectangle::new(1.0, 1.0))), MeshMaterial3d(mat.clone()), RenderLayers::layer(COMPOSITE), Transform::default(), Visibility::Hidden, bevy::camera::visibility::NoFrustumCulling, LookCam))
                 .id();
@@ -359,7 +355,17 @@ pub fn sync_looks(
                 }
             }
         }
-        if let Ok((mut c, mut t, p)) = cams.get_mut(look.cam) {
+        let want = LookParams { mode, ..params_of(&v, w, h) };
+        let was = mats.get(&look.mat).map(|m| m.p);
+        // cells of another size are another image: its camera draws into it and the composite reads it from this frame
+        let cells = was.filter(|p| p.size != want.size).map(|_| images.add(cells_of(&want)));
+        if let Ok((mut c, mut t, p, mut target)) = cams.get_mut(look.cam) {
+            let mut p = p;
+            if let Some(i) = &cells {
+                *target = RenderTarget::Image(i.clone().into());
+                // (camera_system takes a new target's size when the projection changed)
+                p.iter_mut().for_each(|p| p.set_changed());
+            }
             if c.is_active != on {
                 c.is_active = on;
             }
@@ -367,7 +373,10 @@ pub fn sync_looks(
                 *t = *ct;
             }
             if let (Some(mut p), Some(sp)) = (p, proj) {
-                if let (Projection::Perspective(a), Projection::Perspective(b)) = (p.as_mut(), sp) {
+                if std::mem::discriminant(&*p) != std::mem::discriminant(sp) {
+                    // (an orthographic view, or matchmove's window, that comes or goes)
+                    *p = sp.clone();
+                } else if let (Projection::Perspective(a), Projection::Perspective(b)) = (p.as_mut(), sp) {
                     if a.fov != b.fov {
                         a.fov = b.fov;
                     }
@@ -380,10 +389,11 @@ pub fn sync_looks(
                 *vis = want;
             }
         }
-        if let Some(m) = mats.get(&look.mat) {
-            if m.p.mode != mode {
-                if let Some(mut m) = mats.get_mut(&look.mat) {
-                    m.p.mode = mode;
+        if was.is_some_and(|p| p != want) {
+            if let Some(mut m) = mats.get_mut(&look.mat) {
+                m.p = want;
+                if let Some(i) = cells {
+                    m.cells = i;
                 }
             }
         }

@@ -243,6 +243,13 @@ pub fn colour(v: Option<&V>, d: [f32; 4]) -> Color {
     Color::srgba(c[0], c[1], c[2], c[3])
 }
 
+/// A part's glow this frame: its emissive colour (em_* where a render's changes) times its strength.
+pub fn glow_of(v: &BTreeMap<String, V>) -> LinearRgba {
+    let c = if v.contains_key("em_r") { Color::srgb(num(v, "em_r", 0.0), num(v, "em_g", 0.0), num(v, "em_b", 0.0)) } else { colour(v.get("emissive"), [0.0, 0.0, 0.0, 1.0]) };
+    let c = c.to_linear() * num(v, "emissive_k", 1.0);
+    LinearRgba::rgb(c.red, c.green, c.blue)
+}
+
 /// A picture file Bevy reads itself (a .ktx2 cubemap or lightmap, with its own format and mips) decoded into a new
 /// image (`what` names the part in the error): an environment map's, a skybox's or a lightmap's.
 pub fn image_file(world: &mut World, what: &str, p: &str) -> Result<Handle<Image>, String> {

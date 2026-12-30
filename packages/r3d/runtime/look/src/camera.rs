@@ -53,29 +53,33 @@ pub fn env_src(e: &Item) -> Option<String> {
 
 /// The camera row (`row`, id "cam": the scene's first camera) and a row for each camera after it (cam1, cam2, ...), each
 /// drawn in its `order` over the ones before, cleared or not by its `clear` (<Camera3d order clear_color>, Bevy's
-/// Camera: two_passes, split_screen), clearing to the first's colour when it clears.
-pub fn camera(all: &[Vec<Item>], p: &mut Program, row: &mut BTreeMap<String, V>) -> Vec<BTreeMap<String, V>> {
-    one(all, p, row, 0, "cam");
+/// Camera: two_passes, split_screen), clearing to the first's colour when it clears. `page` is the page's own colour
+/// behind the 3D on each frame ("" for none), which the first clears to where it has none itself.
+pub fn camera(all: &[Vec<Item>], page: &[String], p: &mut Program, row: &mut BTreeMap<String, V>) -> Vec<BTreeMap<String, V>> {
+    let clear = one(all, page, p, row, 0, "cam");
     let n = all.iter().map(|its| its.iter().filter(|i| i.kind == "camera").count()).max().unwrap_or(0);
     (1..n)
         .map(|k| {
             let id = format!("cam{k}");
-            let mut r: BTreeMap<String, V> = row.get("bg").map(|b| ("bg".to_string(), b.clone())).into_iter().collect();
-            r.insert("id".into(), V::S(id.clone()));
-            one(all, p, &mut r, k, &id);
+            let mut r = BTreeMap::from([("id".to_string(), V::S(id.clone()))]);
+            one(all, &clear, p, &mut r, k, &id);
             r
         })
         .collect()
 }
 
-/// The `k`th camera's row: where it is and looks frame by frame, its lens, the scene's ambient light and looks.
-fn one(all: &[Vec<Item>], p: &mut Program, row: &mut BTreeMap<String, V>, k: usize, id: &str) {
+/// The `k`th camera's row: where it is and looks frame by frame, its lens, the scene's ambient light and looks. What it
+/// clears to on each frame is returned.
+fn one(all: &[Vec<Item>], page: &[String], p: &mut Program, row: &mut BTreeMap<String, V>, k: usize, id: &str) -> Vec<String> {
     let cams: Vec<Option<Item>> = all.iter().map(|its| its.iter().filter(|i| i.kind == "camera").nth(k).cloned()).collect();
     if cams.iter().any(Option::is_some) {
         let its = filled(&cams);
         // which of the scene's cameras is the piece's, where that's not the first: a cut where it changes (active.rs)
         if k == 0 {
             shot_column(p, row, id, &its);
+        } else if cams.iter().any(Option::is_none) {
+            // drawn on the frames it's in alone: over the rest, it drew the first one's shots from its own place
+            on_column(p, row, id, &cams.iter().map(Option::is_some).collect::<Vec<_>>());
         }
         placed(all, p, row, id, &its);
     } else {
@@ -84,10 +88,45 @@ fn one(all: &[Vec<Item>], p: &mut Program, row: &mut BTreeMap<String, V>, k: usi
         }
     }
     lit(all, p, row, id);
+    let clear = clears(all, &cams, page);
+    clear_column(p, row, id, &clear);
+    clear
+}
+
+/// What a camera clears to on each frame: its own colour, else the page's (`page`). A frame with nothing 3D on it
+/// holds the one before, as the last 3D is still drawn under its page.
+fn clears(all: &[Vec<Item>], cams: &[Option<Item>], page: &[String]) -> Vec<String> {
+    let of = |f: usize| cams[f].as_ref().and_then(bg_of).or_else(|| page.get(f).cloned()).unwrap_or_default();
+    let mut held = all.iter().position(|its| !its.is_empty()).map(of).unwrap_or_default();
+    (0..all.len()).map(|f| {
+        if !all[f].is_empty() {
+            held = of(f);
+        }
+        held.clone()
+    }).collect()
+}
+
+/// A camera's own clear colour (<Camera3d clear_color>).
+pub(crate) fn bg_of(c: &Item) -> Option<String> {
+    c.props.get("bg").and_then(Value::as_str).map(str::to_string)
+}
+
+/// What a camera clears to, each frame's own (`bg`: beiming_r3d-sys-frame's clear_of reads it); "" is Bevy's ClearColor.
+pub(crate) fn clear_column(p: &mut Program, row: &mut BTreeMap<String, V>, id: &str, clear: &[String]) {
+    if clear.iter().any(|c| !c.is_empty()) {
+        keyed_strings(p, row, id, "bg", clear);
+    }
+}
+
+/// The frames a camera draws on (`on`, stepped): the engine turns it off on the others.
+pub(crate) fn on_column(p: &mut Program, row: &mut BTreeMap<String, V>, id: &str, on: &[bool]) {
+    let on: Vec<f64> = on.iter().map(|o| *o as u8 as f64).collect();
+    row.insert("on".into(), V::N(on[0]));
+    p.keys.insert((id.into(), "on".into()), step_keys(&on));
 }
 
 /// A camera's place, lens and frame, from its items frame by frame (`its`, filled): where it is and looks, its field
-/// of view or orthographic height, up, rotation, view window and focus, keyed; its order, clear, colour, viewport, near
+/// of view or orthographic height, up, rotation, view window and focus, keyed; its order, clear, viewport, near
 /// and far, layers and Bevy components as its first frame has them. A screen camera's (one) and an image's (rendercam.rs).
 pub fn placed(all: &[Vec<Item>], p: &mut Program, row: &mut BTreeMap<String, V>, id: &str, its: &[Item]) {
     let pos: Vec<[f64; 3]> = its.iter().map(|c| vec3(&c.props, "position", [0.0, 0.0, 5.0])).collect();
@@ -127,9 +166,6 @@ pub fn placed(all: &[Vec<Item>], p: &mut Program, row: &mut BTreeMap<String, V>,
     }
     if let Some(c) = first.get("clear").and_then(Value::as_str) {
         row.insert("clear".into(), V::S(c.into()));
-    }
-    if let Some(b) = first.get("bg").and_then(Value::as_str) {
-        row.insert("bg".into(), V::S(b.into()));
     }
     // its viewport (Bevy's Viewport: physical px from the target's top left)
     let vp = |k: &str, i: usize| first.get("viewport").and_then(|v| v.get(k)).and_then(|v| v.get(i)).and_then(Value::as_f64);
@@ -225,43 +261,44 @@ fn lit(all: &[Vec<Item>], p: &mut Program, row: &mut BTreeMap<String, V>, id: &s
     motion_blur(all, p, row);
 }
 
-/// The camera's lens (Fisheye or LensDistortion; engine/render/src/engine/lens.rs): its kind and edges from the first frame that
-/// has one, every value keyed per frame. A frame without it is no lens (strength 0, no k, zoom 1), so a lens inside a
+/// The camera's lens (Fisheye or LensDistortion; engine/render/src/engine/lens.rs): which one, its edges and every value
+/// each frame's own. A frame without it is no lens (strength 0, no k, zoom 1), so a lens inside a
 /// Sequence bends only its frames. A barrel's zoom, when not given, is worked out here (enough to keep its corners
 /// inside the picture), so it's keyed like the rest.
 pub fn lens(all: &[Vec<Item>], p: &mut Program, row: &mut BTreeMap<String, V>) {
     let per: Vec<Option<&Item>> = all.iter().map(|its| its.iter().find(|i| i.kind == "fisheye" || i.kind == "distortion")).collect();
-    let Some(first) = per.iter().flatten().next() else { return };
+    if per.iter().all(Option::is_none) {
+        return;
+    }
     let id = "cam";
-    let fisheye = first.kind == "fisheye";
-    let mode = if !fisheye { 3.0 } else if first.props.get("mode").and_then(Value::as_str) == Some("stereographic") { 2.0 } else { 1.0 };
-    row.insert("lens_mode".into(), V::N(mode));
-    if first.props.get("edges").and_then(Value::as_str) == Some("black") {
-        row.insert("lens_black".into(), V::N(1.0));
-    }
-    let same = |i: &&Item| (i.kind == "fisheye") == fisheye;
-    let at = |k: &str, d: f64| -> Vec<f64> { per.iter().map(|i| i.filter(same).map(|i| n(&i.props, k, d)).unwrap_or(0.0)).collect() };
-    if fisheye {
-        column(p, row, id, "lens_s", &at("strength", 1.0));
-        if per.iter().flatten().any(|i| i.props.contains_key("fov")) {
-            let cams: Vec<f64> = all.iter().map(|its| its.iter().find(|i| i.kind == "camera").map(|c| n(&c.props, "fov", 50.0)).unwrap_or(50.0)).collect();
-            let fovs: Vec<f64> = per.iter().zip(&cams).map(|(i, c)| i.filter(same).and_then(|i| num(&i.props, "fov")).unwrap_or(*c)).collect();
-            column(p, row, id, "lens_fov", &fovs);
+    let is = |i: &Item, k: &str, v: &str| i.props.get(k).and_then(Value::as_str) == Some(v);
+    let stepped = |p: &mut Program, row: &mut BTreeMap<String, V>, name: &str, of: &dyn Fn(&Item) -> f64| {
+        let vals: Vec<f64> = per.iter().map(|i| i.map_or(0.0, of)).collect();
+        row.insert(name.into(), V::N(vals[0]));
+        if vals.iter().any(|v| *v != vals[0]) {
+            p.keys.insert((id.into(), name.into()), step_keys(&vals));
         }
-    } else {
-        column(p, row, id, "lens_k1", &at("k1", 0.0));
-        column(p, row, id, "lens_k2", &at("k2", 0.0));
+    };
+    stepped(p, row, "lens_mode", &|i| if i.kind == "distortion" { 3.0 } else if is(i, "mode", "stereographic") { 2.0 } else { 1.0 });
+    stepped(p, row, "lens_black", &|i| is(i, "edges", "black") as u8 as f64);
+    let at = |kind: &str, k: &str, d: f64| -> Vec<f64> { per.iter().map(|i| i.filter(|i| i.kind == kind).map_or(0.0, |i| n(&i.props, k, d))).collect() };
+    column(p, row, id, "lens_s", &at("fisheye", "strength", 1.0));
+    if per.iter().flatten().any(|i| i.kind == "fisheye" && i.props.contains_key("fov")) {
+        let cams: Vec<f64> = all.iter().map(|its| its.iter().find(|i| i.kind == "camera").map(|c| n(&c.props, "fov", 50.0)).unwrap_or(50.0)).collect();
+        let fovs: Vec<f64> = per.iter().zip(&cams).map(|(i, c)| i.filter(|i| i.kind == "fisheye").and_then(|i| num(&i.props, "fov")).unwrap_or(*c)).collect();
+        column(p, row, id, "lens_fov", &fovs);
     }
-    let zoom: Vec<f64> = per.iter().map(|i| match i.filter(same) {
-        Some(i) => num(&i.props, "zoom").unwrap_or(if fisheye { 1.0 } else { (1.0 + n(&i.props, "k1", 0.0) + n(&i.props, "k2", 0.0)).max(1.0) }),
+    column(p, row, id, "lens_k1", &at("distortion", "k1", 0.0));
+    column(p, row, id, "lens_k2", &at("distortion", "k2", 0.0));
+    let zoom: Vec<f64> = per.iter().map(|i| match i {
+        Some(i) => num(&i.props, "zoom").unwrap_or(if i.kind == "fisheye" { 1.0 } else { (1.0 + n(&i.props, "k1", 0.0) + n(&i.props, "k2", 0.0)).max(1.0) }),
         None => 1.0,
     }).collect();
     column(p, row, id, "lens_zoom", &zoom);
 }
 
 /// The camera's motion blur (engine/render/src/engine/motion_blur.rs): mb_on keyed per frame (0 where a frame has none), its
-/// shutter keyed (a frame without it holds the nearest frame's, which an off frame doesn't draw), its samples the first
-/// frame's.
+/// shutter, samples and kind keyed (a frame without it holds the nearest frame's, which an off frame doesn't draw).
 pub fn motion_blur(all: &[Vec<Item>], p: &mut Program, row: &mut BTreeMap<String, V>) {
     let per: Vec<Option<Item>> = all.iter().map(|its| its.iter().find(|i| i.kind == "mblur").cloned()).collect();
     if !per.iter().any(Option::is_some) {
@@ -271,12 +308,8 @@ pub fn motion_blur(all: &[Vec<Item>], p: &mut Program, row: &mut BTreeMap<String
     column(p, row, id, "mb_on", &per.iter().map(|i| i.is_some() as u8 as f64).collect::<Vec<_>>());
     let its = filled(&per);
     column(p, row, id, "mb_shutter", &its.iter().map(|i| n(&i.props, "shutterAngle", 0.5)).collect::<Vec<_>>());
-    if let Some(s) = num(&its[0].props, "samples") {
-        row.insert("mb_samples".into(), V::N(s));
-    }
-    if its[0].props.get("kind").and_then(Value::as_str) == Some("bevy") {
-        row.insert("mb_bevy".into(), V::N(1.0));
-    }
+    column(p, row, id, "mb_samples", &its.iter().map(|i| n(&i.props, "samples", 4.0)).collect::<Vec<_>>());
+    column(p, row, id, "mb_bevy", &its.iter().map(|i| (i.props.get("kind").and_then(Value::as_str) == Some("bevy")) as u8 as f64).collect::<Vec<_>>());
 }
 
 /// a part's `rotation` as glam's Quat [x, y, z, w] (Bevy's identity when it has none)
@@ -294,18 +327,6 @@ fn quat_columns(p: &mut Program, row: &mut BTreeMap<String, V>, id: &str, name: 
     for (k, axis) in ["qx", "qy", "qz", "qw"].iter().enumerate() {
         exact(p, row, id, &format!("{name}_{axis}"), &qs.iter().map(|q| q[k]).collect::<Vec<_>>());
     }
-}
-
-/// A `#rgb`, `#rrggbb` or `#rrggbbaa` colour as sRGB 0..1, alpha last (a holder's background as the camera's clear,
-/// keyed bg_r..bg_a)
-pub fn rgba_of(c: &str) -> Option<[f64; 4]> {
-    let h = c.strip_prefix('#')?;
-    let h: String = if h.len() == 3 { h.chars().flat_map(|c| [c, c]).collect() } else { h.to_string() };
-    if h.len() != 6 && h.len() != 8 {
-        return None;
-    }
-    let at = |i: usize| u8::from_str_radix(h.get(i..i + 2)?, 16).ok().map(|v| v as f64 / 255.0);
-    Some([at(0)?, at(2)?, at(4)?, if h.len() == 8 { at(6)? } else { 1.0 }])
 }
 
 /// A part's composition pass on each frame (`pass`: 0 "scene", from 1 the piece's passes, pass_names), stepped.

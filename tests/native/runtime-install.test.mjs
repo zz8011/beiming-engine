@@ -528,6 +528,16 @@ test('r3dRender 执行目标绑定 rt.real 且 R3D_BIN 符号链接策略统一 
         return { code: 0, signal: null, stdout: '', stderr: '' };
       },
     }), { exitCode: EXIT.CONTRACT, message: /没有字体能画「试帧」，画面上会变成方框/ });
+    // 渲染程序的提醒要传到出片的人那里：同一句只说一次，它渲完自查的那几条不重复说
+    const { notes } = await r3dRender({ real: realBin }, { dir: work }, ['render', 'film.tsx'], {
+      label: '原生渲染', logFile: join(work, 'r5.log'), timeoutMs: 5000, env: {},
+      spawnFn: async (bin, args, { onLine }) => {
+        for (const l of ['WARN  model hat: attach.to "nobody" names no model', 'beiming_r3d: frame 3: the 3D: model a.glb: no node', 'beiming_r3d: frame 4: the 3D: model a.glb: no node',
+          'WARN  render out/n.mp4  0.0 s  floats: a floats', 'beiming_r3d: physics baked: 3 bodies', 'beiming_r3d: warn  font-missing: font "X" not found: drawn in Y', 'beiming_r3d: note  clips  frames 0-9  a, b: a passes into b', '2026-12-30T03:10:32Z  WARN bevy_core_pipeline: MSAA is off']) onLine(l);
+        return { code: 0, signal: null, stdout: '', stderr: '' };
+      },
+    });
+    assert.deepEqual(notes, ['model hat: attach.to "nobody" names no model', 'model a.glb: no node', 'font-missing: font "X" not found: drawn in Y']);
     // SVG 里的 <text> 由 usvg 排，说法不同；看不见的连接符、选择符、空格不算缺字
     const usvg = f => readFileSync(join(REPO_ROOT, 'packages/r3d/vendor/usvg/src/text', f), 'utf8');
     assert.ok(usvg('layout.rs').includes('No fonts with a {}/U+{:X} character were found.') && usvg('mod.rs').includes("No match for '{}' font-family."), 'usvg 改了这两句话，native.mjs 里认它的地方要一起改');

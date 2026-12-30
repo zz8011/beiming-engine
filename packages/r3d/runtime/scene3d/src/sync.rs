@@ -149,8 +149,7 @@ pub fn sync_meshes(
         let rough = if v.contains_key("rough") { num(v, "rough", 0.45) } else { cur.perceptual_roughness };
         let metal = if v.contains_key("metal") { num(v, "metal", 0.0) } else { cur.metallic };
         let emissive = if v.contains_key("emissive_k") {
-            let em = colour(v.get("emissive"), [0.0, 0.0, 0.0, 1.0]).to_linear() * num(v, "emissive_k", 1.0);
-            LinearRgba::rgb(em.red, em.green, em.blue)
+            glow_of(v)
         } else {
             cur.emissive
         };
@@ -226,8 +225,11 @@ pub fn sync_camera(mut commands: Commands, frame: Res<FrameRows>, edit: Option<R
         }
         let mut seen = None;
         if let Some(mut p) = proj {
-            // an orthographic camera (`ortho`: the view's height in metres, keyed; 0 is a perspective one again)
-            if let Some(h) = v.get("ortho").map(|h| h.num() as f32) {
+            // an orthographic camera (`ortho`: the view's height in metres, keyed; 0 is a perspective one again), or one
+            // with a window on a larger view (matchmove's `view_*`, 0 once it's gone; its sync_view puts one on)
+            let window = num(v, "view_w", 0.0) > 0.0 || num(v, "aspect", 0.0) > 0.0;
+            if v.contains_key("ortho") || v.contains_key("view_w") {
+                let h = num(v, "ortho", 0.0);
                 if h > 0.0 {
                     if let Projection::Orthographic(o) = p.as_mut() {
                         match &mut o.scaling_mode {
@@ -242,7 +244,7 @@ pub fn sync_camera(mut commands: Commands, frame: Res<FrameRows>, edit: Option<R
                         }
                         *p = Projection::Orthographic(o);
                     }
-                } else if !matches!(*p, Projection::Perspective(_)) {
+                } else if !window && !matches!(*p, Projection::Perspective(_)) {
                     *p = Projection::Perspective(bevy::camera::PerspectiveProjection { near: num(v, "near", 0.1), far: num(v, "far", 1000.0), ..default() });
                 }
             }
@@ -282,33 +284,35 @@ pub fn sync_camera(mut commands: Commands, frame: Res<FrameRows>, edit: Option<R
             }
         }
         // below 0: a frame without an <AmbientLight>, so the camera has none of its own (rendercam.rs NO_AMBIENT)
+        let tint = || colour(beiming_r3d_sys_frame::keyed(|c| v.get(c).cloned(), "ambient_color").map(V::S).as_ref(), [1.0, 1.0, 1.0, 1.0]);
         match (v.get("ambient").map(|b| b.num() as f32), amb) {
             (Some(b), Some(_)) if b < 0.0 => {
                 commands.entity(e).remove::<AmbientLight>();
             }
             (Some(b), Some(mut a)) => {
-                if a.brightness != b {
-                    a.brightness = b;
+                let color = tint();
+                if a.brightness != b || a.color != color {
+                    (a.brightness, a.color) = (b, color);
                 }
             }
             (Some(b), None) if b >= 0.0 => {
-                commands.entity(e).insert(AmbientLight { color: colour(v.get("ambient_color"), [1.0, 1.0, 1.0, 1.0]), brightness: b, affects_lightmapped_meshes: true });
+                commands.entity(e).insert(AmbientLight { color: tint(), brightness: b, affects_lightmapped_meshes: true });
             }
             _ => {}
         }
-        // a camera into an image drawn only on its frames (`on`, keyed: beiming_r3d-runtime-look's rendercam.rs), written when
-        // the row changes it, so a load's views::off (#48) keeps it off until views::on as it does the rest
+        // a camera drawn only on its frames (`on`, keyed: beiming_r3d-runtime-look's on_column): turned on when the row
+        // changes it, so a load's views::off (#48) keeps it off until views::on as it does the rest; off wherever it
+        // doesn't draw, as views::on turns every one on
         if let (Some(on), Some(c)) = (v.get("on").map(|o| o.num() > 0.5), cam.as_mut()) {
             let was = shown.insert(e, on);
-            if was.map_or(!on, |w| w != on) && c.is_active != on {
+            if c.is_active != on && (!on || was == Some(false)) {
                 c.is_active = on;
             }
         }
-        // a clear keyed frame by frame (bg_r..bg_a, sRGB: a holder's background that changes, runtime/export program.rs)
-        if let (Some(r), Some(mut c)) = (v.get("bg_r"), cam) {
-            let want = Color::srgba(r.num() as f32, num(v, "bg_g", 0.0), num(v, "bg_b", 0.0), num(v, "bg_a", 1.0));
-            if !matches!(c.clear_color, ClearColorConfig::Custom(have) if have == want) {
-                c.clear_color = ClearColorConfig::Custom(want);
+        // what it clears to, each frame's own (a page's background that changes, a second shot's camera with its colour)
+        if let (Some(want), Some(mut c)) = (beiming_r3d_sys_frame::camera::clear_of(v), cam) {
+            if !beiming_r3d_sys_frame::camera::same_clear(&c.clear_color, &want) {
+                c.clear_color = want;
             }
         }
     }
@@ -353,7 +357,15 @@ pub fn sync_lights(frame: Res<FrameRows>, mut commands: Commands, mut q: Query<(
             *t = nt;
         }
         let shadows = |power: f32, now: bool| casts.map_or(now, |c| c.0 && power > 0.0);
+        // how far it reaches and how big it is, as the frame has them (light.rs set them once, from the first frame)
+        let (range, soft) = (num(v, "range", 20.0), num(v, "soft", 0.0));
+        let radius = if soft > 0.0 { soft } else { num(v, "radius", 0.0) };
         if let Some(mut d) = d {
+            #[cfg(feature = "pcss")]
+            {
+                let size = (soft > 0.0).then_some(soft);
+                if d.soft_shadow_size != size { d.soft_shadow_size = size; }
+            }
             let lux = num(v, "lux", 8000.0);
             if d.illuminance != lux {
                 d.illuminance = lux;
@@ -364,7 +376,7 @@ pub fn sync_lights(frame: Res<FrameRows>, mut commands: Commands, mut q: Query<(
             }
             // the frame's <Shadows>: its cascades and biases (RR1)
             let (mut b, mut nb) = (d.shadow_depth_bias, d.shadow_normal_bias);
-            if biases(v, &mut b, &mut nb) { (d.shadow_depth_bias, d.shadow_normal_bias) = (b, nb); }
+            if biases(v, (DirectionalLight::DEFAULT_SHADOW_DEPTH_BIAS, DirectionalLight::DEFAULT_SHADOW_NORMAL_BIAS), &mut b, &mut nb) { (d.shadow_depth_bias, d.shadow_normal_bias) = (b, nb); }
             let c = cascades(v);
             if let Some(mut was) = config.filter(|was| was.bounds != c.bounds || was.overlap_proportion != c.overlap_proportion) { *was = c; }
         }
@@ -373,24 +385,32 @@ pub fn sync_lights(frame: Res<FrameRows>, mut commands: Commands, mut q: Query<(
             if p.intensity != lm {
                 p.intensity = lm;
             }
+            if (p.range, p.radius) != (range, radius) { (p.range, p.radius) = (range, radius); }
+            #[cfg(feature = "pcss")]
+            if p.soft_shadows_enabled != (soft > 0.0) { p.soft_shadows_enabled = soft > 0.0; }
             let sh = shadows(lm, p.shadow_maps_enabled);
             if p.shadow_maps_enabled != sh {
                 p.shadow_maps_enabled = sh;
             }
             let (mut b, mut nb) = (p.shadow_depth_bias, p.shadow_normal_bias);
-            if biases(v, &mut b, &mut nb) { (p.shadow_depth_bias, p.shadow_normal_bias) = (b, nb); }
+            if biases(v, (PointLight::DEFAULT_SHADOW_DEPTH_BIAS, PointLight::DEFAULT_SHADOW_NORMAL_BIAS), &mut b, &mut nb) { (p.shadow_depth_bias, p.shadow_normal_bias) = (b, nb); }
         }
         if let Some(mut r) = rect {
             let lm = num(v, "lumens", 1.0e6);
             if r.intensity != lm {
                 r.intensity = lm;
             }
+            let face = (range, num(v, "width", 1.0), num(v, "height", 1.0));
+            if (r.range, r.width, r.height) != face { (r.range, r.width, r.height) = face; }
         }
         if let Some(mut s) = s {
             let lm = num(v, "lumens", 1.0e6);
             if s.intensity != lm {
                 s.intensity = lm;
             }
+            if (s.range, s.radius) != (range, radius) { (s.range, s.radius) = (range, radius); }
+            #[cfg(feature = "pcss")]
+            if s.soft_shadows_enabled != (soft > 0.0) { s.soft_shadows_enabled = soft > 0.0; }
             // its cone, as its rows animate it (spotlight.rs's light_sway widens every light each frame; light.rs set it once)
             let outer = num(v, "outer", std::f32::consts::FRAC_PI_4);
             let inner = num(v, "inner", 0.0).min(outer);
@@ -400,7 +420,7 @@ pub fn sync_lights(frame: Res<FrameRows>, mut commands: Commands, mut q: Query<(
                 s.shadow_maps_enabled = sh;
             }
             let (mut b, mut nb) = (s.shadow_depth_bias, s.shadow_normal_bias);
-            if biases(v, &mut b, &mut nb) { (s.shadow_depth_bias, s.shadow_normal_bias) = (b, nb); }
+            if biases(v, (SpotLight::DEFAULT_SHADOW_DEPTH_BIAS, SpotLight::DEFAULT_SHADOW_NORMAL_BIAS), &mut b, &mut nb) { (s.shadow_depth_bias, s.shadow_normal_bias) = (b, nb); }
         }
     }
 }

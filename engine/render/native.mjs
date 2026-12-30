@@ -255,7 +255,7 @@ export function runtimeExecutable(rt) {
 }
 
 export async function r3dRender(rt, spec, args, { label, logFile, timeoutMs, env, onStats = null, spawnFn = spawnStream }) {
-  const errors = [], noGlyph = new Set(), noFamily = new Set();
+  const errors = [], notes = new Set(), noGlyph = new Set(), noFamily = new Set();
   let errorTail = 0, stats = null, applied = null, sysinfo = null, backendSeen = null, softwareSeen = false;
   const r = await spawnFn(runtimeExecutable(rt), args, {
     cwd: spec.dir, env, timeoutMs, logFile, quiet: true, label,
@@ -281,6 +281,9 @@ export async function r3dRender(rt, spec, args, { label, logFile, timeoutMs, env
       if (family) noFamily.add(family[1]);
       if (/\bERROR\b/.test(l) || /^beiming_r3d(?:\s+render)?:\s*(?:error\b|[1-9]\d*\s+errors?\b)/i.test(trimmed)) { errors.push(trimmed); errorTail = 8; log(`  │ ${l}`); return; }
       if (errorTail > 0 && trimmed && !/^APPLIED\b/.test(l)) { errors[errors.length - 1] += `\n${trimmed}`; errorTail--; return; }
+      // 渲染程序自己的提醒（画面照出，但多半不是想要的样子），同一句只收一次；它渲完自查的那几条由 floor 一步说
+      const note = /^(?:WARN {2}(?!render )|beiming_r3d: (?:warn {2}|frame \d+: the 3D: |(?=no sound file )))(.+)/.exec(trimmed);
+      if (note) notes.add(note[1]);
       if (/^APPLIED\b/.test(l)) { applied = trimmed; log(`  │ ${trimmed}`); }
       if (/REFUSED/.test(l)) log(`  │ ${trimmed}`);
       if (/SystemInfo/.test(l) && !sysinfo) sysinfo = trimmed;
@@ -303,7 +306,7 @@ export async function r3dRender(rt, spec, args, { label, logFile, timeoutMs, env
     throw fail(EXIT.CONTRACT, 'missing-glyphs', `${label}：这台机器上没有这款字体（${[...noFamily].join('；')}），用它写的 SVG 字、画布字画不出来，measureText 量出来的宽度是 0`,
       '在 fontFamily 或 ctx.font 里补一个这台机器装着的字体名；或者把字写在页面里（<div>），用 <FontFace> 带上字体（measureText 量不到这样带的字体）');
   }
-  return { stats, applied, sysinfo, backend: backendSeen, software: softwareSeen };
+  return { stats, applied, sysinfo, backend: backendSeen, software: softwareSeen, notes: [...notes] };
 }
 
 async function ffmpegRun(args, label, timeoutMs) {
@@ -549,6 +552,8 @@ async function run(ctx) {
     record.actualGraphicsBackend = r.backend || env.WGPU_BACKEND || defaultBackend;
     record.softwareFallback = r.software ? true : (r.backend || defaultBackend) ? false : null;
     if (r.software) warn('运行时日志显示用的是软件渲染（llvmpipe / SwiftShader 等）：速度与画面都不代表 GPU 结果');
+    record.notes = r.notes.map(n => `渲染程序提醒：${n}`);
+    record.notes.forEach(n => warn(n));
   };
 
   try {

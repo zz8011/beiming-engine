@@ -1,6 +1,7 @@
 //! Fields of grass' rows (`<Grass>`, sdk/render/src/3d/grass.tsx): a `grass` row each, its spec (the grids the edit
-//! sampled and the blades' look, as JSON) and whether it casts shadows; systems/grass makes its blades. A field is
-//! the first frame's: it doesn't change over the shot (the wind that moves it is the paint look's).
+//! sampled and the blades' look, as JSON) and whether it casts shadows; systems/grass makes its blades. A row holds
+//! its first frame's: another spec, or its shadow turned on or off, is another row (core/scene's surface_ident and
+//! kept.rs); the wind that moves it is the paint look's.
 
 use super::*;
 

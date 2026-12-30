@@ -312,8 +312,8 @@ impl<'a> FrameShadows<'a> {
     /// A light's shadow cascades (the sun's: light.rs reads them for it alone) and biases (every light's) from the
     /// frame's <Shadows> (RR1). One <Shadows> for the whole piece: its values on the row, as always. Ones that change:
     /// keyed, a frame without one at beiming_r3d's cascades and Bevy's biases for the light's kind (0.02 / 1.8, a bulb's
-    /// 0.08 / 0.6). A bias the light gives itself stays over them, unkeyed.
-    pub fn light(&self, p: &mut Program, row: &mut BTreeMap<String, V>, id: &str, kind: &str, own: &Map<String, Value>) {
+    /// 0.08 / 0.6). A bias the light gives itself (`its`, the light on each frame) is over them.
+    pub fn light(&self, p: &mut Program, row: &mut BTreeMap<String, V>, id: &str, kind: &str, its: &[Item]) {
         let bulb = kind == "point";
         let cols = [
             ("distance", "shadow_dist", 150.0, None),
@@ -324,16 +324,14 @@ impl<'a> FrameShadows<'a> {
             ("normalBias", "shadow_nbias", if bulb { 0.6 } else { 1.8 }, Some("shadow_normal_bias")),
         ];
         for (prop, col, d, mine) in cols {
-            if mine.is_some_and(|m| own.contains_key(m)) {
-                continue;
-            }
-            if !self.varies {
+            let own = |i: &Item| mine.and_then(|m| num(&i.props, m));
+            if !self.varies && !its.iter().any(|i| own(i).is_some()) {
                 if let Some(x) = self.per.iter().flatten().next().and_then(|sh| num(sh, prop)) {
                     row.insert(col.into(), V::N(x));
                 }
                 continue;
             }
-            column(p, row, id, col, &self.per.iter().map(|sh| sh.and_then(|sh| num(sh, prop)).unwrap_or(d)).collect::<Vec<_>>());
+            column(p, row, id, col, &self.per.iter().zip(its).map(|(sh, i)| own(i).or_else(|| sh.and_then(|sh| num(sh, prop))).unwrap_or(d)).collect::<Vec<_>>());
         }
     }
 }
@@ -390,18 +388,27 @@ mod tests {
         let sh = |d: f64| vec![item("shadows", serde_json::json!({"distance": d, "bias": 0.01}))];
         let all = vec![sh(120.0), sh(20.0), sh(120.0), vec![]];
         let (mut p, mut row) = (Program::default(), BTreeMap::new());
-        let own = serde_json::json!({"shadow_normal_bias": 1.0}).as_object().cloned().unwrap();
-        FrameShadows::of(&all).light(&mut p, &mut row, "sun0", "directional", &own);
+        let sun = |own: Value| item("directional", own);
+        let nb = |x: f64| sun(serde_json::json!({"shadow_normal_bias": x}));
+        FrameShadows::of(&all).light(&mut p, &mut row, "sun0", "directional", &[nb(1.0), nb(1.0), nb(1.0), nb(1.0)]);
         let keys = |c: &str| p.keys.get(&("sun0".to_string(), c.to_string())).map(|k| k.iter().map(|(f, v, _)| (*f, *v)).collect::<Vec<_>>());
         assert_eq!(keys("shadow_dist"), Some(vec![(0, 120.0), (1, 20.0), (2, 120.0), (3, 150.0)]));
         assert_eq!(keys("shadow_bias").map(|k| k.last().copied()), Some(Some((3, 0.02))));
         // the light's own normal bias is its own on every frame
-        assert!(keys("shadow_nbias").is_none() && !row.contains_key("shadow_nbias"));
+        assert!(keys("shadow_nbias").is_none() && row.get("shadow_nbias") == Some(&V::N(1.0)));
         // one <Shadows> throughout: on the row, unkeyed
+        let two = [sh(20.0), sh(20.0)];
         let (mut p, mut row) = (Program::default(), BTreeMap::new());
-        FrameShadows::of(&[sh(20.0), sh(20.0)]).light(&mut p, &mut row, "sun0", "directional", &Map::new());
+        FrameShadows::of(&two).light(&mut p, &mut row, "sun0", "directional", &[sun(Value::Null), sun(Value::Null)]);
         assert_eq!(row.get("shadow_dist"), Some(&V::N(20.0)));
         assert!(p.keys.is_empty());
+        // a bias the light changes is each frame's, and the <Shadows>' (else Bevy's) on a frame it gives none
+        let (mut p, mut row) = (Program::default(), BTreeMap::new());
+        let db = sun(serde_json::json!({"shadow_depth_bias": 1.5}));
+        FrameShadows::of(&two).light(&mut p, &mut row, "sun0", "directional", &[db.clone(), sun(Value::Null)]);
+        FrameShadows::of(&two).light(&mut p, &mut row, "sun1", "directional", &[nb(9.0), sun(Value::Null)]);
+        let last = |id: &str, c: &str| p.keys[&(id.to_string(), c.to_string())].last().map(|k| k.1);
+        assert_eq!((last("sun0", "shadow_bias"), last("sun1", "shadow_nbias")), (Some(0.01), Some(1.8)));
     }
 
     #[test]

@@ -148,8 +148,14 @@ fn srgb_to_linear(c: f32) -> f32 {
 /// A panorama file decoded by `image` (Radiance HDR, OpenEXR, 8-bit pictures). Not ffmpeg: it fails every block of
 /// some PIZ .exr files and still exits 0, so the sky came out black with nothing said.
 fn equirect(path: &Path) -> Result<Equirect, String> {
+    // no limit on its size: `image` stops at 512 MB, which a 16K panorama decodes to more than
+    let read = || {
+        let mut r = image::ImageReader::open(path)?;
+        r.no_limits();
+        r.decode()
+    };
     // a grey (luminance-only) .exr is the one kind this reader has no colours for
-    let img = image::open(path).map_err(|e| format!("{}: {e}{}", path.display(), if e.to_string().contains("rgb channels") { " (save it as an RGB .exr, or as .hdr)" } else { "" }))?;
+    let img = read().map_err(|e| format!("{}: {e}{}", path.display(), if e.to_string().contains("rgb channels") { " (save it as an RGB .exr, or as .hdr)" } else { "" }))?;
     let hdr = matches!(img, image::DynamicImage::ImageRgb32F(_) | image::DynamicImage::ImageRgba32F(_));
     let rgb = img.to_rgb32f();
     let (w, h) = (rgb.width() as usize, rgb.height() as usize);

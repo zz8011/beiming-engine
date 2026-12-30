@@ -67,8 +67,8 @@ Put these beside the camera, once each:
   the lit side. Cast shadows are cut hard, so they read as shapes: give it one sun and a tight `<Shadows distance
   firstCascade cascades={1} />`. Then every edge wanders `rag` pixels (`ragScale` across; `boil` frames re-seeds it),
   a fixed paper `grain` lies over it, `sky` (one colour or `[top, bottom]`) fills wherever nothing's drawn, and
-  `palette` (up to 16 colours) snaps every pixel to the nearest. `bands`, `grain`, `rag` and the seed are keyed per
-  frame; the rest is the first frame's, so it's one painting a composition. Light colours: a white surface takes
+  `palette` (up to 16 colours) snaps every pixel to the nearest. Every prop is each frame's own. Light colours: a white
+  surface takes
   exactly `mid`/`shadow` (`shadow="#b4b6bc" mid="#cfa7a2"` is ref-4's cool grey and warm pink).
   A PointLight or SpotLight with `paint` paints a band of its own colour where it reaches (a CRT's glow on a face):
   out to about `6 * sqrt(intensity / 900000)` metres on a surface facing it (`intensity={45000}` about 1.3 m; `range`

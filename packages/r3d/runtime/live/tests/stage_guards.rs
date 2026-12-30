@@ -166,4 +166,10 @@ fn a_new_plate_never_takes_an_old_ones_row() {
     let (set, gone) = ls.frame(Shot { scene: &[fire("cloud")], clear: None });
     assert_eq!(gone.len(), 1, "the old fire dropped");
     assert!(s(spawned(&set, "fire", "sim").first().and_then(|t| t.vals.get("sim"))).contains("cloud"), "{set:?}");
+
+    let fog = |t: &str| node("FogVolume", json!({ "density_texture": t }), vec![]);
+    let mut ls = LiveScene::default();
+    ls.open(Shot { scene: &[fog("/a.ktx2")], clear: None }, 64, 64, 30.0);
+    ls.frame(Shot { scene: &[fog("/a.ktx2")], clear: None });
+    assert_eq!(ls.frame(Shot { scene: &[fog("/b.ktx2")], clear: None }).1.len(), 1, "the old fog dropped");
 }

@@ -18,6 +18,26 @@ fn part(kind: &str, props: Value, shape: Option<&str>, kids: Vec<Node3>) -> Node
     }
 }
 
+/// A bulb whose reach, size and shadow's softness a frame changes: the fast rows send them as the full ones do.
+#[test]
+fn a_bulb_s_reach_and_size_are_the_same_on_both_paths() {
+    // SAFETY: both tests in this binary set the same value, before anything reads the environment
+    unsafe { std::env::set_var("BEIMING_R3D_LIVE3D_CHECK", "1") };
+    let scene = |k: f64| {
+        let bulb = json!({ "position": [0, 2, 0], "intensity": 100, "distance": 2.0 * k, "radius": 0.1 * k, "softShadow": 0.2 * k });
+        vec![part("PointLight", bulb, None, vec![]), part("Mesh", json!({ "name": "ball" }), Some("sphere(1)"), vec![])]
+    };
+    let mut ls = LiveScene::default();
+    ls.open(Shot { scene: &scene(1.0), clear: None }, 64, 64, 30.0);
+    for f in 0..3 {
+        let (set, _) = ls.frame(Shot { scene: &scene(1.0), clear: None });
+        assert!(f == 0 || set.is_empty(), "frame {f}: a still bulb is not sent again: {set:?}");
+    }
+    let (set, _) = ls.frame(Shot { scene: &scene(2.0), clear: None });
+    let bulb = &set.iter().find(|t| t.kind == "light").expect("the bulb is sent").vals;
+    assert_eq!((bulb.get("range"), bulb.get("radius")), (Some(&beiming_r3d_core_program::ir::V::N(4.0)), Some(&beiming_r3d_core_program::ir::V::N(0.2))));
+}
+
 fn scene(q: [f64; 4]) -> Vec<Node3> {
     let sun = json!({ "position": [2, 8, 6], "rotation": q, "illuminance": 9600, "shadow_maps_enabled": true });
     let paint = part(
@@ -39,7 +59,7 @@ fn scene(q: [f64; 4]) -> Vec<Node3> {
 
 #[test]
 fn a_sun_placed_by_its_rotation_is_the_same_on_both_paths() {
-    // SAFETY: the only test in this binary, set before anything reads the environment
+    // SAFETY: both tests in this binary set the same value, before anything reads the environment
     unsafe { std::env::set_var("BEIMING_R3D_LIVE3D_CHECK", "1") };
     // looking from (2, 8, 6) at the origin: digits past the sixth decimal
     let q = [

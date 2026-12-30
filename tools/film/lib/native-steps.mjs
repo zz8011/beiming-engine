@@ -156,6 +156,9 @@ const preflight = {
 // 原生渲染器在自己的 run.json 里记的实测显卡、图形后端与编码器
 const measuredDevice = rec => ({ device: rec.actualDevice || null, backend: rec.actualGraphicsBackend || null, encoder: rec.encoders?.master || null });
 
+// 渲染程序的提醒记在原生渲染器自己的 run.json 里，出片的人看不到：转到这次出片的警告里
+const passOn = (ctx, rec) => { for (const n of rec.notes ?? []) ctx.warn('native-note', n); };
+
 function nativeStep({ kind }) {
   const draft = kind === 'animatic';
   const outName = draft ? 'animatic.mp4' : 'master.mp4';
@@ -181,6 +184,7 @@ function nativeStep({ kind }) {
       if (!fs.existsSync(src)) ctx.fail(1, 'native-output', '原生渲染跑完了，但运行目录里没有 master.mp4', `看 ${ctx.rel(path.join(nd, 'render.log'))}`);
       fs.renameSync(src, path.join(ctx.run.dir, outName));
       const rec = readJson(path.join(nd, 'run.json')) || {};
+      passOn(ctx, rec);
       const dev = measuredDevice(rec);
       ctx.nativeDevice = dev;
       ctx.gpu = dev.device;
@@ -218,7 +222,9 @@ export async function nativeStills(ctx, frames, destDir) {
         fs.renameSync(src, dst);
         done.set(f, dst);
       }
-      ctx.nativeDevice = measuredDevice(readJson(path.join(batchDir, 'run.json')) || {});
+      const rec = readJson(path.join(batchDir, 'run.json')) || {};
+      passOn(ctx, rec);
+      ctx.nativeDevice = measuredDevice(rec);
       fs.writeFileSync(path.join(destDir, DEVICE_FILE), JSON.stringify(ctx.nativeDevice));
     } finally {
       fs.rmSync(path.join(batchDir, 'stills'), { recursive: true, force: true });

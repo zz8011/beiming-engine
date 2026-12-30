@@ -345,8 +345,7 @@ pub fn sync_toon(
         let opacity = if v.contains_key("opacity") { num(v, "opacity", 1.0).clamp(0.0, 1.0) } else { cur.base.base_color.alpha() };
         base.set_alpha(opacity);
         let emissive = if v.contains_key("emissive_k") {
-            let em = colour(v.get("emissive"), [0.0, 0.0, 0.0, 1.0]).to_linear() * num(v, "emissive_k", 1.0);
-            LinearRgba::rgb(em.red, em.green, em.blue)
+            glow_of(v)
         } else {
             cur.base.emissive
         };

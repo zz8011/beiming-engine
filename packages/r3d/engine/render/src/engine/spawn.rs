@@ -48,7 +48,7 @@ pub(crate) fn spawn_camera(world: &mut World, e: Entity, vals: &BTreeMap<String,
                     Camera3d::default(),
                     // the row's `bg` when it has one (a live scene's clear, a page export's), else Bevy's ClearColor resource, which
                     // <BevyResource type="bevy_camera::clear_color::ClearColor"> sets (docs/control conventions C17)
-                    Camera { clear_color: vals.get("bg").map_or(ClearColorConfig::Default, |b| ClearColorConfig::Custom(colour(Some(b), [0.0, 0.0, 0.0, 1.0]))), ..default() },
+                    Camera { clear_color: beiming_r3d_sys_frame::camera::clear_of(vals).unwrap_or_default(), ..default() },
                     target,
                     // ambient occlusion can't multisample, and SMAA or FXAA replace it (scene3d); composition passes read a
                     // single-sampled prepass (compose.rs)

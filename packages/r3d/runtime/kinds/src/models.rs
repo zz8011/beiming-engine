@@ -8,6 +8,11 @@ pub fn models_rows(tracks: &[Track], names: &[String], p: &mut Program) {
         let mut row = BTreeMap::new();
         row.insert("id".into(), V::S(id.clone()));
         let first = &its[0].props;
+        // the row of the model called `to` as this one's first frame has it (a model's track is cut where the one it's fixed
+        // to is: kept.rs's cut_sig), else the first so called
+        let at = track.iter().position(Option::is_some).unwrap_or(0);
+        let called = |i: Option<&Item>, to: &str| i.and_then(|i| i.props.get("name")).and_then(Value::as_str) == Some(to);
+        let row_of = |to: &str| tracks.iter().position(|(_, t)| called(t.get(at).and_then(Option::as_ref), to)).or_else(|| tracks.iter().position(|(_, t)| called(t.iter().flatten().next(), to)));
         name_column(&mut row, first);
         row.insert("src".into(), V::S(src_path(first.get("src").and_then(Value::as_str).unwrap_or(""))));
         match first.get("animation") {
@@ -64,7 +69,7 @@ pub fn models_rows(tracks: &[Track], names: &[String], p: &mut Program) {
         // attached to another model's bone: that model's row by its name
         if let Some(a) = first.get("attach") {
             let to = a.get("to").and_then(Value::as_str).unwrap_or("");
-            if let Some(j) = tracks.iter().position(|(_, t)| t.iter().flatten().next().and_then(|i| i.props.get("name")).and_then(Value::as_str) == Some(to)) {
+            if let Some(j) = row_of(to) {
                 row.insert("attach_to".into(), V::S(format!("model{j}")));
                 row.insert("attach_bone".into(), V::S(a.get("bone").and_then(Value::as_str).unwrap_or("").into()));
             } else {
@@ -76,7 +81,7 @@ pub fn models_rows(tracks: &[Track], names: &[String], p: &mut Program) {
             let (mut joints, mut rows) = (Vec::new(), Vec::new());
             for (joint, to) in b {
                 let to = to.as_str().unwrap_or("");
-                match tracks.iter().position(|(_, t)| t.iter().flatten().next().and_then(|i| i.props.get("name")).and_then(Value::as_str) == Some(to)) {
+                match row_of(to) {
                     Some(j) => {
                         joints.push(joint.clone());
                         rows.push(format!("model{j}"));
@@ -93,38 +98,43 @@ pub fn models_rows(tracks: &[Track], names: &[String], p: &mut Program) {
         // screens on its materials and nodes hidden (<Model screens hide>, beiming_r3d-render's screen.rs): the first frame's
         screen_columns(p, &mut row, &id, &its);
         node_columns(p, &mut row, &id, &its);
-        if let Some(s) = first.get("surfaces") {
-            row.insert("surfaces".into(), V::S(s.to_string()));
+        // each frame's: its colours and finish change on the materials it made (beiming_r3d-sys-material surface.rs's recover)
+        if first.contains_key("surfaces") {
+            keyed_strings(p, &mut row, &id, "surfaces", &its.iter().map(|i| i.props.get("surfaces").map(Value::to_string).unwrap_or_default()).collect::<Vec<_>>());
         }
         if let Some(sm) = first.get("sampler").filter(|v| v.is_object()) {
             row.insert("sampler".into(), V::S(sm.to_string()));
         }
+        // its shaders are the first frame's, their uniforms each frame's (scene3d's sync_model_shaders), a list as long
         if let Some(sh) = first.get("shader") {
             row.insert("shader".into(), V::S(sh.to_string()));
+            let uniforms = |i: &Item| Value::from_iter(i.props.get("shader").and_then(Value::as_array).into_iter().flatten().map(|s| s.get("uniforms").cloned().unwrap_or_default())).to_string();
+            keyed_strings(p, &mut row, &id, "shader_u", &its.iter().map(uniforms).collect::<Vec<_>>());
         }
         if let Some(t) = first.get("toon") {
             row.insert("toon".into(), V::S(t.to_string()));
         }
         grid_columns(&mut row, first);
-        // a look (beiming_r3d-render's look.rs): which one keyed by the frame, the rest the first frame's
+        // a look (beiming_r3d-render's look.rs), all of it each frame's; what a frame doesn't give, where another does, is
+        // what look.rs takes for it
         if its.iter().any(|i| i.props.contains_key("look")) {
             column(p, &mut row, &id, "look", &its.iter().map(|i| look_of(&i.props)).collect::<Vec<_>>());
-            for (prop, col) in [("pixelSize", "look_px"), ("lift", "look_lift"), ("gain", "look_gain")] {
-                if let Some(x) = num(first, prop) {
-                    row.insert(col.into(), V::N(x));
+            let theme = |i: &Item| i.props.get("theme").and_then(Value::as_str).unwrap_or("dark").to_string();
+            for (prop, col, dark, light) in [("pixelSize", "look_px", 6.0, 6.0), ("lift", "look_lift", 0.28, 0.35), ("gain", "look_gain", 0.9, 0.75)] {
+                if its.iter().any(|i| num(&i.props, prop).is_some()) {
+                    column(p, &mut row, &id, col, &its.iter().map(|i| n(&i.props, prop, if theme(i) == "light" { light } else { dark })).collect::<Vec<_>>());
                 }
             }
-            match first.get("edgeColor") {
-                Some(Value::String(c)) => {
-                    row.insert("look_edge".into(), V::S(if c == "none" { String::new() } else { hex_of(c).unwrap_or_default() }));
-                }
-                Some(Value::Null) | Some(Value::Bool(false)) => {
-                    row.insert("look_edge".into(), V::S(String::new()));
-                }
-                _ => {}
+            if its.iter().any(|i| i.props.contains_key("edgeColor")) {
+                let edge = |i: &Item| match i.props.get("edgeColor") {
+                    None => "#000000".to_string(),
+                    Some(Value::String(c)) if c != "none" => hex_of(c).unwrap_or_default(),
+                    _ => String::new(),
+                };
+                keyed_strings(p, &mut row, &id, "look_edge", &its.iter().map(edge).collect::<Vec<_>>());
             }
-            if let Some(t) = first.get("theme").and_then(Value::as_str) {
-                row.insert("look_theme".into(), V::S(t.to_string()));
+            if its.iter().any(|i| i.props.contains_key("theme")) {
+                keyed_strings(p, &mut row, &id, "look_theme", &its.iter().map(theme).collect::<Vec<_>>());
             }
         }
         meshseq::glitch_columns(p, &mut row, &id, &its);
@@ -222,7 +232,7 @@ pub fn plates_rows(tracks: &[Track], p: &mut Program) {
     }
 }
 
-/// fog volumes (a <VolumetricFog>'s boxes of air): placement, density and colour keyed, the rest the first frame's
+/// fog volumes (a <VolumetricFog>'s boxes of air): every value keyed but the density texture, which cuts the track (kept.rs)
 pub fn fogs_rows(tracks: &[Track], p: &mut Program) {
     for (k, (_, track)) in tracks.iter().enumerate() {
         let its = filled(&track);
@@ -239,12 +249,13 @@ pub fn fogs_rows(tracks: &[Track], p: &mut Program) {
                 row.insert(name.to_string(), V::N(c[0][k]));
             }
         }
-        let first = &its[0].props;
-        // and its density texture (Bevy's density_texture, a .ktx2 3D image's path: 3d/fog_volumes' bunny)
-        for (prop, col) in [("absorption", "absorption"), ("scattering", "scattering"), ("anisotropy", "anisotropy"), ("falloff", "falloff"), ("density_texture", "density_tex")] {
-            if let Some(x) = first.get(prop).and_then(|v| v.as_f64().map(V::N).or_else(|| v.as_str().map(|s| V::S(s.into())))) {
-                row.insert(col.into(), x);
-            }
+        // FogVolume's defaults (sdk/render/src/3d/volumetric.tsx)
+        for (col, d) in [("absorption", 0.3), ("scattering", 0.3), ("anisotropy", 0.5), ("falloff", 0.0), ("soft", 0.0), ("taper", 0.0)] {
+            column(p, &mut row, &id, col, &its.iter().map(|i| n(&i.props, col, d)).collect::<Vec<_>>());
+        }
+        // Bevy's density_texture, a .ktx2 3D image's path (3d/fog_volumes' bunny)
+        if let Some(t) = its[0].props.get("density_texture").and_then(Value::as_str) {
+            row.insert("density_tex".into(), V::S(t.into()));
         }
         placement(p, &mut row, &id, &its);
         visible(p, &mut row, &id, &track);
@@ -259,7 +270,7 @@ pub fn fires_rows(tracks: &[Track], p: &mut Program) {
         let id = format!("fire{k}");
         let mut row = BTreeMap::new();
         row.insert("id".into(), V::S(id.clone()));
-        for (prop, d) in [("time", 0.0), ("intensity", 6.0)] {
+        for (prop, d) in [("time", 0.0), ("intensity", 6.0), ("speed", 1.0), ("opacity", 1.0)] {
             column(p, &mut row, &id, prop, &its.iter().map(|i| n(&i.props, prop, d)).collect::<Vec<_>>());
         }
         let colors: Vec<String> = its.iter().map(|i| hex(i.props.get("color")).unwrap_or("#ff7a1f".into())).collect();
@@ -271,7 +282,7 @@ pub fn fires_rows(tracks: &[Track], p: &mut Program) {
             }
         }
         let first = &its[0].props;
-        for prop in ["seed", "speed", "steps", "opacity"] {
+        for prop in ["seed", "steps"] {
             if let Some(x) = num(first, prop) {
                 row.insert(prop.into(), V::N(x));
             }
@@ -280,9 +291,7 @@ pub fn fires_rows(tracks: &[Track], p: &mut Program) {
         // it stops in the shadow maps (1 unless the SDK says otherwise; 0 casts none)
         if let Some(sim) = first.get("sim").filter(|s| s.is_object()) {
             row.insert("sim".into(), V::S(sim.to_string()));
-            if let Some(x) = num(first, "shadow") {
-                row.insert("shadow".into(), V::N(x));
-            }
+            column(p, &mut row, &id, "shadow", &its.iter().map(|i| n(&i.props, "shadow", 1.0)).collect::<Vec<_>>());
         }
         placement(p, &mut row, &id, &its);
         visible(p, &mut row, &id, &track);

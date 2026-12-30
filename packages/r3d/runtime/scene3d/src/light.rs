@@ -177,9 +177,9 @@ pub fn cascades(vals: &BTreeMap<String, V>) -> bevy::light::CascadeShadowConfig 
     .build()
 }
 
-/// A frame's shadow biases onto a light's, where its row has them (a <Shadows>' or the light's own).
-pub fn biases(vals: &BTreeMap<String, V>, depth: &mut f32, normal: &mut f32) -> bool {
-    let (b, nb) = (vals.get("shadow_bias").map_or(*depth, |v| v.num() as f32), vals.get("shadow_nbias").map_or(*normal, |v| v.num() as f32));
+/// A frame's shadow biases onto a light's: its row's (a <Shadows>' or the light's own), else Bevy's for its kind (`bevy`).
+pub fn biases(vals: &BTreeMap<String, V>, bevy: (f32, f32), depth: &mut f32, normal: &mut f32) -> bool {
+    let (b, nb) = (num(vals, "shadow_bias", bevy.0), num(vals, "shadow_nbias", bevy.1));
     let changed = (b, nb) != (*depth, *normal);
     (*depth, *normal) = (b, nb);
     changed
@@ -198,11 +198,11 @@ pub fn fog_volume(world: &mut World, e: Entity, id: &str, vals: &BTreeMap<String
             Err(err) => eprintln!("beiming_r3d: FogVolume density_texture {p}: {err}"),
         }
     }
-    world.entity_mut(e).insert((fv, fog_transform(vals), FogRank(id.to_string()), FogShape {
-        falloff: num(vals, "falloff", 0.0).max(0.0),
-        soft: num(vals, "soft", 0.0).clamp(0.0, 1.0),
-        taper: num(vals, "taper", 0.0).clamp(0.0, 1.0),
-    }));
+    world.entity_mut(e).insert((fv, fog_transform(vals), FogRank(id.to_string()), fog_shape(vals)));
+}
+
+fn fog_shape(v: &BTreeMap<String, V>) -> FogShape {
+    FogShape { falloff: num(v, "falloff", 0.0).max(0.0), soft: num(v, "soft", 0.0).clamp(0.0, 1.0), taper: num(v, "taper", 0.0).clamp(0.0, 1.0) }
 }
 
 /// The render world's fog volumes, by rank (filled each extraction).
@@ -256,15 +256,16 @@ pub fn fog_values(fv: &mut bevy::light::FogVolume, v: &BTreeMap<String, V>) {
     fv.scattering_asymmetry = num(v, "anisotropy", 0.5).clamp(-0.99, 0.99);
 }
 
-/// Fog volumes where the frame's rows put them, as thick and as coloured as they say.
-pub fn sync_fog_volumes(frame: Res<FrameRows>, mut q: Query<(Entity, &mut Transform, &mut bevy::light::FogVolume)>) {
-    for (e, mut t, mut fv) in &mut q {
+/// Fog volumes where the frame's rows put them, as thick, as coloured and in the shape they say.
+pub fn sync_fog_volumes(frame: Res<FrameRows>, mut q: Query<(Entity, &mut Transform, &mut bevy::light::FogVolume, &mut FogShape)>) {
+    for (e, mut t, mut fv, mut shape) in &mut q {
         let Some(v) = frame.vals(e) else { continue };
         let v = &v;
         let nt = fog_transform(v);
         if *t != nt {
             *t = nt;
         }
+        shape.set_if_neq(fog_shape(v));
         let mut next = fv.clone();
         fog_values(&mut next, v);
         if next.density_factor != fv.density_factor || next.fog_color != fv.fog_color || next.absorption != fv.absorption || next.scattering != fv.scattering || next.scattering_asymmetry != fv.scattering_asymmetry {

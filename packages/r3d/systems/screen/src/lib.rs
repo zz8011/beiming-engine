@@ -27,7 +27,7 @@
 //! `screen_power`). `crt: false` draws the picture flat and sharp (an LCD): unlit, at the page's own colours times the
 //! spec's `brightness` (1), and with `alpha: true` (Screen's background see-through) blended by the page's alpha.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use bevy::prelude::*;
@@ -238,10 +238,15 @@ pub fn spawn_panel(world: &mut World, e: Entity, t: &Tup) -> Result<(), String> 
     Ok(())
 }
 
-/// Each model's `hide` nodes hidden, once it's loaded.
+/// Said of a name in a model's `nodes` or `hide` that none of its nodes has: the part stays as its file has it.
+fn no_node(v: &BTreeMap<String, V>, prop: &str, name: &str, has: Vec<&str>) {
+    let model = ["name", "id"].iter().find_map(|k| match v.get(*k) { Some(V::S(s)) => Some(s.as_str()), _ => None }).unwrap_or("?");
+    eprintln!("WARN  model {model}: {prop} names {name:?} and no node of it is called that; its nodes: {}{}", has[..has.len().min(12)].join(", "), if has.len() > 12 { ", …" } else { "" });
+}
+
 /// Each model's <Model nodes> local transforms set on its glTF nodes, by name, every frame (what a row doesn't give
 /// stays as the node has it).
-fn pose_nodes(frame: Res<FrameRows>, models: Query<Entity, With<ModelReady>>, kids: Query<&Children>, mut nodes: Query<(&Name, &mut Transform)>) {
+fn pose_nodes(frame: Res<FrameRows>, models: Query<Entity, With<ModelReady>>, kids: Query<&Children>, mut nodes: Query<(&Name, &mut Transform)>, mut said: Local<HashSet<(Entity, String)>>) {
     for e in &models {
         if !frame.may_have("node0") {
             return;
@@ -250,11 +255,13 @@ fn pose_nodes(frame: Res<FrameRows>, models: Query<Entity, With<ModelReady>>, ki
         let mut i = 0;
         while let Some(V::S(name)) = v.get(&format!("node{i}")) {
             let col = |c: &str| { let k = format!("node{i}_{c}"); v.contains_key(&k).then(|| num(&v, &k, 0.0)) };
+            let mut found = false;
             for d in descendants(e, &kids) {
                 let Ok((n, mut t)) = nodes.get_mut(d) else { continue };
                 if n.as_str() != name {
                     continue;
                 }
+                found = true;
                 if let (Some(x), Some(y), Some(z)) = (col("x"), col("y"), col("z")) {
                     t.translation = Vec3::new(x, y, z);
                 }
@@ -265,21 +272,27 @@ fn pose_nodes(frame: Res<FrameRows>, models: Query<Entity, With<ModelReady>>, ki
                     t.scale = Vec3::new(x, y, z);
                 }
             }
+            if !found && said.insert((e, name.clone())) {
+                no_node(&v, "nodes", name, descendants(e, &kids).into_iter().filter_map(|d| nodes.get(d).ok()).map(|(n, _)| n.as_str()).collect());
+            }
             i += 1;
         }
     }
 }
 
+/// Each model's `hide` nodes hidden, once it's loaded.
 fn hide_nodes(mut commands: Commands, frame: Res<FrameRows>, models: Query<Entity, (With<ModelReady>, Without<HideDone>)>, kids: Query<&Children>, names: Query<&Name>) {
     for e in &models {
         commands.entity(e).insert(HideDone);
         let Some(v) = frame.vals(e) else { continue };
         let Some(serde_json::Value::Array(list)) = json(v.get("hide")) else { continue };
         let want: Vec<&str> = list.iter().filter_map(serde_json::Value::as_str).collect();
-        for d in descendants(e, &kids) {
-            if names.get(d).is_ok_and(|n| want.contains(&n.as_str())) {
-                commands.entity(d).insert(Visibility::Hidden);
-            }
+        let has: Vec<(Entity, &str)> = descendants(e, &kids).into_iter().filter_map(|d| Some((d, names.get(d).ok()?.as_str()))).collect();
+        for (d, _) in has.iter().filter(|(_, n)| want.contains(n)) {
+            commands.entity(*d).insert(Visibility::Hidden);
+        }
+        for w in want.iter().filter(|w| !has.iter().any(|(_, n)| n == *w)) {
+            no_node(&v, "hide", w, has.iter().map(|(_, n)| *n).collect());
         }
     }
 }

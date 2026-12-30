@@ -10,8 +10,8 @@ export type Only<A, T> = { [K in keyof A]: K extends keyof T ? T[K] : never };
 
 /** beiming-r3d's extension of StandardMaterial (a Bevy MaterialExtension of beiming-r3d's): graph paper over the surface for
  *  greybox levels, lines every `cell` world units (fixed in the world, so they run on across shapes), a heavier one
- *  every `major` cells (4), in `color`, and each face of a Box outlined in `edge` ("" for no outlines). Its colours are
- *  the first frame's. It goes in an ExtendedMaterial's `extension`. */
+ *  every `major` cells (4), in `color`, and each face of a Box outlined in `edge` ("" for no outlines). It goes in an
+ *  ExtendedMaterial's `extension`. */
 export interface GridExtensionProps {
   /** world units between grid lines */
   cell: number;

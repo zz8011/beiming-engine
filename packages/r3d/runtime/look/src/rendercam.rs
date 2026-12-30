@@ -17,12 +17,12 @@ pub fn render_cameras(all: &[Vec<Item>], tracks: &[(String, Vec<Option<Item>>)],
         let mut row = BTreeMap::new();
         row.insert("id".into(), V::S(id.clone()));
         placed(all, p, &mut row, &id, &its);
+        clear_column(p, &mut row, &id, &its.iter().map(|c| bg_of(c).unwrap_or_default()).collect::<Vec<_>>());
         let first = &its[0].props;
         row.insert("into".into(), V::S(first.get("target").and_then(Value::as_str).unwrap_or_default().to_string()));
-        let on: Vec<f64> = track.iter().map(|t| t.as_ref().is_some_and(|i| i.props.get("active") != Some(&Value::Bool(false))) as u8 as f64).collect();
-        if on.iter().any(|o| *o == 0.0) {
-            row.insert("on".into(), V::N(on[0]));
-            p.keys.insert((id.clone(), "on".into()), step_keys(&on));
+        let on: Vec<bool> = track.iter().map(|t| t.as_ref().is_some_and(|i| i.props.get("active") != Some(&Value::Bool(false)))).collect();
+        if on.iter().any(|o| !o) {
+            on_column(p, &mut row, &id, &on);
         }
         row.insert("tonemap".into(), V::S(first.get("tonemap").and_then(Value::as_str).unwrap_or("none").to_string()));
         // its own aspect where its image's shape isn't it (three draws a projection into any target; matchmove's OffAxis)
@@ -38,13 +38,17 @@ pub fn render_cameras(all: &[Vec<Item>], tracks: &[(String, Vec<Option<Item>>)],
 }
 
 /// A camera's ambient light, from the AmbientLights on its `layers`: their intensities summed per frame (`ambient`,
-/// keyed) and the first one's colour. Any such light sends the column, so one of brightness 0 turns the ambient off as
-/// Bevy's does; with none, the camera keeps Bevy's default 80.
+/// keyed) and each frame's first one's colour. Any such light sends the column, so one of brightness 0 turns the ambient
+/// off as Bevy's does; with none, the camera keeps Bevy's default 80.
 pub(crate) fn ambient_columns(all: &[Vec<Item>], p: &mut Program, row: &mut BTreeMap<String, V>, id: &str, layers: &[u64]) {
-    let Some(first) = ambients(all.iter().flatten(), layers).next() else { return };
+    if ambients(all.iter().flatten(), layers).next().is_none() {
+        return;
+    }
     column(p, row, id, "ambient", &all.iter().map(|its| if ambients(its, layers).next().is_some() { ambient_on(its, layers) } else { NO_AMBIENT }).collect::<Vec<_>>());
-    if let Some(c) = hex(first.props.get("color")).filter(|c| c != "#ffffff") {
-        row.insert("ambient_color".into(), V::S(c));
+    let white = || "#ffffff".to_string();
+    let colours: Vec<String> = all.iter().map(|its| ambients(its, layers).next().and_then(|a| hex(a.props.get("color"))).unwrap_or_else(white)).collect();
+    if colours.iter().any(|c| *c != white()) {
+        keyed_strings(p, row, id, "ambient_color", &colours);
     }
 }
 

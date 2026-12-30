@@ -46,7 +46,7 @@ export interface LookProps {
    * `a` on paper `b`, hatched `scale` pixels apart), "blueprint" and "neon" (ground `a`, lines `b` ruled every `scale`
    * metres), "halftone" (dots `scale` pixels apart), "thermal" (`a` to `b` to white by tone), "poster" (three flat
    * tones of `a` and `b`), "wash" (watercolour let down to paper `b`) or "mono" (`a` to `b` by tone); `amount` 0-1 of
-   * it. Keyed per frame (the colours are the first frame's) */
+   * it. Each frame's own */
   cuts?: LookCut[];
   /** worlds: how far the cuts' edges tear (m; 0 a clean ball), and a lit rim just inside them (its width in m, its
    * colour) */

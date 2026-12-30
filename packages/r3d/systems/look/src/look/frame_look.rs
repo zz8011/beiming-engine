@@ -24,7 +24,8 @@ pub fn sync_frame_look(
     pass_mask: Res<super::super::compose::PassMask>,
     mut st: Local<FrameLookState>,
 ) {
-    let Ok((cam, mut target, mut camera, msaa, hdr, tm, ink, untm)) = main.single_mut() else { return };
+    let mut on = main.iter_mut().filter(|m| drawing(&frame, m.0));
+    let (Some((cam, mut target, mut camera, msaa, hdr, tm, ink, untm)), None) = (on.next(), on.next()) else { return };
     let Some(v) = frame.vals(cam) else { return };
     let v = &v;
     // the outline: on, changed or off with the row
@@ -53,7 +54,7 @@ pub fn sync_frame_look(
                 *target = t;
             }
             if let Some((t, c, u)) = st.own.clone() {
-                camera.clear_color = c;
+                camera.clear_color = clear_of(v).unwrap_or(c);
                 match t {
                     Some(t) => commands.entity(cam).insert(t),
                     None => commands.entity(cam).remove::<Tonemapping>(),
@@ -124,7 +125,7 @@ pub fn sync_frame_look(
                 commands.entity(cam).remove::<super::super::bevy_api::Untonemapped>();
             }
         }
-        let want_clear = if paint && p.sky_top.w > 0.0 { ClearColorConfig::Custom(Color::NONE) } else { own_clear };
+        let want_clear = if paint && p.sky_top.w > 0.0 { ClearColorConfig::Custom(Color::NONE) } else { clear_of(v).unwrap_or(own_clear) };
         if !same_clear(&camera.clear_color, &want_clear) {
             camera.clear_color = want_clear;
         }

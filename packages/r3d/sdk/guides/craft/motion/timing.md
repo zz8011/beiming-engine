@@ -89,6 +89,10 @@ export default function Scenes() {
 registerRoot(() => <Composition id="scenes" component={Scenes} width={1080} height={1920} fps={30} durationInFrames={142} />);
 ```
 
+The overlap is for scenes of page elements. Two scenes with a `<Canvas3D>` each are one 3D scene on the frames they
+share: the later one's camera sees both scenes' parts under both scenes' lights, and the render warns of it. Cut between
+3D scenes, or dip to a colour laid over them.
+
 ## Pacing cuts to a song's energy
 
 This is standard procedure for any music-led piece. Before cutting anything to a song, map it

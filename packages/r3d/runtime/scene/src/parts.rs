@@ -71,6 +71,29 @@ fn shader_row(id: String, it: &Item) -> BTreeMap<String, V> {
     row
 }
 
+/// How soft a light's shadows are, how far it reaches and how big it is, each a column every frame takes (parts.rs keys
+/// them, fast.rs sends them).
+pub(crate) fn light_size(kind: &str, m: &Map<String, Value>) -> impl Iterator<Item = (&'static str, f64)> {
+    let (sun, rect) = (kind == "directional", kind == "rect");
+    // soft shadows (PCSS): `true` for the default size (a sun's 0.5, a bulb's 0.25 m), or the size
+    let soft = match m.get("softShadow") {
+        Some(Value::Bool(true)) => if sun { 0.5 } else { 0.25 },
+        Some(Value::Number(x)) => x.as_f64().unwrap_or(0.0),
+        _ => n(m, "softness", 0.0),
+    };
+    [
+        ("soft", soft.max(0.0), !rect),
+        ("range", num(m, "distance").filter(|d| *d > 0.0).unwrap_or(20.0), !sun),
+        // Bevy's radius: a spherical area light's highlight (3d/spherical_area_lights)
+        ("radius", n(m, "radius", 0.0).max(0.0), !sun && !rect),
+        ("width", n(m, "width", 1.0), rect),
+        ("height", n(m, "height", 1.0), rect),
+    ]
+    .into_iter()
+    .filter(|c| c.2)
+    .map(|c| (c.0, c.1))
+}
+
 /// lights: directional (towards its target, the origin by default), point, spot
 pub(crate) fn lights_rows(all: &[Vec<Item>], tr: &Tracks, p: &mut Program) {
     let mut li = 0;
@@ -121,33 +144,11 @@ pub(crate) fn lights_rows(all: &[Vec<Item>], tr: &Tracks, p: &mut Program) {
         if kind != "directional" && first.get("paint") == Some(&Value::Bool(true)) {
             row.insert("paint".into(), V::N(1.0));
         }
-        // soft shadows (PCSS): `true` for the default size (a sun's 0.5, a bulb's 0.25 m), or the size
-        let soft = match first.get("softShadow") {
-            Some(Value::Bool(true)) => Some(if kind == "directional" { 0.5 } else { 0.25 }),
-            Some(Value::Number(x)) => x.as_f64(),
-            _ => num(first, "softness"),
-        };
-        if let Some(r) = soft.filter(|r| *r > 0.0) {
-            row.insert("soft".into(), V::N(r));
-        }
-        // each frame's <Shadows>' cascades (the sun's) and biases (every light's), RR1
-        shadows.light(p, &mut row, &id, kind, first);
-        // the light's own biases (Bevy's shadow_depth_bias, shadow_normal_bias), over a <Shadows>'
-        for (prop, col) in [("shadow_depth_bias", "shadow_bias"), ("shadow_normal_bias", "shadow_nbias")] {
-            if let Some(x) = num(first, prop) {
-                row.insert(col.into(), V::N(x));
-            }
-        }
-        // a bulb's or spot's reach, and its size (Bevy's radius: a spherical area light's highlight, 3d/spherical_area_lights)
-        for (prop, col) in [("distance", "range"), ("radius", "radius")].iter().filter(|_| kind != "directional") {
-            if let Some(d) = num(first, prop).filter(|d| *d > 0.0) {
-                row.insert(col.to_string(), V::N(d));
-            }
-        }
-        // a rectangle of light: its face's size
-        if kind == "rect" {
-            row.insert("width".into(), V::N(r6(n(first, "width", 1.0))));
-            row.insert("height".into(), V::N(r6(n(first, "height", 1.0))));
+        // each frame's <Shadows>' cascades (the sun's) and biases (every light's, or the light's own), RR1
+        shadows.light(p, &mut row, &id, kind, &its);
+        let sizes: Vec<Vec<(&'static str, f64)>> = its.iter().map(|i| light_size(kind, &i.props).collect()).collect();
+        for (k, (col, _)) in sizes[0].iter().enumerate() {
+            column(p, &mut row, &id, col, &sizes.iter().map(|s| s[k].1).collect::<Vec<_>>());
         }
         if kind == "spot" { // its cone, keyed: spotlight.rs's light_sway widens it every frame
             let outer: Vec<f64> = its.iter().map(|i| n(&i.props, "angle", std::f64::consts::FRAC_PI_3).clamp(0.0, std::f64::consts::FRAC_PI_2)).collect();
@@ -191,9 +192,16 @@ pub(crate) fn meshes_rows(tr: &Tracks, names: &[String], p: &mut Program) {
         let metal0 = if has("metalnessMap") || has("metallicRoughnessMap") { 1.0 } else { 0.0 };
         column(p, &mut row, &id, "rough", &mats.iter().map(|m| n(m, "roughness", rough0)).collect::<Vec<_>>());
         column(p, &mut row, &id, "metal", &mats.iter().map(|m| n(m, "metalness", metal0)).collect::<Vec<_>>());
-        if let Some(e) = hex(m0.get("emissive")).filter(|e| e != "#000000") {
-            row.insert("emissive".into(), V::S(e));
+        let glows: Vec<String> = mats.iter().map(|m| hex(m.get("emissive")).unwrap_or("#000000".into())).collect();
+        if glows.iter().any(|e| e != "#000000") {
+            row.insert("emissive".into(), V::S(glows[0].clone()));
             column(p, &mut row, &id, "emissive_k", &mats.iter().map(|m| emissive_power(m)).collect::<Vec<_>>());
+            if glows.iter().any(|e| *e != glows[0]) {
+                let c: Vec<[f64; 3]> = glows.iter().map(|c| rgb(c)).collect();
+                for (k, name) in ["em_r", "em_g", "em_b"].iter().enumerate() {
+                    beiming_r3d_runtime_look::exact(p, &mut row, &id, name, &c.iter().map(|v| v[k]).collect::<Vec<_>>());
+                }
+            }
         }
         let see_through = mats.iter().any(|m| m.get("transparent") == Some(&Value::Bool(true)) || num(m, "opacity").is_some_and(|o| o < 1.0));
         if see_through {
