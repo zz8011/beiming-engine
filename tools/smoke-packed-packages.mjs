@@ -1031,7 +1031,7 @@ const command = defineCommand({
     'BEIMING_ANGLE=swiftshader BEIMING_GPU=software-ok node tools/smoke-packed-packages.mjs --install --without-webgpu   # 没有显卡的机器',
   ],
   run: async (ctx) => {
-    if (ctx.opts.part !== undefined && !ctx.opts.install) {
+    if (ctx.opts.part !== null && ctx.opts.part !== undefined && !ctx.opts.install) {
       throw new CliError('usage.bad-argument', '--part 只能配合 --install 使用', `请加上 --install，例如：--install --part ${INSTALL_SMOKE_PARTS[0]}`);
     }
     const { part: resolvedPart } = resolveInstallSmokePart(ctx.opts.part);

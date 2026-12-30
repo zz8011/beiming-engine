@@ -552,6 +552,7 @@ test('负例（Fail-Closed）：非法 --part、空 --part、原型键与未带 
     ['--install', '--part', '', '--json'],
     ['--install', '--part', 'constructor', '--json'],
     ['--part', INSTALL_SMOKE_PARTS[0], '--json'],
+    ['--part', '', '--json'],
   ]) {
     const r = runTool(args);
     assert.equal(r.status, 2, `${args.join(' ')} 应返回退出码 2，实得 ${r.status}：${r.stderr}`);
@@ -560,4 +561,16 @@ test('负例（Fail-Closed）：非法 --part、空 --part、原型键与未带 
     assert.equal(env.exitCode, 2);
     assert.equal(env.error.code, 'usage.bad-argument');
   }
+});
+
+test('正向 CLI 回归：不带 --install 且不带 --part 调用时，parseArgs 默认 part=null 不得误报 usage.bad-argument', (t) => {
+  const base = tempBase(t, 'bm-cli-no-install-');
+  const repo = writeRepo(base, 'clean');
+  const r = runTool(['--root', repo, '--json']);
+  assert.equal(r.status, 0, `预期退出码 0，实得 ${r.status}：${r.stdout} ${r.stderr}`);
+  const env = JSON.parse(r.stdout);
+  assert.equal(env.ok, true);
+  assert.equal(env.exitCode, 0);
+  assert.equal(env.data.zeroPhantomDeps, true);
+  assert.deepEqual(env.data.verifiedVerbs, [...EXPECTED_MCP_VERBS]);
 });
