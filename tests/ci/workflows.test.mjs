@@ -15,6 +15,7 @@ import { discover } from '../../tools/run-tests.mjs';
 import { planCi, splitWindows, splitBeiming, splitAudioPy, splitEngine, splitCi, UNIT_LEGS, RENDER_LEGS, WINDOWS_LEGS } from './shards.mjs';
 import { classifyCiPaths } from './ci-filter.mjs';
 import { PHASES as SMOKE_PHASES } from './smoke-render.mjs';
+import { INSTALL_SMOKE_PARTS } from '../../tools/smoke-packed-packages.mjs';
 import {
   ACTIVE_SOURCE_RE,
   cleanMicrosoftAptSources,
@@ -359,10 +360,16 @@ test('ci.yml：十五个 job 都在（含路径过滤 filter、Rust 内核 rust 
   assert.match(jobs['unit-node24'], /python-version: '3\.12'/);
   assert.match(jobs['unit-node24'], /node tools\/run-tests\.mjs --parallel --timeout 900 --require python\b/);
   assert.doesNotMatch(jobs['unit-node24'], /playwright-core|FFMPEG_URL|beiming-ffmpeg|beiming-apt|tools\/fonts\/fetch\.mjs/, 'unit-node24 不得安装浏览器、FFmpeg 或字体');
-  assert.equal(ciJobs['env-smoke-matrix'].name, 'env-smoke (${{ matrix.os }})', 'env-smoke-matrix 任务名须保持 env-smoke (${{ matrix.os }})');
+  assert.equal(ciJobs['env-smoke-matrix'].name, 'env-smoke (${{ matrix.os }}, ${{ matrix.part }})', 'env-smoke-matrix 任务名须保持 env-smoke (${{ matrix.os }}, ${{ matrix.part }})');
   assert.equal(ciJobs['env-smoke-matrix']['runs-on'], '${{ matrix.os }}', 'env-smoke-matrix 直接按 matrix.os 选托管运行器');
-  assert.deepEqual(ciJobs['env-smoke-matrix'].strategy.matrix, { os: ['ubuntu-24.04', 'windows-2025'] }, 'env-smoke-matrix 固定跑 Linux 与 Windows 两路，任何触发都一样');
-  assert.equal(ciJobs['env-smoke-matrix'].steps.find(s => String(s.uses).startsWith('actions/upload-artifact@'))?.with?.name, 'env-smoke-${{ matrix.os }}', 'env-smoke-matrix 产物名须保持 env-smoke-${{ matrix.os }}');
+  assert.deepEqual(
+    ciJobs['env-smoke-matrix'].strategy.matrix,
+    { os: ['ubuntu-24.04', 'windows-2025'], part: [...INSTALL_SMOKE_PARTS] },
+    'env-smoke-matrix 固定跑 Linux 与 Windows × INSTALL_SMOKE_PARTS 全部无损分片',
+  );
+  assert.equal(ciJobs['env-smoke-matrix'].steps.find(s => String(s.uses).startsWith('actions/upload-artifact@'))?.with?.name, 'env-smoke-${{ matrix.os }}-${{ matrix.part }}', 'env-smoke-matrix 产物名须含 matrix.os 与 matrix.part 防冲突');
+  assert.match(jobs['env-smoke-matrix'], /SMOKE_PART: \$\{\{ matrix\.part \}\}/, 'env-smoke-matrix 须经 env 传递 SMOKE_PART，不在 run 中内联展开');
+  assert.match(jobs['env-smoke-matrix'], /node tools\/smoke-packed-packages\.mjs --install --part "\$SMOKE_PART" --without-webgpu --json > out\/ci\/install-smoke\.json/);
   assert.match(jobs['env-smoke-matrix'], /hashFiles\('tools\/env\/doctor\.mjs'\) != ''/);
   assert.match(jobs['env-smoke'], /needs: \[filter, env-smoke-matrix\]/);
   assert.match(jobs['env-smoke'], /if: always\(\)/);
@@ -380,9 +387,9 @@ test('ci.yml：十五个 job 都在（含路径过滤 filter、Rust 内核 rust 
       'render (tests-render-env)', 'render (tests-beiming-b)', 'render (tests-beiming-c)',
       'render (tests-rest-a)', 'render (tests-rest-b)', 'render (tests-audio-a)', 'render (tests-audio-b)',
     ], 'UNIT_NODE24_RESULT'],
-    ['env-smoke', 'ENV_RESULT', 'RUN_ENV_SMOKE', 'env-smoke', [
-      'env-smoke (ubuntu-24.04)', 'env-smoke (windows-2025)',
-    ], null],
+    ['env-smoke', 'ENV_RESULT', 'RUN_ENV_SMOKE', 'env-smoke',
+      ['ubuntu-24.04', 'windows-2025'].flatMap(osName => INSTALL_SMOKE_PARTS.map(part => `env-smoke (${osName}, ${part})`)),
+    null],
     ['windows-paths', 'WINDOWS_RESULT', 'RUN_WINDOWS', 'windows-paths', [
       'windows-paths (core)', 'windows-paths (tests-audio-py-a)', 'windows-paths (tests-audio-py-b)',
       'windows-paths (tests-audio-py-c)', 'windows-paths (tests-rest-a)', 'windows-paths (tests-rest-b)',

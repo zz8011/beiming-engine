@@ -1274,7 +1274,7 @@ jobs:
   # 再把 npm 包打出来、装上，照使用者的步骤做一支片：别的任务测的都是仓库检出，漏打进包的命令只有这里看得出来。
   # 不加 macOS：托管的 macOS 机器常排不上队，会把发版卡住；发版前由维护者在自己的 Mac 上测（docs/RELEASING.md 步骤 1）
   env-smoke-matrix:
-    name: env-smoke (${{ matrix.os }})
+    name: env-smoke (${{ matrix.os }}, ${{ matrix.part }})
     needs: filter
     if: needs.filter.outputs.run_env_smoke == 'true' && needs.filter.outputs.is_draft != 'true'
     runs-on: ${{ matrix.os }}
@@ -1283,10 +1283,22 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, windows-2025]
+        # 无损 3 分片（LPT 降序置顶最重分片 c-final）：覆盖面与全量 100% 等价，分片定义单一真源在 tools/smoke-packed-packages.mjs
+        part: [c-final, c-previs, cli-abd-mcp]
     defaults:
       run:
         shell: bash
     steps:
+      # 托管机在检出前排除 Windows Defender 实时扫描，降低检出、npm install 与出片 I/O 开销；无 Defender 权限的环境容错降级
+      - name: 排除 Windows Defender 实时扫描（仅托管机）
+        if: runner.os == 'Windows' && runner.environment != 'self-hosted'
+        shell: pwsh
+        run: |
+          try {
+            Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, "$env:LOCALAPPDATA\npm-cache", "$env:LOCALAPPDATA\pip" -ErrorAction Stop
+          } catch {
+            Write-Output "::warning::Defender exclusion skipped: $_"
+          }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.ref }}
@@ -1367,16 +1379,17 @@ jobs:
           node tools/env/doctor.mjs --route a --json > out/ci/doctor-a.json || rc=$?
           node tools/env/doctor.mjs --route c --json > out/ci/doctor-c.json || rc=$?
           exit $rc
-      - name: 装好的包真做一支片（beiming setup → 四条路线新建 → 照看片流程出正式版、再出一版）
+      - name: 装好的包真做一支片（分片 ${{ matrix.part }}：beiming setup → 四条路线与看片流程无损分片）
         env:
           BEIMING_ANGLE: swiftshader   # 托管机器没有显卡，软件渲染放行；经 mcp connect 的 WebGPU 出片由 release.yml 跑
           BEIMING_GPU: software-ok
-        run: node tools/smoke-packed-packages.mjs --install --without-webgpu --json > out/ci/install-smoke.json
+          SMOKE_PART: ${{ matrix.part }}
+        run: node tools/smoke-packed-packages.mjs --install --part "$SMOKE_PART" --without-webgpu --json > out/ci/install-smoke.json
       - name: 上传自检结果
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: env-smoke-${{ matrix.os }}
+          name: env-smoke-${{ matrix.os }}-${{ matrix.part }}
           path: out/ci/
           if-no-files-found: ignore
           retention-days: 14
@@ -1428,8 +1441,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GATE_PREFIX: env-smoke
           EXPECTED_LEGS: |
-            env-smoke (ubuntu-24.04)
-            env-smoke (windows-2025)
+            env-smoke (ubuntu-24.04, c-final)
+            env-smoke (ubuntu-24.04, c-previs)
+            env-smoke (ubuntu-24.04, cli-abd-mcp)
+            env-smoke (windows-2025, c-final)
+            env-smoke (windows-2025, c-previs)
+            env-smoke (windows-2025, cli-abd-mcp)
         run: |
           set -euo pipefail
           echo "filter: $FILTER_RESULT, run_env_smoke: $RUN_ENV_SMOKE, is_draft: $IS_DRAFT, env-smoke-matrix: $ENV_RESULT"

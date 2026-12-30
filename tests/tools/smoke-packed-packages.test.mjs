@@ -12,7 +12,17 @@ import process from 'node:process';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { licenseIds, parseReuseToml } from '../../tools/compliance/lib/reuse.mjs';
-import { EXPECTED_MCP_VERBS, findNodeModulesInAncestors, resolveNpmCliJs, smokePackedPackages, validatePackedFiles } from '../../tools/smoke-packed-packages.mjs';
+import {
+  EXPECTED_MCP_VERBS,
+  INSTALL_SMOKE_PART_PHASES,
+  INSTALL_SMOKE_PARTS,
+  INSTALL_SMOKE_PHASES,
+  findNodeModulesInAncestors,
+  resolveInstallSmokePart,
+  resolveNpmCliJs,
+  smokePackedPackages,
+  validatePackedFiles,
+} from '../../tools/smoke-packed-packages.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const CLI = path.join(ROOT, 'tools/smoke-packed-packages.mjs');
@@ -496,4 +506,71 @@ test('精确放行非测试的 director-spec 运行时文件，其余 *-spec.* �
   for (const bad of ['core/kernel/fake-spec.mjs', syntheticDirectorTest, 'packages/aesthetic-gates/foo-spec.mjs', 'core/kernel/DIRECTOR-SPEC.mjs']) {
     assert.ok(validatePackedFiles([bad]).violations.some((v) => v.rule === 'forbidden-file'), bad);
   }
+});
+
+test('installSmoke 分片 parity：所有分片并集与全量阶段严格 1:1 守恒（零漏、零重），且源码每个 phaseSet.has 都已编入分片', () => {
+  assert.ok(INSTALL_SMOKE_PHASES.length >= 5, `全量阶段数过少：${INSTALL_SMOKE_PHASES.length}`);
+  assert.ok(INSTALL_SMOKE_PARTS.length >= 2, `分片数应不少于 2：${INSTALL_SMOKE_PARTS.length}`);
+
+  const seen = new Map();
+  for (const part of INSTALL_SMOKE_PARTS) {
+    const phases = INSTALL_SMOKE_PART_PHASES[part];
+    assert.ok(Array.isArray(phases) && phases.length > 0, `分片 ${part} 不能为空`);
+    const resolved = resolveInstallSmokePart(part);
+    assert.equal(resolved.part, part);
+    assert.deepEqual(resolved.phases, phases);
+    for (const p of phases) {
+      assert.ok(!seen.has(p), `阶段 ${p} 被重复分派到 ${seen.get(p)} 与 ${part}`);
+      seen.set(p, part);
+    }
+  }
+  assert.deepEqual([...seen.keys()].sort(), [...INSTALL_SMOKE_PHASES].sort(), '分片并集必须与 INSTALL_SMOKE_PHASES 完全一致');
+
+  // 不传 --part（undefined / null）必须回到全量阶段
+  assert.deepEqual(resolveInstallSmokePart(undefined), { part: null, phases: INSTALL_SMOKE_PHASES });
+  assert.deepEqual(resolveInstallSmokePart(null), { part: null, phases: INSTALL_SMOKE_PHASES });
+
+  // 源码里所有 phaseSet.has('...') 引用都必须登记在 INSTALL_SMOKE_PHASES（防新增阶段漏编分片）
+  const src = readFileSync(CLI, 'utf8');
+  const referenced = [...new Set([...src.matchAll(/phaseSet\.has\('([^']+)'\)/g)].map((m) => m[1]))].sort();
+  assert.deepEqual(referenced, [...INSTALL_SMOKE_PHASES].sort(), '源码 phaseSet.has 引用必须与 INSTALL_SMOKE_PHASES 逐项一致');
+  // c-final 分片只豁免 animatic、不双豁免 look,animatic（避免切入 direct=true 破坏正常看片流程语义）
+  assert.doesNotMatch(src, /'waive',\s*'look,animatic'/, 'c-final 不得同时豁免 look,animatic 切入 direct 模式');
+});
+
+test('负例（Fail-Closed）：非法 --part、空 --part、原型键与未带 --install 的 --part 一律非零退出（exit 2）', () => {
+  for (const bad of ['', 'unknown-part', 'all', '__proto__', 'toString', 'constructor', 42]) {
+    assert.throws(
+      () => resolveInstallSmokePart(bad),
+      (err) => err?.code === 'usage.bad-argument',
+      `非法 part=${String(bad)} 必须抛 usage.bad-argument`,
+    );
+  }
+
+  for (const args of [
+    ['--install', '--part', 'no-such-part', '--json'],
+    ['--install', '--part', '', '--json'],
+    ['--install', '--part', 'constructor', '--json'],
+    ['--part', INSTALL_SMOKE_PARTS[0], '--json'],
+    ['--part', '', '--json'],
+  ]) {
+    const r = runTool(args);
+    assert.equal(r.status, 2, `${args.join(' ')} 应返回退出码 2，实得 ${r.status}：${r.stderr}`);
+    const env = JSON.parse(r.stdout);
+    assert.equal(env.ok, false);
+    assert.equal(env.exitCode, 2);
+    assert.equal(env.error.code, 'usage.bad-argument');
+  }
+});
+
+test('正向 CLI 回归：不带 --install 且不带 --part 调用时，parseArgs 默认 part=null 不得误报 usage.bad-argument', (t) => {
+  const base = tempBase(t, 'bm-cli-no-install-');
+  const repo = writeRepo(base, 'clean');
+  const r = runTool(['--root', repo, '--json']);
+  assert.equal(r.status, 0, `预期退出码 0，实得 ${r.status}：${r.stdout} ${r.stderr}`);
+  const env = JSON.parse(r.stdout);
+  assert.equal(env.ok, true);
+  assert.equal(env.exitCode, 0);
+  assert.equal(env.data.zeroPhantomDeps, true);
+  assert.deepEqual(env.data.verifiedVerbs, [...EXPECTED_MCP_VERBS]);
 });
