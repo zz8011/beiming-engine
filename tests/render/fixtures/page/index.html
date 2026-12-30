@@ -53,6 +53,7 @@ if (fail !== 'norender') window.render = t => {
 if (fail === 'missing-script') { const s = document.createElement('script'); s.src = './does-not-exist.js'; document.head.appendChild(s); }
 if (fail === 'syntax') import(URL.createObjectURL(new Blob(['const a = 1;\nconst b = ;'], { type: 'text/javascript' })));
 if (fail === 'json') JSON.parse('{bad');
+if (fail === 'chain') setTimeout(() => { for (const code of ['var kit = { a: 1,, };', 'makeKit();']) { const s = document.createElement('script'); s.src = URL.createObjectURL(new Blob([code], { type: 'text/javascript' })); s.async = false; document.head.append(s); } });
 if (fail === 'missing-image') { const i = new Image(); i.src = './does-not-exist.png'; }
 if (fail === 'network') fetch('https://example.invalid/texture.png').catch(() => {});
 if (q.has('check')) import(`./shade/patch.js?check=${Number(q.get('check'))}`).then(() => { window.READY = true; });

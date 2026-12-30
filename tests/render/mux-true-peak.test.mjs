@@ -103,6 +103,15 @@ test('mux 真峰值上限限幅：低上限档位达标且默认 -1.0 dBTP 保�
       assert.ok(m.TP <= -1.0, `TP=${m.TP}`);
     });
 
+    await t.test('默认档位：雨点一样短促的噪声限过以后又冒过上限，要接着压，不能判成出不了片', async () => {
+      const rain = join(dir, 'rain.wav'), out = join(dir, 'out-rain.mp4');
+      ff('-f', 'lavfi', '-i', "aevalsrc='0.03*sin(2*PI*220*t)+0.9*(2*random(0)-1)*exp(-60*mod(t,0.11))':s=48000:d=2:c=stereo", '-c:a', 'pcm_f32le', rain);
+      const r = await muxCli(video, rain, out);
+      assert.equal(r.code, 0, r.log);
+      const m = measureLoudness(out);
+      assert.ok(Math.abs(m.I + 14) <= 0.5 && m.TP <= -1.0, `I=${m.I} TP=${m.TP}`);
+    });
+
     await t.test('--true-peak -3.0：满幅高波峰比混音不再超标失败，响度与真峰值均达标', async () => {
       const out = join(dir, 'out-tp3.mp4');
       const r = await muxCli(video, hotWav, out, '--true-peak', '-3.0');

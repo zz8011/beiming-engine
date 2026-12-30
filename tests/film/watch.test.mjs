@@ -494,6 +494,7 @@ test('复看：新旧两版左右并排；看不出区别就重新打开，再�
   assert.ok(fs.existsSync(path.join(ROOT, st.dir, 'second', pair.file)));
   const asked = fs.readFileSync(path.join(ROOT, st.dir, 'second/task.md'), 'utf8');
   assert.doesNotMatch(asked, /新|旧图|改过的那/, '不说哪边是新的');
+  assert.match(asked, /\n- W1（S3）：/, '图上印着帧号，题目里再写原来是第几帧，就认得出哪边是旧的');
   assert.match(asked, /这里列着的不用再写进 issues，逐镜答题时也不算它们/);
   assert.match(s.refused('contract.answers-incomplete', 'answer', '--file', s.fill(second, 'second', a => { a.shots[2].answers[4] = '否'; })).message, /只有任务里列过的旧毛病，就改答「是」/);
   assert.match(s.refused('contract.answers-incomplete', 'answer', '--file', s.fill(second, 'second', a => { a.rechecks[0].answer = '看不出区别'; })).message, /W1 答了「看不出区别」，没写为什么/);

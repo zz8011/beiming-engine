@@ -392,7 +392,7 @@ export async function runTexts({ pageDir, profile, film = null, step = 1, readyT
             const m = recorded.frames[f].contrast.find(x => x.id === d.id && x.text === d.text && x.box?.length === 4 && x.box.every((n, k) => n === d.box[k]));
             return { d, m, via: m?.via || 'text', why: m?.notextError };
           }
-          const text = measureContrast(A, Bt, d.box);
+          const text = measureContrast(A, Bt, d.box, Infinity);
           if (text?.separable) return { d, m: text, via: 'text' };
           const m = measureContrast(A, Bl ??= decodePng(shots.layer), d.box);
           return { d, m: text?.faint && !m?.separable ? { ...m, faint: true } : m, via: 'layer' };
@@ -418,10 +418,10 @@ export async function runTexts({ pageDir, profile, film = null, step = 1, readyT
             continue;
           }
           rows.push({ ...(m || { separable: false }), id: tr.id, text: tr.text, frame: f, alpha: d.alpha, via });
-          if (m?.plate && via === 'notext') { finding(ct, { key: `plate@${tr.id}`, target: tr.id, frames: [f, f + 1], status: 'warn', message: `「${tr.text}」第 ${f} 帧${HID_PLATE}：对比度没法算，要人看这一帧字清不清楚`, hint: '网址带 ?notext=1 时只别画字，字后面的牌子、底板照画' }); continue; }
+          if (m?.plate && !m.separable && via === 'notext') { finding(ct, { key: `plate@${tr.id}`, target: tr.id, frames: [f, f + 1], status: 'warn', message: `「${tr.text}」第 ${f} 帧${HID_PLATE}：对比度没法算，要人看这一帧字清不清楚`, hint: '网址带 ?notext=1 时只别画字，字后面的牌子、底板照画' }); continue; }
           if (m?.faint) { finding(ct, { key: `unmeasured@${tr.id}`, target: tr.id, frames: [f, f + 1], status: 'warn', message: `「${tr.text}」第 ${f} 帧和背景几乎一个颜色，对比度没测到：要人看这一帧字清不清楚`, hint: '看不清就换字的颜色，或在字后面垫一块底' }); continue; }
           if (!m || !m.separable) { finding(ct, { key: `unmeasured@${tr.id}`, target: tr.id, frames: [f, f + 1], status: 'warn', message: `「${tr.text}」第 ${f} 帧分不出字和背景（关掉文字后画面没变），对比度没测到${why ? `；带 ?notext=1 的那一页没开成：${why}` : ''}`, hint: offscreen ? '文字若画在三维场景里，要人工看这一帧' : NOTEXT_HINT }); continue; }
-          if (m.ratio < T.minContrast) finding(ct, { key: `low@${tr.id}`, target: tr.id, frames: [f, f + 1], message: `「${tr.text}」第 ${f} 帧对比度 ${m.ratio}:1，低于 ${T.minContrast}:1`, hint: '先看字的颜色：深色画面用浅字，浅色画面用深字；还不够再加暗晕、描边或半透明底板，或换个落点；VISUAL-DESIGN §6.3' });
+          if (m.ratio < T.minContrast) finding(ct, { key: `low@${tr.id}`, target: tr.id, frames: [f, f + 1], message: `「${tr.text}」第 ${f} 帧对比度 ${m.ratio}:1，低于 ${T.minContrast}:1`, hint: `${m.plate && via === 'notext' ? '字后面有牌子的，先让带 ?notext=1 的那一页留着牌子再量；没有牌子的，' : ''}先看字的颜色：深色画面用浅字，浅色画面用深字；还不够再加暗晕、描边或半透明底板，或换个落点；VISUAL-DESIGN §6.3` });
           else if (m.ratio < T.goodContrast) finding(ct, { key: `fair@${tr.id}`, target: tr.id, frames: [f, f + 1], status: 'warn', message: `「${tr.text}」第 ${f} 帧对比度 ${m.ratio}:1，低于建议的 ${T.goodContrast}:1` });
         }
       }

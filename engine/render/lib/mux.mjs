@@ -102,16 +102,16 @@ export async function mux({ video, audio, out, fps = null, frames = null, grain 
       const I1 = Number(m1.I), P1 = Number(m1.Peak);
       const firstPassOk = strictCeiling && Math.abs(I1 - target) <= tolerance && P1 <= truePeak;
       if (!firstPassOk && P1 > AIM) {
-        // 线性增益后 AAC 的真峰值放不下：过采样限幅。限幅会带走响度，按测得的差值补增益重做，直到落在 ±0.1 LU 内（低上限档位同时不超真峰值上限），最多 5 次（低上限含阈值微调最多 8 次）
+        // 线性增益后 AAC 的真峰值放不下：过采样限幅。限幅会带走响度，按测得的差值补增益重做，直到落在 ±0.1 LU 内；雨点、脚步这类短促的噪声
+        // 限过以后编成 AAC 又会冒过上限，就把限幅线再压低。最多 8 次
         LIMITED = true;
-        const maxIter = strictCeiling ? 8 : 5;
         for (let n = 1; ; n++) {
           await enc(lim(G, limit));
           const m2 = await measure(path.join(T, 'a.m4a'), signal);
           const I2 = Number(m2.I), P2 = Number(m2.Peak);
-          const peakOver = strictCeiling && Number.isFinite(P2) && P2 > truePeak;
+          const peakOver = Number.isFinite(P2) && P2 > truePeak;
           const loudOk = Math.abs(I2 - target) <= 0.1;
-          if ((!peakOver && loudOk) || n >= maxIter) break;
+          if ((!peakOver && loudOk) || n >= 8) break;
           if (peakOver) {
             const nextLimit = clampLim(limit * 10 ** (-(P2 - AIM) / 20));
             if (nextLimit < limit) limit = nextLimit;

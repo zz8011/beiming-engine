@@ -246,7 +246,9 @@ export function flowStatus(target, { loaded = null, outRoot = null, profile = nu
     const outdated = finals.find(f => f.outdated), unseen = finals.find(f => !f.watched && !f.verdict), unsaid = finals.find(f => f.verdict !== 'approve');
     if (!finals.length || outdated) return { next: `正式出片：${final(outdated?.profile ?? wanted)}` };
     if (unseen && !direct) return { next: watchFinal(unseen) };
-    return { next: unsaid ? showFinal(unsaid.runId) : null };
+    // 作品改没改过这里看不出来：之后又出过小样，就把两种都说清
+    const newer = unsaid && findRun(out, (r, id) => id > unsaid.runId && isSample(r));
+    return { next: unsaid ? `${newer ? `正式版 ${version(unsaid)}之后又出过小样（${newer.id}）：作品改过的，先重出正式版：${final(unsaid.profile)}；没改过，就` : ''}${showFinal(unsaid.runId)}` : null };
   })();
   const showLook = () => {
     const since = gates.look.record ? Date.parse(gates.look.record.at) : 0;

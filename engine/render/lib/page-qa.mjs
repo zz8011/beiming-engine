@@ -198,7 +198,7 @@ async function snapshotPeaks(film, peaks, onPng) {
   try {
     await setCSS(css.text);
     for (const { peak, region: r } of regions) {
-      peak.measurement = measureContrast(r.on, decodePng(await capture(r.clip)), r.box);
+      peak.measurement = measureContrast(r.on, decodePng(await capture(r.clip)), r.box, Infinity);
     }
     if (css.layer !== css.text) {
       // 仅对未分离的路径字取隐藏整层的背景。
