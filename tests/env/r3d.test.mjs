@@ -55,7 +55,7 @@ function fakeRuntime({ version = LOCK.version, sourceTree = LOCK.sourceTree, bod
   return { dir, exe, sha };
 }
 
-test('setup 装渲染程序：下载不到只记成没装上，说清不影响别的路线，不让整个 setup 失败', async () => {
+test('setup 装渲染程序：没有能下载的编好的包时只记成没装上，说清不影响别的路线，不让整个 setup 失败', async () => {
   const cache = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-r3d-step-')), names = ['XDG_CACHE_HOME', 'LOCALAPPDATA', 'BEIMING_R3D_MIRROR', 'BEIMING_SKIP_R3D_INSTALL'];
   const old = names.map(n => process.env[n]);
   Object.assign(process.env, { XDG_CACHE_HOME: cache, LOCALAPPDATA: cache, BEIMING_R3D_MIRROR: 'http://127.0.0.1:9', BEIMING_SKIP_R3D_INSTALL: '' });

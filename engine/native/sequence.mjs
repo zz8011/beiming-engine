@@ -48,13 +48,17 @@ async function convert(pairs, filters = []) {
   for (let i = 0; i < pairs.length; i += n) {
     await Promise.all(pairs.slice(i, i + n).map(async ([from, to]) => {
       const p = await spawnStream(ffmpeg(), ['-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-i', from, ...filters, to], { timeoutMs: 600000, quiet: true, label: 'FFmpeg' });
-      if (p.code !== 0) throw fail(EXIT.FAIL, 'ffmpeg', `FFmpeg 失败：${p.stderr.trim().slice(0, 400)}`);
+      if (p.code !== 0) throw fail(EXIT.FAIL, 'ffmpeg', `FFmpeg 读不了 ${basename(from)}：${p.stderr.trim().slice(0, 400)}`, '多半是这张图没写完或坏了：重新导出它再来');
     }));
   }
 }
-async function isPng(file) {
-  const h = await open(file);
-  try { return (await h.read(Buffer.alloc(8), 0, 8, 0)).buffer.toString('hex') === '89504e470d0a1a0a'; } finally { await h.close(); }
+/** 头是 PNG、尾是 IEND 块：写到一半断掉的图不算，交给 FFmpeg，它会报错停下（渲染程序遇到读不出的图不报错，拿上一张顶） */
+async function wholePng(file) {
+  const h = await open(file), at = async (n, pos) => (await h.read(Buffer.alloc(n), 0, n, pos)).buffer.toString('hex');
+  try {
+    const { size } = await h.stat();
+    return size > 20 && await at(8, 0) === '89504e470d0a1a0a' && await at(12, size - 12) === '0000000049454e44ae426082';
+  } finally { await h.close(); }
 }
 const pair = (s, name) => { const m = /^(\d+)x(\d+)$/.exec(String(s)); if (!m) throw fail(EXIT.USAGE, 'bad-value', `${name} 要写成 WxH：${s}`); return [+m[1], +m[2]]; };
 
@@ -128,12 +132,12 @@ function videoFrames(file, tmp, { from, until, fps }) {
 
 async function dirFrames(src, tmp) {
   if (!existsSync(src)) throw fail(EXIT.ENV, 'missing-input', `找不到图片目录 ${src}`);
-  const files = (await readdir(src)).filter(f => /\.(png|jpe?g|webp)$/i.test(f)).sort();
+  const files = (await readdir(src)).filter(f => /\.(png|jpe?g|webp)$/i.test(f)).sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));   // frame_2 排在 frame_10 前面
   if (!files.length) throw fail(EXIT.ENV, 'missing-input', `${src} 里没有图片`);
   const rest = [];
   for (const [i, f] of files.entries()) {
     const from = join(src, f), to = join(tmp, `f${String(i).padStart(5, '0')}.png`);
-    if (await isPng(from)) await copyFile(from, to);
+    if (await wholePng(from)) await copyFile(from, to);
     else rest.push([from, to]);
   }
   await convert(rest);

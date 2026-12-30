@@ -2,7 +2,7 @@
 // 打开页面失败时静态服务必须关闭以免挂住进程。使用测试夹具页面与无头浏览器（BEIMING_GPU=software-ok）。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
@@ -324,5 +324,14 @@ test('图片目录：PNG 原样拷过去，JPG 转成 PNG，按文件名排序',
     assert.deepEqual(sheet.size, [32, 16]);
     assert.ok(readFileSync(join(dir, 'out', '000000.png')).equals(readFileSync(join(src, 'a.png'))));
     assert.equal(readFileSync(join(dir, 'out', '000001.png')).subarray(1, 4).toString(), 'PNG');
+    // 名字没补零也按数排；写到一半断掉的图要停下来说，不能悄悄放过去
+    const named = join(dir, 'named'), whole = readFileSync(join(src, 'a.png'));
+    mkdirSync(named);
+    writeFileSync(join(named, 'f_2.png'), whole);
+    copyFileSync(join(dir, 'out', '000001.png'), join(named, 'f_10.png'));
+    await makeSequence({ kind: 'frames', src: named, out: join(dir, 'named-out'), output: 'frames' });
+    assert.ok(readFileSync(join(dir, 'named-out', '000000.png')).equals(whole), 'f_2 要排在 f_10 前面');
+    writeFileSync(join(named, 'f_3.png'), whole.subarray(0, whole.length >> 1));
+    await assert.rejects(makeSequence({ kind: 'frames', src: named, out: join(dir, 'broken'), output: 'frames' }), /FFmpeg 读不了 f_3\.png/);
   } finally { await fsRetryRm(dir, { recursive: true, force: true }); }
 });
