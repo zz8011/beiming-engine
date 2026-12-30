@@ -1,5 +1,5 @@
-- B 路线：`Grade` 的 `temperature`、`tint`、`shadows`、`midtones`、`highlights` 不开 `Bloom` 时一点用没有，`saturation`、`exposure` 只管物体、不管天空；现在写了哪一项，整幅画面连天空一起变。写了这几项、又没开 `Bloom` 的旧片子画面会变：天空也过色调映射，亮的天空约暗一到两成，和开了 `Bloom` 时一样。只写暗角、色散的片子画面不变。
-- B 路线：写在 `Camera3d` 里的 `AntiAliasing` 等场景组件以前被悄悄丢掉，现在生效；`<>…</>` 里的 `DepthOfField`、`AmbientLight` 认得出是在镜头里。一个场景写两个 `Grade` 以前后一个不起作用，现在停下来要求合成一个。
-- B 路线：几个写了没反应的参数现在生效：给模型盖自发光贴图（`<Model>` 里的 `emissive_texture`）、模型自带贴图的取样方式（`<Model sampler>`）、雾团的边缘变淡和上宽下窄（`<FogVolume>` 的 `soft`、`taper`）。旧片子里写过的，画面会变。
-- B 路线：渲染程序看出来的问题现在和出片的警告一起列出来，以前只写进日志：点名要的字体没有、换成了别的，模型挂在一个不存在的模型上，两个镜头同时画整幅，声音文件找不到。`<Model>` 的 `nodes`、`hide` 写错零件名以前根本不说，现在也列，并给出模型里有哪些名字。
-- B 路线：`Instances` 的 `scale`、`Mesh3d` 的数字 `scale` 可以写 0，那一帧那一份不画（负数照样拒绝）。
+- B 路线：`Grade` 的 `temperature`、`tint`、`shadows`、`midtones`、`highlights` 不开 `Bloom` 时一点用没有，`saturation`、`exposure` 只管物体、不管天空；现在写了哪一项，整幅画面连天空一起变。写了这几项、又没开 `Bloom` 的旧片子画面会变：天空也过色调映射，亮的天空约暗一到两成，和开了 `Bloom` 时一样。只写暗角、色散的片子画面不变。 (#422)
+- B 路线：写在 `Camera3d` 里的 `AntiAliasing` 等场景组件以前被悄悄丢掉，现在生效；`<>…</>` 里的 `DepthOfField`、`AmbientLight` 认得出是在镜头里。一个场景写两个 `Grade` 以前后一个不起作用，现在停下来要求合成一个。 (#422)
+- B 路线：几个写了没反应的参数现在生效：给模型盖自发光贴图（`<Model>` 里的 `emissive_texture`）、模型自带贴图的取样方式（`<Model sampler>`）、雾团的边缘变淡和上宽下窄（`<FogVolume>` 的 `soft`、`taper`）。旧片子里写过的，画面会变。 (#422)
+- B 路线：渲染程序看出来的问题现在和出片的警告一起列出来，以前只写进日志：点名要的字体没有、换成了别的，模型挂在一个不存在的模型上，两个镜头同时画整幅，声音文件找不到。`<Model>` 的 `nodes`、`hide` 写错零件名以前根本不说，现在也列，并给出模型里有哪些名字。 (#422)
+- B 路线：`Instances` 的 `scale`、`Mesh3d` 的数字 `scale` 可以写 0，那一帧那一份不画（负数照样拒绝）。 (#422)
