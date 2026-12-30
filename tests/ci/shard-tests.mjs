@@ -21,7 +21,7 @@ const SPEC = {
   'skip-grep': { type: 'multi' }, parallel: { type: 'bool' }, 'py-workers': { type: 'int' },
   timeout: { type: 'int' }, report: { type: 'string' }, root: { type: 'string' }, help: { type: 'bool', short: 'h' },
 };
-const HELP = `用法：node tests/ci/shard-tests.mjs [--windows] --domain <beiming|engine|audio|ci> [--kind <node|python>] --part <a|b|c> [--extra-only <域,…>] [--with-node] [--parallel] [--py-workers <N>] [--timeout <秒>] [--require <能力,…>] [--skip-grep <测试名片段>]… [--report <文件>] [--root <仓库根目录>]
+const HELP = `用法：node tests/ci/shard-tests.mjs [--windows] --domain <beiming|engine|audio|ci|offscreen> [--kind <node|python>] --part <a|b|c> [--extra-only <域,…>] [--with-node] [--parallel] [--py-workers <N>] [--timeout <秒>] [--require <能力,…>] [--skip-grep <测试名片段>]… [--report <文件>] [--root <仓库根目录>]
 Windows 按 splitWindows 分片，其余只跑域内二分（beiming:node 按 BEIMING_SPLIT，engine:node 按 splitEngine，audio:python 按 splitAudioPy）里的一片：串行名单里的文件留到最后单独跑，其余文件并发跑。
 --extra-only 额外全量跑列出的 node 域（不分片），结果并入同一份报告；只支持 node 类型，且不能与 --domain 相同。
 --with-node 仅支持 --domain audio --kind python：在同一片里捎带全量 audio:node 套件，结果并入同一份报告。`;
@@ -257,7 +257,7 @@ export async function main(argv = process.argv.slice(2), { runFn = run } = {}) {
   const root = opts.root ? fs.realpathSync(path.resolve(opts.root)) : ROOT;
   const kind = opts.kind || (opts.windows && opts.domain === 'audio' ? 'python' : 'node');
   const isAudioPy = opts.domain === 'audio' && kind === 'python';
-  const nodeDomains = opts.windows ? ['beiming', 'ci'] : ['beiming', 'engine', 'ci'];
+  const nodeDomains = opts.windows ? ['beiming', 'ci', 'offscreen'] : ['beiming', 'engine', 'ci'];
   const validNode = kind === 'node' && nodeDomains.includes(opts.domain);
   const parts = (opts.windows && isAudioPy) || (!opts.windows && opts.domain === 'beiming') ? ['a', 'b', 'c'] : ['a', 'b'];
   if ((!validNode && !isAudioPy) || !parts.includes(opts.part)) {

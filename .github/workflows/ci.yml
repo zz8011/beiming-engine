@@ -109,6 +109,9 @@ env:
   FFMPEG_SHA256: 97ce978979194b5cf7e06a5e68020dbdaa7a4f3294c5452b6a1bc347100dbb79
   FFMPEG_WIN_URL: https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-09-30-13-08/ffmpeg-n8.1.3-9-g29e619e767-win64-gpl-8.1.zip
   FFMPEG_WIN_SHA256: 7b801cdd3a1a0bb54ae6f572187e68b4ed54f52086cfee133fab2180bfb429fa
+  # cargo-nextest 锁定正式版与 sha256（用于 rust 并行矩阵加速库单测，--no-fail-fast --retries 0，零重试）
+  NEXTEST_URL: https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.155/cargo-nextest-0.9.155-x86_64-unknown-linux-gnu.tar.gz
+  NEXTEST_SHA256: 57a03a92e0777006803c182d1008645f63970ee1a6ccba205f06ae9971d3ded3
 
   # 检出前尚无仓内脚本。只在两组 Linux 自托管 runner 上执行这两段固定脚本。
   CI_MIRROR_PROBE: |
@@ -244,7 +247,7 @@ jobs:
           if [ "$use" = true ]; then
             echo "render → 隔离自托管运行器（self-hosted,linux,x64,ci-isolated-cpu）；unit-shard 固定托管 ubuntu-24.04"
           elif [ "$use" = hybrid ]; then
-            echo "render → 混合并发路由（golden/smoke/tests-audio-a/tests-beiming-a → self-hosted,linux,x64,ci-isolated-cpu；其余分片与 unit-shard → GitHub 托管 ubuntu-24.04）"
+            echo "render → 混合并发路由（golden/smoke/tests-beiming-a/tests-rest-a/tests-render-env → self-hosted,linux,x64,ci-isolated-cpu；其余分片与 unit-shard → GitHub 托管 ubuntu-24.04）"
           else
             echo "render → GitHub 托管 ubuntu-24.04（开关未开、workflow_call 复用或触发来源不在白名单）；unit-shard 固定托管 ubuntu-24.04"
           fi
@@ -287,17 +290,24 @@ jobs:
           fi
           git diff -z --name-only --no-renames "$BASE_SHA...$HEAD_SHA" | node tests/ci/ci-filter.mjs --null --tree-ref HEAD --tia "${draft_flag[@]}" --render-runner "$RENDER_RUNNER_MODE" >> "$GITHUB_OUTPUT"
 
-  # 北冥：Rust 光追内核（beiming/sources/core/path）的强阻断：编译检查与库测试都必须过，没有任何 continue-on-error。
+  # 北冥：Rust 光追内核（beiming/sources/core/path）的强阻断：default 与 --features script-runtime 两档并行执行，
+  # 编译检查与库测试都必须过，没有任何 continue-on-error，cargo-nextest 严格 --no-fail-fast --retries 0（零重试）。
   # 工具链由仓内 rust-toolchain.toml 固定（rustup 进了目录就照它装），不在这里另钉版本。
   # 由 filter.outputs.run_rust 门控：零触及内核/工具链/工作流的 PR 跳过冷编译，汇总门 rust-gate 放行；编译告警一律当错误（RUSTFLAGS=-D warnings）。
-  # 门与基线逐字一致：cargo check --all-targets 与 cargo test --lib 两个都必须过（不换成 clippy，也不合并两步——换 clippy 等于凭空加更严的新门）。
-  # 冷编译的省时来自三处：非 Rust PR 整腿跳过、rustup 工具链缓存（免下载 1.100.0）、Swatinem/rust-cache 复用 Cargo 注册表与 target 产物。
   rust:
-    name: rust (core-render)
+    name: rust (core-render, ${{ matrix.part }})
     needs: filter
     if: needs.filter.outputs.run_rust == 'true' && needs.filter.outputs.is_draft != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: default
+            features_args: ''
+          - part: script-runtime
+            features_args: '--features script-runtime'
     env:
       RUSTFLAGS: "-D warnings"
     defaults:
@@ -325,21 +335,51 @@ jobs:
           key: rustup-v2-${{ runner.os }}-${{ steps.rust_tc.outputs.channel }}-${{ hashFiles('beiming/sources/core/path/rust-toolchain.toml') }}
       - name: 预暖 rustc --version（触发按 rust-toolchain.toml 就位/激活固定工具链）
         run: rustc --version
+      - name: 缓存 cargo-nextest
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/beiming-nextest
+          key: cargo-nextest-linux-x64-${{ env.NEXTEST_SHA256 }}
+      - name: 安装 cargo-nextest（锁定正式版，校验 sha256）
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir="$HOME/.cache/beiming-nextest"
+          if [ ! -x "$dir/cargo-nextest" ]; then
+            curl -fsSL --retry 3 -o "$RUNNER_TEMP/cargo-nextest.tar.gz" "$NEXTEST_URL"
+            echo "$NEXTEST_SHA256  $RUNNER_TEMP/cargo-nextest.tar.gz" | sha256sum -c -
+            rm -rf "$dir"
+            mkdir -p "$dir"
+            tar -xzf "$RUNNER_TEMP/cargo-nextest.tar.gz" -C "$dir"
+            rm -f "$RUNNER_TEMP/cargo-nextest.tar.gz"
+          fi
+          test -x "$dir/cargo-nextest"
+          echo "$dir" >> "$GITHUB_PATH"
+          "$dir/cargo-nextest" --version
       - name: 缓存 Cargo 注册表与编译产物（Swatinem/rust-cache）
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: beiming/sources/core/path
-      - name: cargo check --all-targets
-        run: cargo check --all-targets
-      - name: cargo test --lib
-        run: cargo test --lib
-      - name: cargo check --all-targets --features script-runtime
-        run: cargo check --all-targets --features script-runtime
-      - name: cargo test --lib --features script-runtime
-        run: cargo test --lib --features script-runtime
+          key: ${{ matrix.part }}
+      - name: cargo check --all-targets（${{ matrix.part }}）
+        shell: bash
+        env:
+          FEATURES_ARGS: ${{ matrix.features_args }}
+        run: |
+          set -euo pipefail
+          read -ra extra <<< "${FEATURES_ARGS:-}"
+          cargo check --all-targets "${extra[@]}"
+      - name: cargo nextest run --lib（${{ matrix.part }}）
+        shell: bash
+        env:
+          FEATURES_ARGS: ${{ matrix.features_args }}
+        run: |
+          set -euo pipefail
+          read -ra extra <<< "${FEATURES_ARGS:-}"
+          cargo nextest run --lib --no-fail-fast --retries 0 "${extra[@]}"
 
-  # 汇总：rust (core-render) 的检查名供逐路核对，这里收成 rust-gate 托底分支保护（矩阵跳过展开前不会报子检查名）。
-  # run_rust=false 跳过时清晰打印原因并退出 0；rust 失败、超时或被取消必拒。
+  # 汇总：rust (core-render, default / script-runtime) 的检查名供逐路核对，这里收成 rust-gate 托底分支保护（矩阵跳过展开前不会报子检查名）。
+  # run_rust=false 跳过时清晰打印原因并退出 0；rust 任一路失败、超时或被取消必拒。
   rust-gate:
     name: rust-gate
     needs: [filter, rust]
@@ -386,7 +426,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GATE_PREFIX: rust
           EXPECTED_LEGS: |
-            rust (core-render)
+            rust (core-render, default)
+            rust (core-render, script-runtime)
         run: |
           set -euo pipefail
           echo "filter: $FILTER_RESULT, run_rust: $RUN_RUST, is_draft: $IS_DRAFT, rust: $RUST_RESULT"
@@ -489,7 +530,7 @@ jobs:
           echo "python-path=$py" >> "$GITHUB_OUTPUT"
       - id: font_subsets
         name: 缓存 WonderX 字体子集
-        if: runner.environment != 'self-hosted' && (matrix.part == 'tests-media' || matrix.part == 'tests-rest-a' || matrix.part == 'tests-rest-b')
+        if: runner.environment != 'self-hosted' && (matrix.part == 'tests-media' || matrix.part == 'tests-rest-a' || matrix.part == 'tests-rest-b' || matrix.part == 'tests-rest-c')
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -497,7 +538,7 @@ jobs:
             films/wonderx/fonts
           key: font-subsets-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.py.outputs.python-version }}-${{ hashFiles('tools/fonts/subset.mjs', 'tools/fonts/lock.mjs', 'tools/fonts/sfnt.mjs', 'core/foundation/film-json.mjs', 'engine/style/fonts.js', 'fonts/fonts.lock.json', 'fonts/licenses/**', 'requirements.lock', 'films/wonderx-m0/**', 'films/wonderx/**') }}
       - name: 生成测试所需的演示字体
-        if: matrix.part == 'tests-media' || matrix.part == 'tests-rest-a' || matrix.part == 'tests-rest-b'
+        if: matrix.part == 'tests-media' || matrix.part == 'tests-rest-a' || matrix.part == 'tests-rest-b' || matrix.part == 'tests-rest-c'
         env:
           BEIMING_PY: ${{ steps.venv.outputs.python-path }}
           FONT_SUBSET_CACHE_HIT: ${{ steps.font_subsets.outputs.cache-hit }}
@@ -517,11 +558,19 @@ jobs:
             node tools/fonts/subset.mjs "$film"
             node tools/fonts/subset.mjs "$film" --check
           done
-      - name: 测试（Node 22 全量单测；tests-beiming 合并跑 beiming 与 audio 的 --kind node）
+      - name: 测试（Node 22 全量单测；tests-ci 合并跑 ci 与 audio 的 --kind node）
+        if: '!matrix.shard'
         env:
           BEIMING_PY: ${{ steps.venv.outputs.python-path }}
           TESTS_ARGS: ${{ matrix.tests_args }}
         run: node tools/run-tests.mjs --parallel $TESTS_ARGS --report out/ci/unit-node22-${{ matrix.part }}.json
+      - name: 测试（Node 22 beiming 域分片）
+        if: matrix.shard
+        env:
+          BEIMING_PY: ${{ steps.venv.outputs.python-path }}
+          SHARD: ${{ matrix.shard }}
+          SHARD_DOMAIN: ${{ matrix.shard_domain }}
+        run: node tests/ci/shard-tests.mjs --domain "$SHARD_DOMAIN" --part "$SHARD" --report "out/ci/unit-node22-${{ matrix.part }}.json"
       - name: 上传测试报告
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

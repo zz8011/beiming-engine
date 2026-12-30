@@ -393,11 +393,11 @@ test('ci.yml：十五个 job 都在（含路径过滤 filter、Rust 内核 rust 
     ['windows-paths', 'WINDOWS_RESULT', 'RUN_WINDOWS', 'windows-paths', [
       'windows-paths (core)', 'windows-paths (tests-audio-py-a)', 'windows-paths (tests-audio-py-b)',
       'windows-paths (tests-audio-py-c)', 'windows-paths (tests-rest-a)', 'windows-paths (tests-rest-b)',
-      'windows-paths (tests-beiming-a)', 'windows-paths (tests-beiming-b)', 'windows-paths (tests-offscreen)',
-      'windows-paths (tests-core-media-a)', 'windows-paths (tests-core-media-b)', 'windows-paths (tests-api-prod)',
-      'windows-paths (tests-other)', 'windows-paths (tests-bench)',
+      'windows-paths (tests-beiming-a)', 'windows-paths (tests-beiming-b)', 'windows-paths (tests-offscreen-a)',
+      'windows-paths (tests-offscreen-b)', 'windows-paths (tests-core-media-a)', 'windows-paths (tests-core-media-b)',
+      'windows-paths (tests-api-prod)', 'windows-paths (tests-other)', 'windows-paths (tests-bench)',
     ], null],
-    ['rust-gate', 'RUST_RESULT', 'RUN_RUST', 'rust', ['rust (core-render)'], null],
+    ['rust-gate', 'RUST_RESULT', 'RUN_RUST', 'rust', ['rust (core-render, default)', 'rust (core-render, script-runtime)'], null],
   ];
   let sharedCheckLegsTail = null;
   for (const [jobName, resultVar, runFlagVar, prefix, expectedLegs, extraResultVar] of gateSpecs) {
@@ -1123,7 +1123,7 @@ test('ci.yml：render、unit-matrix 与 windows-paths-matrix 的运行器路由�
     assert.deepEqual(evalRunsOn(RENDER_RUNS_ON_EXPR, 'use_isolated_render', value, matrixRunsOn), want, `use_isolated_render=${JSON.stringify(value)}, matrix.runs_on=${JSON.stringify(matrixRunsOn)} 时 render 应跑在 ${JSON.stringify(want)}`);
   }
   // 端到端串联 planCi({ full: true, renderRunner }) 与 ci.yml 的 runs-on 表达式：核对 false / true / hybrid 三态全部 12 路
-  const hybridIsoSet = new Set(['golden', 'smoke', 'tests-audio-a', 'tests-beiming-a']);
+  const hybridIsoSet = new Set(['golden', 'smoke', 'tests-beiming-a', 'tests-rest-a', 'tests-render-env']);
   for (const mode of ['false', 'true', 'hybrid']) {
     const plan = planCi({ full: true, renderRunner: mode });
     assert.equal(plan.render.length, 12);
@@ -1134,7 +1134,7 @@ test('ci.yml：render、unit-matrix 与 windows-paths-matrix 的运行器路由�
       assert.deepEqual(actual, want, `mode=${mode} 分片 ${leg.part} 应路由到 ${JSON.stringify(want)}`);
       if (Array.isArray(actual)) isoCount++;
     }
-    assert.equal(isoCount, mode === 'true' ? 12 : mode === 'hybrid' ? 4 : 0, `mode=${mode} 自托管路数不符`);
+    assert.equal(isoCount, mode === 'true' ? 12 : mode === 'hybrid' ? 5 : 0, `mode=${mode} 自托管路数不符`);
   }
   for (const [value, want] of [[ISOLATED_WIN_JSON, ISOLATED_WIN_LABELS], [HOSTED_WIN_JSON, HOSTED_WIN_LABELS], ['', HOSTED_WIN_LABELS], [undefined, HOSTED_WIN_LABELS]]) {
     assert.deepEqual(evalRunsOn(WIN_RUNS_ON_EXPR, 'windows_runs_on', value), want, `windows_runs_on=${JSON.stringify(value)} 时 windows-paths-matrix 应跑在 ${JSON.stringify(want)}`);
@@ -1304,7 +1304,7 @@ test('ci.yml：真实执行 filter 的运行器判定脚本：Linux（false / tr
       const wantLinuxLog = wantLinux === 'true'
         ? /render → 隔离自托管运行器（self-hosted,linux,x64,ci-isolated-cpu）；unit-shard 固定托管 ubuntu-24\.04/
         : wantLinux === 'hybrid'
-          ? /render → 混合并发路由（golden\/smoke\/tests-audio-a\/tests-beiming-a → self-hosted,linux,x64,ci-isolated-cpu；其余分片与 unit-shard → GitHub 托管 ubuntu-24\.04）/
+          ? /render → 混合并发路由（golden\/smoke\/tests-beiming-a\/tests-rest-a\/tests-render-env → self-hosted,linux,x64,ci-isolated-cpu；其余分片与 unit-shard → GitHub 托管 ubuntu-24\.04）/
           : /render → GitHub 托管 ubuntu-24\.04.*unit-shard 固定托管 ubuntu-24\.04/;
       assert.match(r.stdout, wantLinuxLog, `[${label}] 日志要写明 Linux 路由结果`);
       assert.match(r.stdout, wantWin ? /windows-paths → 隔离自托管运行器/ : /windows-paths → GitHub 托管 windows-2025/, `[${label}] 日志要写明 Windows 路由结果`);
@@ -1320,9 +1320,6 @@ function listSuites(args) {
   const r = spawnSync(process.execPath, [path.join(REPO, 'tools/run-tests.mjs'), '--list', '--json', ...args], { cwd: REPO, encoding: 'utf8' });
   assert.equal(r.status, 0, `run-tests --list ${args.join(' ')} 失败（域名写错会退出 2）：${r.stderr}`);
   return JSON.parse(r.stdout).suites;
-}
-function shardFiles(args) {
-  return listSuites(args).flatMap(s => s.files.map(f => `${s.domain}:${f}`));
 }
 // 矩阵每一路的 [片名, run-tests 参数]；render 的测试片另带 setupBrowser / requireCaps / shard
 const legArgs = legs => legs.map(l => [l.part, l.tests_args.split(/\s+/)]);
@@ -1435,9 +1432,9 @@ test('分片不重不漏且按真实媒体依赖划分：windows-paths 十三路
     assert.ok(jobs[gate].includes(`fromJSON(needs.filter.outputs.plan || '{}').${key}_gate`), `${gate} 要核对的各路要取 filter 的分片计划`);
   }
 
-  // 1) windows-paths 十三路测试不重不漏（core 只跑检查与路径编码，不跑测试；audio:python 三分；tests-rest-a/b 二分 ci）
+  // 1) windows-paths 十四路测试不重不漏（core 只跑检查与路径编码，不跑测试；audio:python 三分；tests-rest-a/b 二分 ci；tests-offscreen-a/b 二分 offscreen）
   const winTestLegs = FULL.windows.filter(l => l.part !== 'core');
-  assert.equal(winTestLegs.length, 13, 'windows-paths-matrix 应有 core + 13 路测试分片');
+  assert.equal(winTestLegs.length, 14, 'windows-paths-matrix 应有 core + 14 路测试分片');
   assert.deepEqual(WINDOWS_LEGS.filter(l => l.always).map(l => l.part), ['core'], 'core 一路在任何计划里都跑');
   for (const plan of [FULL, planCi({ domains: ['audio'], testOnly: true }), planCi({ domains: ['beiming'] })]) assert.ok(plan.windows.some(l => l.part === 'core'), '任何计划都含 core');
   for (const l of FULL.windows) assert.equal(typeof l.needs_python, 'boolean', `windows-paths (${l.part}) 须显式输出布尔 needs_python（防止 GHA null == false 误跳过 Python）`);
@@ -1504,32 +1501,41 @@ test('分片不重不漏且按真实媒体依赖划分：windows-paths 十三路
   }
 
   // 1b) Node 22 的 unit-matrix 各片不重不漏：覆盖全部 Node 22 *.test.mjs（含 audio 域全部 .test.mjs）与非 audio 的 Python 套件；
-  //     tests-beiming 合并原 tests-audio（--kind node）消除 38 个 Python 3.12 音频文件双跑，且不装 FFmpeg、仅 tests-media / tests-rest 生成演示字体
+  //     tests-beiming-a/b/c 三分 beiming:node，tests-ci 合并跑 ci 与 audio（--kind node），tests-rest-c 分担重域，且不装 FFmpeg、仅 tests-media / tests-rest-a/b/c 生成演示字体
   const audioPyFiles = allSuites.filter(s => s.domain === 'audio' && s.kind === 'python').flatMap(s => s.files.map(f => `${s.domain}:${f}`)).sort();
   const audioNodeFiles = allSuites.filter(s => s.domain === 'audio' && s.kind === 'node').flatMap(s => s.files.map(f => `${s.domain}:${f}`)).sort();
   assert.ok(audioPyFiles.length > 0 && audioNodeFiles.length > 0, 'audio 域应同时存在 Node 与 Python 测试套件');
   const audioPySet = new Set(audioPyFiles);
   const unitShards = legArgs(FULL.unit);
-  assert.equal(unitShards.length, 5, 'unit-matrix 应有 5 片（含 tests-rest-a / tests-rest-b）');
+  assert.equal(unitShards.length, 8, 'unit-matrix 应有 8 片（含 tests-beiming-a/b/c 与 tests-rest-a/b/c）');
   {
     const seen = new Map();
-    for (const [part, args] of unitShards) {
-      for (const f of shardFiles(args)) {
-        assert.ok(!seen.has(f), `unit-matrix：${f} 同时在 ${seen.get(f)} 与 ${part} 两路里跑`);
-        seen.set(f, part);
+    for (const leg of FULL.unit) {
+      const args = leg.tests_args.split(/\s+/);
+      const suites = listSuites(args).map(s => {
+        if (!leg.shard) return s;
+        assert.equal(s.domain, leg.shard_domain);
+        assert.equal(s.kind, 'node');
+        return { ...s, files: splitBeiming(s.files)[leg.shard] };
+      });
+      for (const s of suites) {
+        for (const f of s.files.map(file => `${s.domain}:${file}`)) {
+          assert.ok(!seen.has(f), `unit-matrix：${f} 同时在 ${seen.get(f)} 与 ${leg.part} 两路里跑`);
+          seen.set(f, leg.part);
+        }
       }
     }
     assert.deepEqual([...seen.keys()].sort(), all.filter(f => !audioPySet.has(f)), 'unit-matrix 各片并起来必须覆盖除 audio:python 外的全部测试（含全部 Node 22 *.test.mjs）');
-    for (const f of audioNodeFiles) assert.equal(seen.get(f), 'tests-beiming', `Node 22 unit-shard (tests-beiming) 必须 100% 覆盖 audio Node 测试：${f}`);
-    for (const f of audioPyFiles) assert.equal(seen.has(f), false, `unit-shard (tests-beiming) 不再重复跑 audio Python 测试：${f}`);
-    assert.deepEqual(unitShards.find(([p]) => p === 'tests-beiming')?.[1], ['--only', 'beiming,audio', '--kind', 'node']);
-    assert.deepEqual(unitShards.find(([p]) => p === 'tests-ci')?.[1], ['--only', 'ci'], 'ci 域单独一片，减轻 tests-rest 尾部压力');
+    for (const f of audioNodeFiles) assert.equal(seen.get(f), 'tests-ci', `Node 22 unit-shard (tests-ci) 必须 100% 覆盖 audio Node 测试：${f}`);
+    for (const f of audioPyFiles) assert.equal(seen.has(f), false, `unit-shard 不再重复跑 audio Python 测试：${f}`);
+    assert.deepEqual(unitShards.find(([p]) => p === 'tests-ci')?.[1], ['--only', 'ci,audio', '--kind', 'node'], 'tests-ci 合并跑 ci 与 audio:node');
     assert.deepEqual(unitShards.find(([p]) => p === 'tests-rest-a')?.[1], ['--only', 'engine,offscreen'], 'tests-rest-a 均衡承接 engine/offscreen');
+    assert.deepEqual(unitShards.find(([p]) => p === 'tests-rest-c')?.[1], ['--only', 'core,comp,native,paint,c-style,qa,render,production,style'], 'tests-rest-c 均衡分担原 tests-rest-b 重域');
     assert.doesNotMatch(jobs['unit-matrix'], /FFMPEG_URL|beiming-ffmpeg|audio-ffmpeg/, 'unit-matrix 移除重复 FFmpeg 安装步骤');
     const unitParsed = parseYaml(read('.github/workflows/ci.yml'), { strict: true, uniqueKeys: true }).jobs['unit-matrix'];
     const unitFonts = unitParsed.steps.find(s => s.name === '生成测试所需的演示字体');
-    assert.equal(unitFonts?.if, "matrix.part == 'tests-media' || matrix.part == 'tests-rest-a' || matrix.part == 'tests-rest-b'", 'unit-matrix 仅 tests-media 与 tests-rest-a/b 生成演示字体子集');
-    const onlyDomains = unitShards.flatMap(([, args]) => (args[0] === '--only' ? args[1].split(',') : [])).sort();
+    assert.equal(unitFonts?.if, "matrix.part == 'tests-media' || matrix.part == 'tests-rest-a' || matrix.part == 'tests-rest-b' || matrix.part == 'tests-rest-c'", 'unit-matrix 仅 tests-media 与 tests-rest-a/b/c 生成演示字体子集');
+    const onlyDomains = [...new Set(unitShards.flatMap(([, args]) => (args[0] === '--only' ? args[1].split(',') : [])))].sort();
     const skipShards = unitShards.filter(([, args]) => args[0] === '--skip');
     assert.equal(skipShards.length, 1, 'unit-matrix 要恰有一片用 --skip 兜底');
     assert.deepEqual(skipShards[0][1][1].split(',').sort(), onlyDomains, '兜底片的 --skip 必须恰好等于其余各片 --only 的并集');
@@ -1683,9 +1689,9 @@ test('ci.yml：unit (Node 22) 汇总门沿用旧检查名，任一片失败、�
     }
     assert.equal(run({ UNIT_RESULT: 'success', NEEDS_RESULTS: '["success"]' }, ok.slice(0, 3)).status, 1, '缺一片必须失败');
     assert.equal(run({ UNIT_RESULT: 'success', NEEDS_RESULTS: '["success"]' }, [...ok, { id: 9, run_attempt: 1, name: 'unit-shard (tests-extra)', status: 'completed', conclusion: 'failure' }]).status, 1, '多出来的 unit-shard 片失败也要拦');
-    // PR 只改了 audio 的测试：计划里只有 tests-beiming 一片（audio:node 已并入），全量的另外三片不算缺；计划里的片缺了或红了都拦
+    // PR 只改了 audio 的测试：计划里只有 tests-ci 一片（audio:node 已并入），全量的其余分片不算缺；计划里的片缺了或红了都拦
     const routed = planCi({ domains: ['audio'], testOnly: true }).unit_gate.split('\n');
-    assert.deepEqual(routed, ['unit-shard (tests-beiming)']);
+    assert.deepEqual(routed, ['unit-shard (tests-ci)']);
     const one = [{ id: 1, run_attempt: 1, name: routed[0], status: 'completed', conclusion: 'success' }];
     assert.equal(run({ UNIT_RESULT: 'success', NEEDS_RESULTS: '["success","success"]' }, one, routed).status, 0, '按计划核对：只有一片且成功即通过');
     assert.equal(run({ UNIT_RESULT: 'success', NEEDS_RESULTS: '["success","success"]' }, [], routed).status, 1, '计划里唯一的片缺失必须失败');
@@ -3183,7 +3189,7 @@ test('ci.yml：Linux Python 整目录缓存按锁文件与平台分键、命中�
   }
 
   const fontConditions = {
-    'unit-matrix': "runner.environment != 'self-hosted' && (matrix.part == 'tests-media' || matrix.part == 'tests-rest-a' || matrix.part == 'tests-rest-b')",
+    'unit-matrix': "runner.environment != 'self-hosted' && (matrix.part == 'tests-media' || matrix.part == 'tests-rest-a' || matrix.part == 'tests-rest-b' || matrix.part == 'tests-rest-c')",
     render: "runner.environment != 'self-hosted' && (matrix.part == 'tests-rest-a' || matrix.part == 'tests-rest-b' || matrix.part == 'tests-render-env' || matrix.part == 'tests-engine-a' || matrix.part == 'tests-engine-b' || matrix.part == 'tests-beiming-a')",
   };
   for (const [jobName, condition] of Object.entries(fontConditions)) {
@@ -3923,9 +3929,9 @@ test('ci.yml：fetch-depth 精确白名单——filter / check / render (golden)
     assert.strictEqual(checkoutOf(jobName).with?.['fetch-depth'], 1, `${jobName} 零 git 历史依赖，fetch-depth 应为 1`);
   }
   const matrixSpecs = [
-    ['unit-matrix', FULL.unit, new Set(['tests-rest-b']), 4],
+    ['unit-matrix', FULL.unit, new Set(['tests-rest-b']), 7],
     ['render', FULL.render, new Set(['golden', 'tests-rest-b']), 10],
-    ['windows-paths-matrix', FULL.windows, new Set(['core', 'tests-other']), 12],
+    ['windows-paths-matrix', FULL.windows, new Set(['core', 'tests-other']), 13],
   ];
   for (const [jobName, legs, fullParts, shallowCount] of matrixSpecs) {
     const depthExpr = checkoutOf(jobName).with?.['fetch-depth'];
@@ -3940,12 +3946,17 @@ test('ci.yml：fetch-depth 精确白名单——filter / check / render (golden)
   }
 });
 
-test('ci.yml：rust job 是内核的强阻断——按 run_rust 跳过零触及内核/工具链/工作流的 PR，编译告警当错误，cargo check --all-targets 与 cargo test --lib 都必须过且没有 continue-on-error；rust-cache 与工具链缓存按提交哈希/锁文件键控，rust-gate 汇总托底', () => {
+test('ci.yml：rust job 是内核的强阻断——default 与 script-runtime 两档并行矩阵 + cargo-nextest 零重试（sha256 锁定），编译告警当错误，无 continue-on-error，rust-gate 汇总两档托底', () => {
   const text = read('.github/workflows/ci.yml'), jobs = jobsOf(text);
   const parsed = parseYaml(text, { strict: true, uniqueKeys: true });
   const rust = jobs.rust;
   assert.ok(rust, 'ci.yml 缺少 rust job');
-  assert.match(rust, /^ {4}name: rust \(core-render\)$/m);
+  assert.equal(parsed.jobs.rust.name, 'rust (core-render, ${{ matrix.part }})');
+  assert.deepEqual(parsed.jobs.rust.strategy?.matrix?.include, [
+    { part: 'default', features_args: '' },
+    { part: 'script-runtime', features_args: '--features script-runtime' },
+  ], 'rust 必须并行覆盖 default 与 --features script-runtime 两档，缺哪档都拦');
+  assert.equal(parsed.jobs.rust.strategy?.['fail-fast'], false, 'rust 矩阵不得 fail-fast 吞掉另一档报错');
   assert.match(rust, /needs: filter\b/, 'rust 要依赖 filter');
   assert.match(rust, /if: needs\.filter\.outputs\.run_rust == 'true' && needs\.filter\.outputs\.is_draft != 'true'/, 'rust 要按 filter.outputs.run_rust 与非 Draft 门控，零触及内核/工具链/工作流或 Draft PR 不白跑冷编译');
   assert.match(rust, /timeout-minutes:\s*\d+/, 'rust 没有 timeout-minutes');
@@ -3955,27 +3966,36 @@ test('ci.yml：rust job 是内核的强阻断——按 run_rust 跳过零触及�
   assert.equal(parsed.jobs.rust.steps.find(s => String(s.uses).startsWith('actions/checkout@')).with?.['fetch-depth'], 1, 'rust 零 git 历史依赖，fetch-depth 应为 1');
   const parseChannel = parsed.jobs.rust.steps.find(s => s.id === 'rust_tc');
   assert.ok(parseChannel?.run, 'rust_tc 必须解析工具链 channel');
-  const rustRuns = parsed.jobs.rust.steps.filter(s => typeof s.run === 'string').map(s => s.run);
-  assert.deepEqual(rustRuns, [parseChannel.run, 'rustc --version', 'cargo check --all-targets', 'cargo test --lib',
-    'cargo check --all-targets --features script-runtime', 'cargo test --lib --features script-runtime']);
-  // 负向覆盖：default = [] 后不带特性的 check/test 摸不到 src/script.rs 与 14 条脚本运行时单测——两档都必须在场，缺哪档都拦
-  for (const cmd of ['cargo check --all-targets --features script-runtime', 'cargo test --lib --features script-runtime']) {
-    assert.ok(rustRuns.includes(cmd), `rust 缺少 script-runtime 档的「${cmd}」：脚本引擎编译检查与单测会被静默跳过`);
-  }
+  // cargo-nextest 锁定正式版与 sha256（Fail-Closed）+ 缓存
+  assert.match(String(parsed.env?.NEXTEST_URL ?? ''), /^https:\/\/github\.com\/nextest-rs\/nextest\/releases\/download\/cargo-nextest-[\d.]+\/cargo-nextest-[\d.]+-x86_64-unknown-linux-gnu\.tar\.gz$/);
+  assert.match(String(parsed.env?.NEXTEST_SHA256 ?? ''), /^[0-9a-f]{64}$/);
+  const nextestInstall = parsed.jobs.rust.steps.find(s => typeof s.run === 'string' && s.run.includes('NEXTEST_SHA256'));
+  assert.ok(nextestInstall, 'rust 必须包含 sha256 校验的 cargo-nextest 安装步骤');
+  assert.match(nextestInstall.run, /sha256sum -c -/, 'cargo-nextest 下载必须校验 sha256');
+  const nextestCache = parsed.jobs.rust.steps.find(s => String(s.uses).startsWith('actions/cache@') && s.with?.path === '~/.cache/beiming-nextest');
+  assert.ok(nextestCache, 'rust 须缓存 cargo-nextest');
+  assert.equal(nextestCache.with?.key, 'cargo-nextest-linux-x64-${{ env.NEXTEST_SHA256 }}');
+  const checkStep = parsed.jobs.rust.steps.find(s => typeof s.run === 'string' && s.run.includes('cargo check --all-targets'));
+  const nextestStep = parsed.jobs.rust.steps.find(s => typeof s.run === 'string' && s.run.includes('cargo nextest run --lib'));
+  assert.ok(checkStep && nextestStep, 'rust 必须同时跑 cargo check --all-targets 与 cargo nextest run --lib');
+  assert.equal(checkStep.env?.FEATURES_ARGS, '${{ matrix.features_args }}');
+  assert.equal(nextestStep.env?.FEATURES_ARGS, '${{ matrix.features_args }}');
+  assert.match(nextestStep.run, /--no-fail-fast --retries 0/, 'cargo-nextest 严禁启用重试且必须 --no-fail-fast');
   assert.doesNotMatch(parsed.jobs.rust.steps.filter(s => typeof s.run === 'string').map(s => s.run).join('\n'), /clippy/, 'rust 的任何一步都不得擅自换成 clippy：那是基线没有的更严新门，等于替内核凭空加阻断');
-  // Swatinem/rust-cache 固定到提交哈希（行尾版本注释由供应链守卫统一核对），workspaces 指向内核目录
+  // Swatinem/rust-cache 固定到提交哈希（行尾版本注释由供应链守卫统一核对），workspaces 指向内核目录且按 matrix.part 分键
   const rustCache = parsed.jobs.rust.steps.find(s => String(s.uses).startsWith('Swatinem/rust-cache@'));
   assert.ok(rustCache, 'rust 须用 Swatinem/rust-cache 复用编译产物');
   assert.match(String(rustCache.uses), /^Swatinem\/rust-cache@[0-9a-f]{40}$/, 'rust-cache 必须固定到 40 位提交哈希');
   assert.equal(rustCache.with?.workspaces, 'beiming/sources/core/path', 'rust-cache 的 workspaces 要指向内核目录');
+  assert.equal(rustCache.with?.key, '${{ matrix.part }}', 'rust-cache 须按 matrix.part 分键隔离 default 与 script-runtime 缓存');
   // rustup 工具链缓存按 rust-toolchain.toml 键控：换工具链版本自动失效
-  const toolchainCache = parsed.jobs.rust.steps.find(s => String(s.uses).startsWith('actions/cache@'));
+  const toolchainCache = parsed.jobs.rust.steps.find(s => String(s.uses).startsWith('actions/cache@') && String(s.with?.key).startsWith('rustup-v2-'));
   assert.ok(toolchainCache, 'rust 须缓存 rustup 工具链');
   assert.equal(toolchainCache.with?.key, "rustup-v2-${{ runner.os }}-${{ steps.rust_tc.outputs.channel }}-${{ hashFiles('beiming/sources/core/path/rust-toolchain.toml') }}");
   assert.deepEqual(toolchainCache.with.path.trim().split('\n'), ['~/.rustup/toolchains/${{ steps.rust_tc.outputs.channel }}-*', '~/.rustup/update-hashes']);
   // 负向自检：门控写反了要拦住
   assert.doesNotMatch(rust, /run_rust == 'false'/);
-  // rust-gate 汇总托底：run_rust=false 且 rust 跳过才放行，其余一律核对 rust 结果
+  // rust-gate 汇总托底：run_rust=false 且 rust 跳过才放行，其余一律核对 rust 两档结果
   const gate = jobs['rust-gate'];
   assert.match(gate, /^ {4}name: rust-gate$/m);
   assert.match(gate, /needs: \[filter, rust\]/);
@@ -4313,6 +4333,34 @@ test('ci.yml：windows-paths-matrix 托管机在 checkout 前排除 Windows Defe
   assert.match(winFfmpegStep.run, /ffprobe\.exe/, '须校验 ffprobe.exe');
   assert.match(winFfmpegStep.run, /-hide_banner -version/, '复用前与安装后均须做版本校验');
   assert.match(winFfmpegStep.run, /Get-FileHash\s+\$zip\s+-Algorithm\s+SHA256/, '未命中预装目录时须保留下载与 sha256 校验回退链');
+});
+
+test('ci.yml：env-smoke-matrix 托管机在 checkout 前排除 Windows Defender 实时扫描（BE-PR420-P2-3 同构模板 + 负向变异）', () => {
+  const parsed = parseYaml(read('.github/workflows/ci.yml'), { strict: true, uniqueKeys: true });
+  const assertEnvSmokeDefender = (job) => {
+    const steps = job.steps ?? [];
+    const defenderIdx = steps.findIndex(s => typeof s.run === 'string' && s.run.includes('Add-MpPreference'));
+    const checkoutIdx = steps.findIndex(s => String(s.uses).startsWith('actions/checkout@'));
+    assert.equal(defenderIdx, 0, 'Defender 排除步骤必须是 env-smoke-matrix 的第一步');
+    assert.ok(checkoutIdx > defenderIdx, 'Defender 排除步骤必须位于 actions/checkout 之前');
+    const defender = steps[defenderIdx];
+    assert.equal(defender.if, "runner.os == 'Windows' && runner.environment != 'self-hosted'", 'env-smoke-matrix Defender 排除步骤仅在托管 Windows 机执行');
+    assert.equal(defender.shell, 'pwsh', 'env-smoke-matrix Defender 排除步骤必须显式声明 shell: pwsh');
+    assert.match(defender.run, /Add-MpPreference\s+-ExclusionPath\s+\$env:GITHUB_WORKSPACE,\s*\$env:RUNNER_TEMP,\s*"\$env:LOCALAPPDATA\\npm-cache",\s*"\$env:LOCALAPPDATA\\pip"/, 'Defender 排除需覆盖 workspace、temp、npm-cache 与 pip 目录');
+    assert.match(defender.run, /try\s*\{[\s\S]*Add-MpPreference[\s\S]*\}\s*catch\s*\{[\s\S]*Write-Output\s+"::warning::Defender exclusion skipped: \$_"/, 'Defender 排除须包裹 try/catch 容错告警');
+  };
+  assertEnvSmokeDefender(parsed.jobs['env-smoke-matrix']);
+  // 负向变异：整步删除、移到 checkout 后、删 shell: pwsh 或漏掉排除路径均必红
+  for (const mutate of [
+    j => { j.steps = j.steps.filter(s => !s.run?.includes('Add-MpPreference')); },
+    j => { const d = j.steps.shift(); j.steps.splice(1, 0, d); },
+    j => { delete j.steps[0].shell; },
+    j => { j.steps[0].run = j.steps[0].run.replace('$env:RUNNER_TEMP, ', ''); },
+  ]) {
+    const copy = structuredClone(parsed.jobs['env-smoke-matrix']);
+    mutate(copy);
+    assert.throws(() => assertEnvSmokeDefender(copy), assert.AssertionError);
+  }
 });
 
 test('conformance-5090.yml：nightly-rebuild 先补齐全量集成测试环境（仓库 .venv + 必需能力），缺任一项直接红灯，不得静默跳过', () => {

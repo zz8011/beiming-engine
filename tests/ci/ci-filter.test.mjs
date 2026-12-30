@@ -714,13 +714,14 @@ test('纯 Node 非渲染后端逻辑分流：tests/chaos、tests/invariants 跳 
   assert.equal(fullPlan.full, true);
   assert.equal(fullPlan.render.length, 12);
   const isolatedParts = fullPlan.render.filter(l => Array.isArray(l.runs_on)).map(l => l.part).sort();
-  assert.deepEqual(isolatedParts, ['golden', 'smoke', 'tests-audio-a', 'tests-beiming-a']);
+  assert.deepEqual(isolatedParts, ['golden', 'smoke', 'tests-beiming-a', 'tests-render-env', 'tests-rest-a']);
   for (const l of fullPlan.render) {
     if (isolatedParts.includes(l.part)) assert.deepEqual(l.runs_on, ['self-hosted', 'linux', 'x64', 'ci-isolated-cpu']);
     else assert.equal(l.runs_on, 'ubuntu-24.04');
   }
-  // 确认拆分后的 render (tests-rest-a) / (tests-rest-b) 均留在托管 ubuntu-24.04，且全量 plan 绝不含 ci-light-cpu
-  assert.equal(fullPlan.render.find(l => l.part === 'tests-rest-a')?.runs_on, 'ubuntu-24.04');
+  // 确认拆分后的 render (tests-rest-a) / (tests-render-env) 路由至自托管 ci-isolated-cpu，tests-rest-b 留在托管 ubuntu-24.04，且全量 plan 绝不含 ci-light-cpu
+  assert.deepEqual(fullPlan.render.find(l => l.part === 'tests-rest-a')?.runs_on, ['self-hosted', 'linux', 'x64', 'ci-isolated-cpu']);
+  assert.deepEqual(fullPlan.render.find(l => l.part === 'tests-render-env')?.runs_on, ['self-hosted', 'linux', 'x64', 'ci-isolated-cpu']);
   assert.equal(fullPlan.render.find(l => l.part === 'tests-rest-b')?.runs_on, 'ubuntu-24.04');
   assert.doesNotMatch(JSON.stringify(fullPlan), /ci-light-cpu/, '矩阵计划（unit/render/windows）绝不得路由到 ci-light-cpu');
 });
@@ -766,11 +767,10 @@ test('Draft PR 快检门控（is_draft）：仅非空直接 PR 且未树出错�
   assert.match(tiaRun.stdout, /^is_draft=false$/m);
   const tiaPlan = JSON.parse(/^plan=(.+)$/m.exec(tiaRun.stdout)[1]);
   assert.deepEqual(tiaPlan.render.map(l => l.part), ['golden', 'smoke', 'tests-beiming-a', 'tests-render-env', 'tests-beiming-c', 'tests-rest-a', 'tests-rest-b']);
-  for (let i = 0; i < 3; i++) {
-    assert.deepEqual(tiaPlan.render[i].runs_on, ['self-hosted', 'linux', 'x64', 'ci-isolated-cpu']);
-  }
-  for (let i = 3; i < tiaPlan.render.length; i++) {
-    assert.equal(tiaPlan.render[i].runs_on, 'ubuntu-24.04');
+  const tiaIso = new Set(['golden', 'smoke', 'tests-beiming-a', 'tests-render-env', 'tests-rest-a']);
+  for (const l of tiaPlan.render) {
+    if (tiaIso.has(l.part)) assert.deepEqual(l.runs_on, ['self-hosted', 'linux', 'x64', 'ci-isolated-cpu']);
+    else assert.equal(l.runs_on, 'ubuntu-24.04');
   }
 });
 
