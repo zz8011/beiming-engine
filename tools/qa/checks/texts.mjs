@@ -20,7 +20,7 @@ import { openOffscreen, sampleFramesOffscreen, fontInventoryOffscreen, screensho
 import { parseFont, parseUnicodeRange, inRanges } from '../../../core/foundation/font.mjs';
 import { decodePng } from '../../../engine/render/lib/png.mjs';
 import { fpsOf, REPO_ROOT } from '../lib/profiles.mjs';
-import { normalizeItem, loadFaceBytes, measureContrast, sampleTextItems } from '../../../engine/render/lib/text-samples.mjs';
+import { bareContrasts, normalizeItem, loadFaceBytes, measureContrast, sampleTextItems } from '../../../engine/render/lib/text-samples.mjs';
 export { loadFaceBytes, measureContrast, sampleTextItems };
 import { lintLine } from '../../../engine/overlay/cjk.js';
 import { OLD_PLATE, renderTitle, titleText } from '../../../engine/pathtrace/title.mjs';
@@ -103,7 +103,7 @@ export async function runTexts({ pageDir, profile, film = null, step = 1, readyT
   const h = recorded || (offscreen
     ? await openOffscreen({ root, pageDir, width: W, height: H, fps, film })
     : await openPage({ root, pageDir, width: W, height: H, fps, profileId: profile.id, readyTimeoutMs, shimThree: true }));
-  let barePage = null;
+  let barePage = null, bareError = null;
   try {
     const frameCount = recorded?.frameCount ?? film?.frameCount ?? Math.round(h.info.dur * fps);
     const contract = C['texts.contract'];
@@ -374,7 +374,7 @@ export async function runTexts({ pageDir, profile, film = null, step = 1, readyT
         const [f, d] = tied[Math.floor(tied.length / 2)];
         Object.assign(peak, d, { f });
       }
-      // 渲染时第一帧量不到会换一帧并列的：记录里量的是哪一帧就认哪一帧（不透明度不许比峰值低）
+      // 渲染时第一帧不够清楚会换一帧并列的：记录里量的是哪一帧就认哪一帧（不透明度不许比峰值低）
       else for (const peak of contrastPeaks.values()) {
         const same = x => x.id === peak.id && x.text === peak.text;
         const s = recorded.frames.find(s => s.contrast.some(same) && (tracks.get(peak.key)?.frames.get(s.f)?.alpha ?? peak.alphaValue) >= peak.alphaValue - 1e-6);
@@ -385,31 +385,42 @@ export async function runTexts({ pageDir, profile, film = null, step = 1, readyT
       for (const [f, list] of [...byFrame.entries()].sort((a, b) => a[0] - b[0])) {
         const shots = recorded ? null : offscreen ? await screenshotSetOffscreen(h, f, fps) : await screenshotSet(h, f, fps);
         const A = shots && decodePng(shots.on), Bt = shots && decodePng(shots.text);
-        let Bl = null, N = null;
-        for (const d of list) {
+        let Bl = null;
+        // 先只关文字（字后面的底板、图标留着当背景）；画成路径的字关不掉，再改用整层藏掉的那张
+        const measured = list.map(d => {
+          if (recorded) {
+            const m = recorded.frames[f].contrast.find(x => x.id === d.id && x.text === d.text && x.box?.length === 4 && x.box.every((n, k) => n === d.box[k]));
+            return { d, m, via: m?.via || 'text', why: m?.notextError };
+          }
+          const text = measureContrast(A, Bt, d.box);
+          if (text?.separable) return { d, m: text, via: 'text' };
+          const m = measureContrast(A, Bl ??= decodePng(shots.layer), d.box);
+          return { d, m: text?.faint && !m?.separable ? { ...m, faint: true } : m, via: 'layer' };
+        });
+        // 两种办法都分不出：带 ?notext=1 另开一页画同一帧当背景。只有走到这里才多开这一页，开不成就不再试
+        const blind = recorded || offscreen ? [] : measured.filter(x => !x.m?.separable);
+        if (blind.length) {
+          try {
+            if (bareError) throw bareError;
+            barePage ??= await openPage({ root, pageDir, width: W, height: H, fps, profileId: profile.id, readyTimeoutMs, query: 'notext=1' });
+            const off = decodePng((await screenshotSet(barePage, f, fps)).on);
+            for (const [i, m] of bareContrasts(blind.map(({ d }) => ({ on: A, off, box: d.box }))).entries()) {
+              if (m?.separable || m?.plate) Object.assign(blind[i], { m, via: 'notext' });
+              else if (m?.faint) blind[i].m = { ...blind[i].m, faint: true };
+            }
+          } catch (e) { bareError = e; for (const x of blind) x.why = e.message; }
+        }
+        for (const { d, m, via, why } of measured) {
           const tr = tracks.get(d.key) || d;
-          // 先只关文字（字后面的底板、图标留着当背景）；画成路径的字关不掉，再改用整层藏掉的那张
-          const saved = recorded?.frames[f].contrast.find(x => x.id === d.id && x.text === d.text && x.box?.length === 4 && x.box.every((n, k) => n === d.box[k]));
-          if (recorded && !saved) {
+          if (recorded && !m) {
             rows.push({ id: tr.id, text: tr.text, frame: f, alpha: d.alpha, separable: false });
             finding(ct, { key: 'missing@' + tr.id, target: tr.id, frames: [f, f + 1], message: '渲染记录缺这条文字峰值帧的可验证对比证据' });
             continue;
           }
-          let m = recorded ? saved : measureContrast(A, Bt, d.box), via = saved?.via || 'text', bareError = saved?.notextError;
-          if (!recorded && (!m || !m.separable)) { Bl = Bl || decodePng(shots.layer); m = measureContrast(A, Bl, d.box); via = 'layer'; }
-          // 两种办法都分不出：带 ?notext=1 另开一页画同一帧当背景。只有走到这里才多开这一页
-          if (!recorded && !offscreen && (!m || !m.separable)) {
-            try {
-              barePage ??= await openPage({ root, pageDir, width: W, height: H, fps, profileId: profile.id, readyTimeoutMs, query: 'notext=1' });
-              N ??= decodePng((await screenshotSet(barePage, f, fps)).on);
-              const n = measureContrast(A, N, d.box, 0.2);
-              if (n?.separable || n?.plate) { m = n; via = 'notext'; }
-            } catch (e) { bareError = e.message; }
-          }
           rows.push({ ...(m || { separable: false }), id: tr.id, text: tr.text, frame: f, alpha: d.alpha, via });
           if (m?.plate && via === 'notext') { finding(ct, { key: `plate@${tr.id}`, target: tr.id, frames: [f, f + 1], status: 'warn', message: `「${tr.text}」第 ${f} 帧${HID_PLATE}：对比度没法算，要人看这一帧字清不清楚`, hint: '网址带 ?notext=1 时只别画字，字后面的牌子、底板照画' }); continue; }
-          if (!m || !m.separable) { finding(ct, { key: `unmeasured@${tr.id}`, target: tr.id, frames: [f, f + 1], status: 'warn', message: `「${tr.text}」第 ${f} 帧分不出字和背景（关掉文字后画面没变），对比度没测到${bareError ? `；带 ?notext=1 的那一页没开成：${bareError}` : ''}`, hint: offscreen ? '文字若画在三维场景里，要人工看这一帧' : NOTEXT_HINT }); continue; }
-          if (m.dim?.ratio < T.minContrast) finding(ct, { key: `dim@${tr.id}`, target: tr.id, frames: [m.dim.f, m.dim.f + 1], status: 'warn', message: `「${tr.text}」第 ${f} 帧 ${m.ratio}:1，可是第 ${m.dim.f} 帧${m.dim.ratio === 1 ? '字和背景几乎一个颜色' : `只有 ${m.dim.ratio}:1`}：请人看那一段清不清楚`, hint: '正在淡入的不用管（TEXTS 里的 alpha 照实报就不再提）；字一直在、背景变了才看不清的，换字的颜色，或在字后面垫一块底' });
+          if (m?.faint) { finding(ct, { key: `unmeasured@${tr.id}`, target: tr.id, frames: [f, f + 1], status: 'warn', message: `「${tr.text}」第 ${f} 帧和背景几乎一个颜色，对比度没测到：要人看这一帧字清不清楚`, hint: '看不清就换字的颜色，或在字后面垫一块底' }); continue; }
+          if (!m || !m.separable) { finding(ct, { key: `unmeasured@${tr.id}`, target: tr.id, frames: [f, f + 1], status: 'warn', message: `「${tr.text}」第 ${f} 帧分不出字和背景（关掉文字后画面没变），对比度没测到${why ? `；带 ?notext=1 的那一页没开成：${why}` : ''}`, hint: offscreen ? '文字若画在三维场景里，要人工看这一帧' : NOTEXT_HINT }); continue; }
           if (m.ratio < T.minContrast) finding(ct, { key: `low@${tr.id}`, target: tr.id, frames: [f, f + 1], message: `「${tr.text}」第 ${f} 帧对比度 ${m.ratio}:1，低于 ${T.minContrast}:1`, hint: '先看字的颜色：深色画面用浅字，浅色画面用深字；还不够再加暗晕、描边或半透明底板，或换个落点；VISUAL-DESIGN §6.3' });
           else if (m.ratio < T.goodContrast) finding(ct, { key: `fair@${tr.id}`, target: tr.id, frames: [f, f + 1], status: 'warn', message: `「${tr.text}」第 ${f} 帧对比度 ${m.ratio}:1，低于建议的 ${T.goodContrast}:1` });
         }

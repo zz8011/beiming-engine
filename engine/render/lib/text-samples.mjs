@@ -82,6 +82,12 @@ export function measureContrast(on, off, box, plate = 0.5) {
   return { separable: true, ratio: +ratio(Lf, Lb).toFixed(2), fg: +Lf.toFixed(4), bg: +Lb.toFixed(4), fgPixels: fg.length, bgPixels: bg.length, textIs: bright ? 'lighter' : 'darker' };
 }
 
+// 拿带 ?notext=1 那一页的同一帧当背景。有一条字的牌子也跟着没了，这一页少的就不只是字，同一帧里别的字量出来的也不算数
+export function bareContrasts(shots) {
+  const all = shots.map(({ on, off, box }) => measureContrast(on, off, box, 0.2));
+  return all.some(m => m?.plate) ? all.map(m => (m?.separable ? { separable: false, plate: true } : m)) : all;
+}
+
 // 取画字不透明度、字框、字体的规则由页面探针与离线判定共用。
 export function sampleTextItems(s, derived, W, H) {
   let items;

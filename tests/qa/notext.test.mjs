@@ -1,12 +1,12 @@
-// 画进画面里的字（关文字、藏显示层都分不出）：带 ?notext=1 另开一页当背景；第一帧量不到换一帧；形状算坏时说得出是哪一件。
+// 画进画面里的字（关文字、藏显示层都分不出）：带 ?notext=1 另开一页当背景；第一帧不够清楚换到停留正中；形状算坏时说得出是哪一件。
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { qa, check, haveBrowser, writeJson, ROOT, TEST_PROFILES } from './helpers.mjs';
 import { fsRetryRm } from '../../core/foundation/atomic-fs.mjs';
-import { mergePageQaChunks } from '../../engine/render/lib/page-qa.mjs';
-import { measureContrast } from '../../engine/render/lib/text-samples.mjs';
+import { finishPageQaChunk, mergePageQaChunks } from '../../engine/render/lib/page-qa.mjs';
+import { bareContrasts, measureContrast } from '../../engine/render/lib/text-samples.mjs';
 import { NAN_WATCH, pageHint } from '../../engine/render/lib/page-probe.mjs';
 
 const skip = haveBrowser() ? false : '没有无头浏览器（beiming setup 安装），跳过';
@@ -43,29 +43,27 @@ for (const [honors, plate] of [[true, false], [false, false], [true, true]]) tes
   }
 });
 
-test('并列峰值：第一帧量到了认第一帧，量不到认画得最全的那次', () => {
-  const info = { hasTexts: true, hasPlates: false }, box = [0, 0, 10, 10];
-  const winner = separable => {
-    const rows = Array.from({ length: 9 }, (_, f) => ({ f, runs: [], dom: [], plates: [], texts: [{ id: 't', text: '字', box, alpha: 1, src: 'TEXTS' }],
-      contrast: f in separable ? [{ id: 't', text: '字', box, separable: separable[f] > 0, fgPixels: separable[f] }] : [] }));
-    return mergePageQaChunks([{ info, rows, fonts: {}, externalRequests: [] }], { width: 100, height: 100, fps: 24, frameCount: 9 }).texts.frames.filter(r => r.contrast.length).map(r => r.f);
+test('一块之内：第一帧不够清楚换到停留正中那一帧，够清楚的不多跑一趟', async () => {
+  const run = async ratios => {
+    const visited = [], rows = ratios.map((_, f) => ({ f, plates: [], contrast: [] }));
+    const tied = rows.map(row => ({ row, it: { id: 't', text: '字', box: [0, 0, 9, 9] } })), peak = { ...tied[0], alpha: 1, tied };
+    const revisit = async f => { visited.push(f); peak.measurement = { separable: ratios[f] > 0, ratio: ratios[f] }; };
+    await finishPageQaChunk({ contract: {}, external: [] }, rows, new Map([['t', peak]]), revisit, { guardOp: (_, action) => (action.startsWith('字体') ? { faces: [] } : {}) });
+    return { visited, saved: rows.flatMap(r => r.contrast.map(c => [r.f, c.ratio])) };
   };
-  assert.deepEqual(winner({ 0: 0, 4: 90, 6: 400 }), [6], '第一帧量不到：认笔画最多的那次');
-  assert.deepEqual(winner({ 0: 90, 4: 400 }), [0]);
+  assert.deepEqual(await run([5.2, 5.2, 5.2]), { visited: [0], saved: [[0, 5.2]] });
+  assert.deepEqual(await run([0, 2.1, 5.2, 5.2]), { visited: [0, 2], saved: [[2, 5.2]] }, '刚淡入的那一帧量不到');
+  assert.deepEqual(await run([1.4, 3, 5.2, 5.2]), { visited: [0, 2], saved: [[2, 5.2]] }, '刚淡入的那一帧量得到，可是还淡');
 });
 
-test('换了一帧才量到的：别的帧更不清楚，记下最差的那次', () => {
+test('各块各量了一次：认离停留正中最近的，画得再多、再清楚的也不顶替', () => {
   const box = [0, 0, 10, 10], texts = [{ id: 't', text: '字', box, alpha: 1, src: 'TEXTS' }];
-  const dim = marks => {
-    const rows = Array.from({ length: 6 }, (_, f) => ({ f, runs: [], dom: [], plates: [], texts, contrast: marks[f] ? [{ id: 't', text: '字', box, ...marks[f] }] : [] }));
-    const { frames } = mergePageQaChunks([{ info: { hasTexts: true, hasPlates: false }, rows, fonts: {}, externalRequests: [] }], { width: 100, height: 100, fps: 24, frameCount: 6 }).texts;
-    return frames.flatMap(r => r.contrast.map(c => [r.f, c.ratio, c.dim]));
+  const winner = marks => {
+    const rows = Array.from({ length: 9 }, (_, f) => ({ f, runs: [], dom: [], plates: [], texts, contrast: marks[f] ? [{ id: 't', text: '字', box, separable: marks[f].ratio > 0, ...marks[f] }] : [] }));
+    return mergePageQaChunks([{ info: { hasTexts: true, hasPlates: false }, rows, fonts: {}, externalRequests: [] }], { width: 100, height: 100, fps: 24, frameCount: 9 }).texts.frames.flatMap(r => r.contrast.map(c => [r.f, c.ratio]));
   };
-  const good = { separable: true, ratio: 9.5, fgPixels: 400 };
-  assert.deepEqual(dim({ 1: { separable: false }, 5: good }), [[5, 9.5, undefined]], '还没画出来的不算');
-  assert.deepEqual(dim({ 1: { separable: false, faint: true }, 5: good }), [[5, 9.5, { f: 1, ratio: 1 }]]);
-  assert.deepEqual(dim({ 1: { separable: false }, 3: { separable: true, ratio: 1.8, fgPixels: 90 }, 5: good }), [[5, 9.5, { f: 3, ratio: 1.8 }]]);
-  assert.deepEqual(dim({ 5: { ...good, dim: { f: 0, ratio: 1 } } }), [[5, 9.5, { f: 0, ratio: 1 }]], '同一块里换的帧');
+  assert.deepEqual(winner({ 1: { ratio: 2.1, fgPixels: 900 }, 5: { ratio: 5.2, fgPixels: 400 } }), [[5, 5.2]], '淡入到一半的字又散又淡，像素反而多');
+  assert.deepEqual(winner({ 0: { ratio: 9.5 }, 4: { ratio: 0 } }), [[4, 0]], '正中那一段看不出来，照实记没测到');
 });
 
 test('量对比度：画了可是看不出来的、牌子也一起没了的，各有记号', () => {
@@ -73,7 +71,10 @@ test('量对比度：画了可是看不出来的、牌子也一起没了的，�
   const stroke = (x, y) => x >= 15 && x < 45 && y >= 12 && y < 28 && x % 4 < 2, box = [14, 11, 46, 29];
   assert.equal(measureContrast(shot((x, y) => (stroke(x, y) ? 216 : 224)), shot(() => 224), box).faint, true);
   assert.equal(measureContrast(shot((x, y) => (x === 20 && y === 20 ? 20 : 224)), shot(() => 224), box).faint, undefined, '才落了一点墨，是还没画完');
-  assert.equal(measureContrast(shot((x, y) => (stroke(x, y) ? 216 : x > 8 && x < 52 && y > 6 && y < 34 ? 250 : 30)), shot(() => 30), box, 0.2).plate, true);
+  const sign = { on: shot((x, y) => (stroke(x, y) ? 216 : x > 8 && x < 52 && y > 6 && y < 34 ? 250 : 30)), off: shot(() => 30), box };
+  const title = { on: shot((x, y) => (stroke(x, y) ? 20 : 224)), off: shot(() => 224), box };
+  assert.deepEqual(bareContrasts([sign, title]).map(m => m.plate), [true, true], '一块牌子跟着没了，同一帧别的字也不算数');
+  assert.ok(bareContrasts([title])[0].ratio > 10);
 });
 
 test('形状算坏了：类型、造型参数、第几个点接在三维库那句话后面', () => {

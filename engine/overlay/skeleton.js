@@ -751,7 +751,7 @@ export function extractGlyphStrokes(ch, { font, size: F = 180, medians = null, o
   const found = medians
     ? alignMediansToMask(medians, inside, size, size, { emSize: F, ...opts })
     : traceMaskSkeleton(inside, size, size, { emSize: F, ...opts });
-  if (!order) return found;
+  if (order == null) return found;
   const strokes = orderStrokes(found.strokes, order);
   return { strokes, dry: estimateDryWeights(strokes) };
 }

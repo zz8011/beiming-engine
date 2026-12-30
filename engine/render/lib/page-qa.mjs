@@ -2,7 +2,7 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PROBE, THREE_MODULE, threeShim, fontInventory } from './page-probe.mjs';
-import { loadFaceBytes, measureContrast, sampleTextItems } from './text-samples.mjs';
+import { bareContrasts, loadFaceBytes, measureContrast, sampleTextItems } from './text-samples.mjs';
 import { analyzePlate, plateEdgeOptions } from './plate-edges.mjs';
 import { decodePng } from './png.mjs';
 
@@ -156,7 +156,7 @@ function updatePeaks(peaks, row, derived, width, height) {
   for (const [key, it] of items) {
     const alpha = it.alpha ?? 1, prev = peaks.get(key);
     if (alpha <= (prev?.alpha ?? 0.02)) {
-      if (alpha === prev?.alpha) prev.tied.push({ row, it });   // 并列帧留着：第一帧量不到时换一帧
+      if (alpha === prev?.alpha) prev.tied.push({ row, it });   // 并列帧留着：第一帧不够清楚时换一帧
       continue;
     }
     const peak = { row, it, alpha, tied: [{ row, it }] };
@@ -219,10 +219,11 @@ async function snapshotPeaks(film, peaks, onPng) {
 
 // 画进画面里的字藏不掉：probe 是带 ?notext=1 的同一帧，拿它当背景；两张一样（作品不认 notext）就还是没量到
 async function snapshotBare(probe, peaks) {
-  const { capture } = await inspectorSheet(probe.page);
-  for (const peak of peaks) {
-    const { clip, on, box } = peak.blind, m = measureContrast(on, decodePng(await capture(clip)), box, 0.2);
-    if (m?.separable || m?.plate) { peak.measurement = m; peak.via = 'notext'; } else if (m?.faint) peak.measurement.faint = true;
+  const { capture } = await inspectorSheet(probe.page), shots = [];
+  for (const { blind: { clip, on, box } } of peaks) shots.push({ on, off: decodePng(await capture(clip)), box });
+  for (const [i, m] of bareContrasts(shots).entries()) {
+    if (m?.separable || m?.plate) Object.assign(peaks[i], { measurement: m, via: 'notext' });
+    else if (m?.faint) peaks[i].measurement.faint = true;
   }
 }
 
@@ -254,7 +255,7 @@ export async function endPageQaFrame(film, { frame, fps, peaks, onPng = null }) 
 export async function finishPageQaChunk(film, rows, peaks, revisit, plateOpts = {}) {
   const { signal = null, guardOp = null } = plateOpts;
   const runOp = (fn, action) => (guardOp ? guardOp(fn, action) : fn());
-  // 按帧号从小到大回访；量不到的换到本块并列帧的最后一帧（只会往后，顺序累积页不用倒回去）
+  // 按帧号从小到大回访；第一帧不够清楚的（多半刚淡入、还没画完）换到本块并列帧正中那一帧（只会往后，顺序累积页不用倒回去）
   const due = Map.groupBy([...peaks.values()], p => p.row.f);
   while (due.size) {
     signal?.throwIfAborted?.();
@@ -270,13 +271,12 @@ export async function finishPageQaChunk(film, rows, peaks, revisit, plateOpts = 
       }
     }
     for (const peak of list) {
-      const { it: { id, text, box }, row, measurement, outside, via = 'text', tied, dim } = peak;
-      const other = tied?.at(-1) ?? peak;
-      // 刚淡入、还没画出来几笔的第一帧量不到，不算“没测到”：换一帧再量
-      if (!measurement?.separable && !outside && other.row.f > f) {
-        Object.assign(peak, other, { sampled: false, measurement: undefined, blind: undefined, via: undefined, dim: measurement?.faint ? { f, ratio: 1 } : undefined });
-        due.set(other.row.f, [...due.get(other.row.f) ?? [], peak]);
-      } else if (measurement || outside) row.contrast.push({ id, text, box, via, ...(measurement || { separable: false }), ...(dim && { dim }) });
+      const { it: { id, text, box }, row, measurement, outside, via = 'text', tied } = peak;
+      const mid = tied?.[tied.length >> 1] ?? peak;
+      if (mid.row.f > f && !(measurement?.ratio >= 4.5)) {   // 4.5:1：质检建议的下限
+        Object.assign(peak, mid, { sampled: false, measurement: undefined, blind: undefined, outside: undefined, via: undefined });
+        due.set(mid.row.f, [...due.get(mid.row.f) ?? [], peak]);
+      } else if (measurement || outside) row.contrast.push({ id, text, box, via, ...(measurement || { separable: false }) });
     }
   }
   signal?.throwIfAborted?.();
@@ -312,18 +312,13 @@ export function mergePageQaChunks(parts, { width, height, fps, frameCount, first
   if (parts.some(p => p.info.hasTexts !== info.hasTexts || p.three !== parts[0].three)) throw new Error('页面 QA 分块的探针契约不一致');
   const peaks = new Map();
   for (const row of rows) updatePeaks(peaks, row, !info.hasTexts, width, height);
-  // 认第一帧；它量不到（刚淡入、还在一笔笔画出来）就认并列帧里笔画量到最多的那次
-  // shortcut: 字露出来的过程比一个分块长、又只出现在这一块里时，量的可能还没画全；要更准得让分块之间通气
+  // 各块只量了自己那一段：认离全片并列帧正中最近的那次，和现开页面的查法一致。
+  // 不认画得最多或最清楚的：淡入到一半的字又散又淡，像素反而多，正常的片子会被拦
   for (const [key, peak] of peaks) {
-    const [id, text] = JSON.parse(key), saved = t => t.row.contrast.find(x => x.id === id && x.text === text);
-    if (saved(peak)?.separable) continue;
-    const best = peak.tied.filter(t => saved(t)?.separable).sort((a, b) => saved(b).fgPixels - saved(a).fgPixels)[0];
-    peak.row = (best ?? peak.tied.find(saved) ?? peak).row;
-    if (!best) continue;
-    // 别的帧上看着更不清楚的，最差的那次一起记下（dim，几乎同色的记 1），质检请人看
-    const one = saved(best), worst = peak.tied.filter(saved).flatMap(t => [{ f: t.row.f, ratio: saved(t).faint ? 1 : saved(t).ratio }, saved(t).dim])
-      .filter(x => x?.ratio < one.ratio).sort((a, b) => a.ratio - b.ratio)[0];
-    if (worst) one.dim = worst;
+    const [id, text] = JSON.parse(key), mid = peak.tied[peak.tied.length >> 1].row.f;
+    const near = peak.tied.filter(t => t.row.contrast.some(x => x.id === id && x.text === text))
+      .sort((a, b) => Math.abs(a.row.f - mid) - Math.abs(b.row.f - mid))[0];
+    if (near) peak.row = near.row;
   }
   const uniq = list => [...new Set(list.map(x => JSON.stringify(x)))].map(x => JSON.parse(x));
   const base = { schemaVersion: 1, source: 'page-render', width, height, fps, frameCount, firstFrame };

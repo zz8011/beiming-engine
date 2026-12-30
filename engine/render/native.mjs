@@ -300,8 +300,8 @@ export async function r3dRender(rt, spec, args, { label, logFile, timeoutMs, env
       '把有这几个字的字体放进作品的 media/fonts/，用 <FontFace> 声明，写字的地方写上它的 fontFamily（写法见 engine/native/title.tsx 开头）；只在这台机器上出片，装一款有这几个字的字体也行');
   }
   if (noFamily.size) {
-    throw fail(EXIT.CONTRACT, 'missing-glyphs', `${label}：SVG 里的字没画出来，这台机器上没有它写的字体（${[...noFamily].join('；')}）`,
-      '给 <text> 写上这台机器有的 fontFamily，或者把字改写在页面里（<div>），用 <FontFace> 带上字体');
+    throw fail(EXIT.CONTRACT, 'missing-glyphs', `${label}：这台机器上没有这款字体（${[...noFamily].join('；')}），用它写的 SVG 字、画布字画不出来，measureText 量出来的宽度是 0`,
+      '在 fontFamily 或 ctx.font 里补一个这台机器装着的字体名；或者把字写在页面里（<div>），用 <FontFace> 带上字体（measureText 量不到这样带的字体）');
   }
   return { stats, applied, sysinfo, backend: backendSeen, software: softwareSeen };
 }
