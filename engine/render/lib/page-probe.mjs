@@ -231,12 +231,13 @@ export function errorWhere(stack) {
   return [...new Set([...at.slice(0, 2), own].filter(Boolean))].join(' ← ');
 }
 
-/** 模块语法写错时，stack 里没有写错的那个文件（空的，或者只有引它的那一行）；浏览器的调试连接里有，出错以后再连，它会把发生过的错补报一遍 */
+/** 模块语法写错时，stack 里没有写错的那个文件（空的，或者只有引它的那一行）；浏览器的调试连接里有，出错以后再连，它会把发生过的错补报一遍。
+ *  带调用栈的是跑起来才抛的（JSON.parse、new Function）：补报的行列是那段文本里的，不是文件里的，用 stack 就好 */
 export async function syntaxWhere(page, stack) {
   let at = '';
   try {
     const cdp = await page.context().newCDPSession(page);
-    cdp.on('Runtime.exceptionThrown', ({ exceptionDetails: d }) => { if (d.url && !String(stack).includes(d.url)) at ||= `at ${d.url}:${d.lineNumber + 1}:${d.columnNumber + 1}`; });
+    cdp.on('Runtime.exceptionThrown', ({ exceptionDetails: d }) => { if (d.url && !d.stackTrace && !String(stack).includes(d.url)) at ||= `at ${d.url}:${d.lineNumber + 1}:${d.columnNumber + 1}`; });
     await cdp.send('Runtime.enable');
     await cdp.detach();
   } catch { /* 页面已经关了：保持原话 */ }

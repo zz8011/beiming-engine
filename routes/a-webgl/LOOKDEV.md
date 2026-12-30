@@ -477,7 +477,7 @@ scene.add(beam, beam.target); look.stage = { shaft: { strength: 0.7, air: 0.12, 
 | 单件加粗，单件不描 | `ball.userData.outlineWidth = 3; box.userData.outline = false;` | |
 | 油画笔触 | `look.kuwahara = { radius: 12, farRadius: 12, anisotropy: 1 };` | 把细碎的颜色揉成一笔笔；颜色是平的就看不出，先给材质加手绘层（见「厚涂」）。半径 4 几乎看不出 |
 | 亮处发柔光 | `look.bloom = { strength: 0.8, threshold: 0.3, radius: 0.7 };` | 画面里没有比 `threshold` 更亮的，就看不出 |
-| 远处起雾 | `look.fog = { color: '#e8d8d0', density: 0.12, start: 8, sky: 0 };` | `start` 是从几米外开始；`sky: 0` 天空不雾 |
+| 远处起雾 | `look.fog = { color: '#e8d8d0', density: 0.12, start: 8, sky: 0 };` | `start` 是从几米外开始；`sky: 0` 天空不雾。加 `cutoff: 700` 是 700 米外的东西一点雾都不上：同一座山别一半在里一半在外，不然画面上有一道竖边 |
 | 贴地的雾 | `look.fog = { color: '#ffffff', density: 0.1, start: 6, baseHeight: 0, falloff: 0.7 };` | |
 | 偏暖 | `look.grade = { warmth: 0.6 };` | |
 | 黑白 | `look.grade = { saturation: 0 };` | |

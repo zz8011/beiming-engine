@@ -122,7 +122,7 @@ export async function mux({ video, audio, out, fps = null, frames = null, grain 
       }
       loud = { I0, P0, gain: G, limited: LIMITED };
       if (LIMITED) log?.warn(`混音的真峰值余量不够：线性增益 ${G} dB 后 AAC 的真峰值超过 ${AIM.toFixed(1)} dBTP，已在 4 倍过采样上限幅（只削峰，积分响度补回目标）`,
-        'loudness-limited', '不影响交付。想省掉这一次：混音时把真峰值限到 −2 dBTP（master_chain 的 max_tp=-2）。压成片时峰值会再冒高一点，风声、拍翅这类声音能冒半分贝多');
+        'loudness-limited', '不影响交付。混音时把真峰值限到 −2 dBTP（master_chain 的 max_tp=-2）多半能省掉这一次；拍翅、雨点这类短促的噪声压成片时冒得更高，已经是 −2 还提醒就不用管');
     }
 
     // 色彩（见开头说明）

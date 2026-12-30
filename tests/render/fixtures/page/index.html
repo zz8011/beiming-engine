@@ -12,6 +12,7 @@
 //   fail=missing-script   加载一个不存在的脚本（404）            fail=missing-image   加载一个不存在的图片（404）
 //   fail=network       请求外网地址                              fail=texts      window.TEXTS 不是函数
 //   fail=version       window.BEIMING_CONTRACT = 2              fail=syntax     引一个语法写错的模块（第 2 行）
+//   fail=json          读一段坏的 JSON（跑起来才抛的 SyntaxError）
 //   texts=good         window.TEXTS 按页面约定 v1 的推荐写法返回 [{ text, box, alpha, font }]
 //   texts=legacy       window.TEXTS 用旧写法 [{ id, text, x0, y0, x1, y1 }]（没有 alpha、font）
 //   slow=毫秒          每帧额外忙等这么久（给“中途杀进程”留时间）
@@ -51,6 +52,7 @@ if (fail !== 'norender') window.render = t => {
 };
 if (fail === 'missing-script') { const s = document.createElement('script'); s.src = './does-not-exist.js'; document.head.appendChild(s); }
 if (fail === 'syntax') import(URL.createObjectURL(new Blob(['const a = 1;\nconst b = ;'], { type: 'text/javascript' })));
+if (fail === 'json') JSON.parse('{bad');
 if (fail === 'missing-image') { const i = new Image(); i.src = './does-not-exist.png'; }
 if (fail === 'network') fetch('https://example.invalid/texture.png').catch(() => {});
 if (q.has('check')) import(`./shade/patch.js?check=${Number(q.get('check'))}`).then(() => { window.READY = true; });

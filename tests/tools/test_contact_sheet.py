@@ -85,6 +85,20 @@ class WatchSheetsTests(unittest.TestCase):
             row = [im.getpixel((x, 250))[0] for x in range(300, 340)]
             self.assertLess(max(row) - min(row), 30, '大图先缩到小图那么大：细节多的一边不占便宜')
 
+    def test_each_side_of_a_pair_is_labelled_with_its_own_frame(self):
+        with tempfile.TemporaryDirectory(prefix='watch-label-') as tmp:
+            src = Path(tmp) / 'a.png'
+            Image.new('RGB', (480, 270), (90, 90, 90)).save(src)
+
+            def head(left, right):
+                out = Path(tmp) / f'{left}-{right}.png'
+                cs.watch_sheets({'pairs': [{'out': str(out), 'id': 'W1', 'code': 'KM48', 'left': {'file': str(src), 'frame': left}, 'right': {'file': str(src), 'frame': right}}]})
+                im = picture(out)
+                return [im.crop((x, 0, x + 700, 40)).tobytes() for x in (0, 812)]
+            base, moved = head(12, 20), head(12, 88)
+            self.assertEqual(base[0], moved[0], '右边换了帧，左边的字不该变')
+            self.assertNotEqual(base[1], moved[1], '右边写的是右边那一帧')
+
 
 @unittest.skipUnless(HAS_PIL, '缺少 Pillow')
 class ContactSheetFontsTests(unittest.TestCase):

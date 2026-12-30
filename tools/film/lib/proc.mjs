@@ -365,8 +365,11 @@ export function exec(cmd, args, o = {}) {
           if (!okCodes.includes(code)) {
             const lines = (stderr.trim() || stdout.trim()).split('\n').filter(l => l.trim());
             // 原因在「错误」那一行，或顶格的「XxxError: …」（Node 后面还会打印整个对象）；FFmpeg 的原因在前面，最后只有一句 Conversion failed!；
-            // 都没有就取最后一句有字的，跳过跟在后面的提示、报错的代码位置和 Node 的版本号
-            const cause = lines.findLast(l => /^错误(\[[^\]]*\])?：/.test(l)) ?? lines.findLast(l => /^[\w.]*(?:Error|Exception)\b[^:]*: \S/.test(l))
+            // 都没有就取最后一句有字的，跳过跟在后面的提示、报错的代码位置和 Node 的版本号。
+            // 「XxxError」的调用栈后面又顶格说了别的，多半是脚本接住它、接着干，最后因为别的事退出：两句都说
+            const at = lines.findLastIndex(l => /^[\w.]*(?:Error|Exception)\b[^:]*: \S/.test(l)), rest = lines.slice(at + 1);
+            const last = rest.slice(rest.findLastIndex(l => /^(\s|\}|Node\.js v\d)/.test(l)) + 1).findLast(l => !/^(提示：|下一步：|note: |Conversion failed!)/.test(l));
+            const cause = lines.findLast(l => /^错误(\[[^\]]*\])?：/.test(l)) ?? (at < 0 ? null : [lines[at], last].filter(Boolean).join('；'))
               ?? (lines.at(-1)?.startsWith('Conversion failed!') ? ffmpegFailureLines(stderr)[0] : null)
               ?? lines.findLast(l => /[\p{L}\p{N}]/u.test(l) && !/^\s*(提示：|下一步：|note: |at )|^Node\.js v\d/.test(l)) ?? lines.at(-1) ?? '';
             const lastLine = cause.trim().replace(/^错误(\[[^\]]*\])?：/, '');
