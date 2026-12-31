@@ -252,3 +252,14 @@ test('shots[].dependencies 拒绝依赖环（自环与多节点环）、randomSt
     assert.ok(rEmpty.diagnostics.some(d => d.level === 'error' && d.code === 'shot-dependencies-invalid' && d.path === `shots[0].dependencies.${field}`), `${field}: ${JSON.stringify(rEmpty.diagnostics)}`);
   }
 });
+
+test('clockOriginFrame：镜头时钟原点必须是非负整数帧，校验器与 schema 同一口径', () => {
+  assert.deepEqual(P.shots.items.properties.clockOriginFrame, { type: 'integer', minimum: 0, description: P.shots.items.properties.clockOriginFrame.description });
+  const withOrigin = origin => { const f = minimalFilm(); f.shots[0].clockOriginFrame = origin; return f; };
+  assert.deepEqual(validateFilm(withOrigin(0), { checkFiles: false }).diagnostics.filter(d => d.level === 'error'), []);
+  assert.deepEqual(validateFilm(withOrigin(312), { checkFiles: false }).diagnostics.filter(d => d.level === 'error'), []);
+  for (const bad of [-1, 1.5, '48', null, true]) {
+    const f = withOrigin(bad);
+    assert.ok(validateFilm(f, { checkFiles: false }).diagnostics.some(d => d.code === 'shot-clock-origin-invalid' && d.level === 'error'), `clockOriginFrame=${JSON.stringify(bad)}`);
+  }
+});

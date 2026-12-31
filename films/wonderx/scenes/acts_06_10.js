@@ -401,14 +401,14 @@ function buildAct07() {
   const quadMesh = new THREE.Mesh(heroGeo, materials[0]);
   quadScene.add(quadMesh);
 
-  function syncPose(t, pointer) {
-    const ry = t * 0.55 + (pointer[0] - 0.5) * 0.85;
-    const rx = Math.sin(t * 0.4) * 0.12 + (pointer[1] - 0.5) * 0.38;
+  function syncPose(shotT, pointer) {
+    const ry = shotT * 0.55 + (pointer[0] - 0.5) * 0.85;
+    const rx = Math.sin(shotT * 0.4) * 0.12 + (pointer[1] - 0.5) * 0.38;
     heroMesh.rotation.set(rx, ry, 0);
     quadMesh.rotation.set(rx, ry, 0);
     heroMesh.updateMatrixWorld(true);
     quadMesh.updateMatrixWorld(true);
-    for (const m of materials) m.uniforms.uTime.value = t;
+    for (const m of materials) m.uniforms.uTime.value = shotT;
   }
 
   function update(progress, t, pointer, input = {}) {
@@ -420,7 +420,7 @@ function buildAct07() {
     let quadMode = false;
     let quadBlend = 0;
     let quadAnchor = 1; // 1=由右上蓝图格切入四格，0=由左上黑曜格展开回单画
-    let styleIndex = 0;
+    let styleIndex;
     let wipe = null;
 
     if (manualQuad || manualStyle) {

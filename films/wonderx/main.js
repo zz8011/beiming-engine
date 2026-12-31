@@ -253,7 +253,7 @@ async function boot() {
     const cfg = TIER_CONFIGS[tier] ?? TIER_CONFIGS.full;
     size(tier);
 
-    const { shot: id, localFrame } = timing.at(t);
+    const { shot: id, localFrame, clockT } = timing.at(t);
     const shot = shotSpec.get(id) ?? film.shots[0];
     const progress = clamp(localFrame / Math.max(1, shot.out - shot.in), 0, 1);
     const pointer = input.pointer ?? [0.5, 0.5];
@@ -276,7 +276,8 @@ async function boot() {
     }
 
     const activeAct = scenes[id];
-    const st = activeAct.update(progress, t, pointer, merged, camera);
+    // 场景、后处理与 HUD 一律吃镜头时钟 clockT（镜头内帧 + clockOriginFrame）：各镜原点固定在 film.json，前面的镜头改长度后本镜画面不滑动
+    const st = activeAct.update(progress, clockT, pointer, merged, camera);
     lastSceneState = st;
 
     camera.position.set(st.cameraPos[0], st.cameraPos[1], st.cameraPos[2]);
@@ -302,7 +303,7 @@ async function boot() {
       const params = {
         ...preset.params,
         ...DARK_STAGE,
-        t,
+        t: clockT,
         fog: false,
         outline: false,
         kuwahara: false,
@@ -316,7 +317,7 @@ async function boot() {
     drawHud(ctx2d, overlay, {
       id,
       progress,
-      t,
+      t: clockT,
       copy,
       sceneState: st,
       split,

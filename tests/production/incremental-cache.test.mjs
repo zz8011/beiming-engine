@@ -10,7 +10,9 @@ import { sha256Hex } from '../../engine/core/hash.js';
 import {
   auditShotSourceClock,
   filmIncrementalDigest,
+  pageTiming,
   planIncrementalInvalidation,
+  proveShotLocalClock,
   resolveShotDependencies,
   retimeShot,
   shotLayerSignatures,
@@ -18,7 +20,7 @@ import {
 } from '../../engine/production/timeline.js';
 import { validateFilm } from '../../engine/production/film.js';
 import { isCachedFrameValid, lookup, store } from '../../tools/film/lib/cache.mjs';
-import { pageTrees } from '../../engine/render/build.mjs';
+import { collectShotSources, pageTrees } from '../../engine/render/build.mjs';
 import { pageFrameCacheKey } from '../../tools/film/commands/frames.mjs';
 import { fileHash, hashJson, hashTree } from '../../tools/film/lib/repo.mjs';
 import { build30Edits, runBenchmark } from '../../benchmarks/e1-incremental/run-e1-benchmark.mjs';
@@ -27,44 +29,169 @@ import { REPO, minimalFilm } from './helpers.mjs';
 
 const readJson = p => JSON.parse(fs.readFileSync(p, 'utf8'));
 
-test('负测 1：WonderX 首镜 ripple 延长 12 帧后 act05_tsunami 读取全局 t（camX 0.574233 → 0.803902）100% 触发签名失效', () => {
-  const wonderx = readJson(path.join(REPO, 'films', 'wonderx', 'film.json'));
-  const act05Src = fs.readFileSync(path.join(REPO, 'films', 'wonderx', 'scenes', 'act05_tsunami.js'), 'utf8');
+const wonderxDir = path.join(REPO, 'films', 'wonderx');
+const wonderxSources = raw => collectShotSources({ film: { dir: wonderxDir, pageDir: wonderxDir, raw } });
+const preMigrationWonderx = () => {   // 迁移前的 wonderx：没有局部时钟、固定原点、局部随机流的声明
+  const raw = readJson(path.join(wonderxDir, 'film.json'));
+  for (const s of raw.shots) { delete s.clockOriginFrame; delete s.dependencies; }
+  return raw;
+};
 
-  // 1) 源码静态审计必须检出 act05_tsunami.js 读取全局时间 t
-  const audit = auditShotSourceClock(act05Src);
-  assert.equal(audit.usesGlobalTime, true, 'act05_tsunami.js 必须被检出读取全局时间 t');
-  assert.ok(audit.reasons.length > 0);
-
-  // 2) 复现首镜 A01 延长 12 帧（720 → 732），复算 A05 中点 camX 公式（pointer=[0.5,0.5]）
-  const beforeA05 = wonderx.shots.find(s => s.id === 'A05');
+test('正测 1：WonderX 已迁镜头时钟——真实源码审计下 10 镜都是 local，首镜 ripple +12f 后下游 9 镜签名不变、只重渲 A01；迁移前的声明则全部失效', () => {
+  const wonderx = readJson(path.join(wonderxDir, 'film.json'));
+  const act05Src = fs.readFileSync(path.join(wonderxDir, 'scenes', 'act05_tsunami.js'), 'utf8');
   const retimed = retimeShot(wonderx, 'A01', { out: 732 }, { mode: 'ripple' }).film;
-  const afterA05 = retimed.shots.find(s => s.id === 'A05');
+  const ctx = shotSources => ({ shotSources });
 
-  const midTBefore = ((beforeA05.in + beforeA05.out) / 2) / wonderx.output.fps;
-  const midTAfter = ((afterA05.in + afterA05.out) / 2) / retimed.output.fps;
-  assert.equal(midTBefore, 144);
-  assert.equal(midTAfter, 144.5);
+  // 1) 单看场景模块，审计仍然保守：act05_tsunami.js 的 update 读了时钟形参，没有页面调用点就证不了来源
+  const audit = auditShotSourceClock(act05Src);
+  assert.equal(audit.usesGlobalTime, true);
+  assert.ok(audit.reasons.some(r => r.startsWith('update() reads global time parameter')));
 
-  const camXBefore = Math.sin(midTBefore * 0.22) * 2.2;
-  const camXAfter = Math.sin(midTAfter * 0.22) * 2.2;
-  assert.equal(camXBefore.toFixed(6), '0.574233');
-  assert.equal(camXAfter.toFixed(6), '0.803902');
+  // 2) 真实渲染链口径（页面入口 + 一层 import）：10 镜 effective=local，靠的是镜头时钟证明
+  const post = wonderxSources(wonderx);
+  for (const s of wonderx.shots) {
+    const deps = resolveShotDependencies(wonderx, s.id, ctx(post));
+    assert.equal(deps.clock, 'local', s.id);
+    assert.equal(deps.clockProof, 'shot-clock', s.id);
+    assert.equal(proveShotLocalClock(post[s.id]).proven, true, s.id);
+  }
 
-  // 3) 现网 film.json：A05 及所有未声明纯局部的下游镜头必须 100% 失效（0 次静默脏缓存命中）
-  assert.notEqual(shotSignature(retimed, 'A05'), shotSignature(wonderx, 'A05'));
-  const plan = planIncrementalInvalidation(wonderx, retimed);
-  assert.equal(plan.reusedShots.length, 0, '未声明纯局部时钟的下游镜头不得在 ripple 后复用');
-  assert.ok(plan.fullRebuildShots.includes('A05'));
+  // 3) 迁移前回放：同一份真实源码，声明去掉后 10 镜全是 global，ripple 后 0 复用
+  const before = preMigrationWonderx();
+  const pre = wonderxSources(before);
+  const beforeRetimed = retimeShot(before, 'A01', { out: 732 }, { mode: 'ripple' }).film;
+  for (const s of before.shots) assert.equal(resolveShotDependencies(before, s.id, ctx(pre)).clock, 'global', s.id);
+  assert.deepEqual(planIncrementalInvalidation(before, beforeRetimed, ctx(pre), ctx(pre)).reusedShots, []);
 
-  // 4) 即使有人误把 A05 标为 clock: local，只要传入真实源码上下文，静态审计仍强制 Fail-Closed 失效
-  const mislabeledBefore = structuredClone(wonderx);
-  const mislabeledAfter = structuredClone(retimed);
-  mislabeledBefore.shots.find(s => s.id === 'A05').dependencies = { clock: 'local', randomStream: 'local' };
-  mislabeledAfter.shots.find(s => s.id === 'A05').dependencies = { clock: 'local', randomStream: 'local' };
-  const ctx = { shotSources: { A05: act05Src } };
-  assert.equal(resolveShotDependencies(mislabeledBefore, 'A05', ctx).clock, 'global');
-  assert.notEqual(shotSignature(mislabeledAfter, 'A05', ctx), shotSignature(mislabeledBefore, 'A05', ctx));
+  // 4) 迁移后：A02–A10 的签名逐镜不变，失效计划只有 A01 整镜重渲（样本分母：下游 9 镜）
+  for (const s of wonderx.shots.slice(1)) assert.equal(shotSignature(retimed, s.id, ctx(post)), shotSignature(wonderx, s.id, ctx(post)), s.id);
+  const plan = planIncrementalInvalidation(wonderx, retimed, ctx(post), ctx(post));
+  assert.deepEqual(plan.fullRebuildShots, ['A01']);
+  assert.deepEqual(plan.reusedShots, wonderx.shots.slice(1).map(s => s.id));
+  assert.deepEqual(plan.overlayOnlyShots, []);
+
+  // 5) 原点是镜头内容：改它必须失效
+  const reorigin = structuredClone(wonderx);
+  reorigin.shots[4].clockOriginFrame += 1;
+  assert.notEqual(shotSignature(reorigin, 'A05', ctx(post)), shotSignature(wonderx, 'A05', ctx(post)));
+  assert.deepEqual(planIncrementalInvalidation(wonderx, reorigin, ctx(post), ctx(post)).fullRebuildShots, ['A05']);
+
+  // 6) 零视觉：原点等于入点，页面拿到的镜头时钟与它一直传入的全局秒逐帧逐位相同（样本分母：全部 7,776 帧）
+  const timing = pageTiming(wonderx);
+  for (let f = 0; f < wonderx.output.frameCount; f++) assert.equal(timing.at(f / timing.fps).clockT, f / timing.fps, `第 ${f} 帧`);
+});
+
+test('正测 2：在前面增 / 删镜头，采用镜头时钟的下游镜头签名不变；新镜头整镜重渲（样本分母：下游 10 镜 / 9 镜）', () => {
+  const wonderx = readJson(path.join(wonderxDir, 'film.json'));
+  const c = { shotSources: wonderxSources(wonderx) };
+  // 增：最前面插一镜 A00（48 帧），其余镜头与事件整体后移；各镜的时钟原点不动
+  const inserted = structuredClone(wonderx);
+  for (const s of inserted.shots) { s.in += 48; s.out += 48; }
+  for (const e of inserted.events) { e.frame += 48; if (e.end !== undefined) e.end += 48; }
+  inserted.shots.unshift({ id: 'A00', name: '新增片头', module: 'main.js', evaluation: 'absolute', in: 0, out: 48 });
+  inserted.output.frameCount += 48;
+  const ins = planIncrementalInvalidation(wonderx, inserted, c, c);
+  assert.deepEqual(ins.fullRebuildShots, ['A00']);
+  assert.deepEqual(ins.reusedShots, wonderx.shots.map(s => s.id));
+  for (const s of wonderx.shots) assert.equal(shotSignature(inserted, s.id, c), shotSignature(wonderx, s.id, c), s.id);
+  // 删：去掉 A02（720 帧），之后的镜头与事件整体前移
+  const removed = structuredClone(wonderx);
+  removed.shots.splice(1, 1);
+  for (const s of removed.shots.slice(1)) { s.in -= 720; s.out -= 720; }
+  removed.events = removed.events.filter(e => e.shot !== 'A02')
+    .map(e => (removed.shots.findIndex(s => s.id === e.shot) >= 1 ? { ...e, frame: e.frame - 720, end: e.end === undefined ? undefined : e.end - 720 } : e));
+  removed.output.frameCount -= 720;
+  const rem = planIncrementalInvalidation(wonderx, removed, c, c);
+  assert.deepEqual(rem.fullRebuildShots, []);
+  assert.deepEqual(rem.reusedShots, wonderx.shots.map(s => s.id).filter(id => id !== 'A02'));
+});
+
+test('负测 1（必红）：镜头误标 clock: local 而页面仍把全局时间交给 update、或时钟来源被改动时，证明不成立、镜头保持 global，ripple 后不得复用', () => {
+  const page = (call = 'activeAct.update(progress, clockT, pointer)', extra = '', scene = '', progress = 'const progress = clamp(localFrame / Math.max(1, 24), 0, 1);', updateDef = 'function update(progress, t) { mat.uniforms.uTime.value = t; return Math.sin(t * 0.4) + progress; }') => [
+    "import { pageTiming } from '../../engine/production/timeline.js';",
+    "const film = await (await fetch('./film.json')).json();",
+    'const timing = pageTiming(film);',
+    updateDef,
+    'const activeAct = { update };',
+    'function render(t, input = {}) {',
+    '  const { shot: id, localFrame, clockT } = timing.at(t);',
+    `  ${progress}`,
+    `  ${call};`,
+    extra,
+    '}',
+    scene,
+  ].join('\n');
+  const filmWith = source => minimalFilm({
+    shots: [
+      { id: 'S1', in: 0, out: 48, dependencies: { clock: 'local' } },
+      { id: 'S2', in: 48, out: 96, clockOriginFrame: 48, dependencies: { clock: 'local', randomStream: 'local' } },
+    ],
+  });
+  const c = { shotSources: { S2: page() } };
+  // 合规基线：证明成立，S2 是 local，S1 延长 12 帧后 S2 复用
+  assert.equal(resolveShotDependencies(filmWith(), 'S2', c).clock, 'local');
+  const rippled = retimeShot(filmWith(), 'S1', { out: 60 }, { mode: 'ripple' }).film;
+  assert.deepEqual(planIncrementalInvalidation(filmWith(), rippled, c, c).reusedShots, ['S2']);
+  // 配平不被字面量里的括号、引号带偏：正则与模板插值里都有不成对的括号
+  const literals = page(undefined, "  const re = /[(\"']/g; const s = `${')'} ${'('}`;");
+  assert.equal(proveShotLocalClock(literals).proven, true, JSON.stringify(proveShotLocalClock(literals)));
+  // 守卫 1：update 读的是全局时间却只声明不证明（迁移前的真实写法）
+  const lies = [
+    ['页面把全局时间 t 交给 update', page('activeAct.update(progress, t, pointer)'), 'clock argument is not clockT'],
+    ['页面把 localFrame 之外的东西当 progress', page(undefined, '', '', 'const progress = t / 4;'), 'receives page-global time'],
+    ['update 的其余实参带上页面全局时间', page('activeAct.update(progress, clockT, { at: t })'), 'receives page-global time'],
+    ['progress 不是唯一的 const，追不到来源', page(undefined, '', '', 'let progress = 0;'), "cannot trace update() argument 'progress'"],
+    ['progress 另有一处 const 声明，分不清调用点用的是哪个', page(undefined, '{ const progress = t / 4; }'), "cannot trace update() argument 'progress'"],
+    ['clockT 被重新赋值', page(undefined, 'clockT = t;'), 'rebound'],
+    ['clockT 在别处被解构重命名', page(undefined, 'const { x: clockT } = other;'), 'rebound'],
+    ['clockT 被当作形参', page(undefined, 'function warm(clockT) { return clockT; }'), 'rebound'],
+    ['localFrame 被重新赋值', page(undefined, 'localFrame = 0;'), 'rebound'],
+    ['timing 被重新绑定', page(undefined, 'let timing = null;'), 'rebound'],
+    ['页面有第二处 timing.at() 解构', page(undefined, 'const { clockT: again } = timing.at(t);'), 'exactly once'],
+    ['timing 不是 pageTiming 的返回值', page().replace('const timing = pageTiming(film);', 'const timing = { at: (x) => ({ localFrame: 0, clockT: x }) };'), 'exactly once'],
+    ['update 之外的函数把 t 绑给 shader', page(undefined, '', 'function warm(t) { mat.uniforms.uTime.value = t; }'), 'shader uTime bound outside update() body'],
+    ['update 被当值引用', page(undefined, 'const alias = activeAct.update;'), 'referenced outside a proven call site'],
+    ['update 被裸调用', page(undefined, '', 'function run(update) { update(progress, clockT); }'), 'referenced outside a proven call site'],
+    ['没有成员调用点', page(''), 'no update() call site'],
+    ['update 是带括号的箭头函数', page(undefined, '', 'const other = { update: (progress, t) => Math.sin(t) };'), 'arrow-function update'],
+    ['update 是单参箭头函数', page(undefined, '', 'const other = { update: x => Math.sin(x) };'), 'arrow-function update'],
+    ['update 是 async 箭头函数', page(undefined, '', 'const other = { update: async (progress, t) => Math.sin(t) };'), 'arrow-function update'],
+    ['update 体内括号配不平', page(undefined, '', '', '', 'function update(progress, t) { const broken = ((('), 'unbalanced-source'],
+    ['调用点之后的代码括号配不平', page(undefined, 'const dangling = ((((;'), 'unbalanced-source'],
+  ];
+  for (const [name, source, reason] of lies) {
+    const proof = proveShotLocalClock(source);
+    assert.equal(proof.proven, false, `${name}：证明必须不成立`);
+    assert.ok(proof.reasons[0].includes(reason), `${name}：原因是 ${proof.reasons[0]}，应含 ${reason}`);
+    const deps = resolveShotDependencies(filmWith(), 'S2', { shotSources: { S2: source } });
+    assert.equal(deps.clock, 'global', `${name}：镜头必须保持 global`);
+    assert.ok(deps.clockProof.startsWith('unproven('), `${name}：${deps.clockProof}`);
+    assert.deepEqual(planIncrementalInvalidation(filmWith(), rippled, { shotSources: { S2: source } }, { shotSources: { S2: source } }).reusedShots, [], `${name}：ripple 后不得复用`);
+  }
+  // 守卫 2：读时钟形参的镜头没有声明固定原点（或原点不是非负整数帧）也不翻——原点默认等于入点，时钟跟着位置走
+  for (const origin of [undefined, -1, 3.5, '48']) {
+    const noOrigin = filmWith();
+    if (origin === undefined) delete noOrigin.shots[1].clockOriginFrame; else noOrigin.shots[1].clockOriginFrame = origin;
+    const deps = resolveShotDependencies(noOrigin, 'S2', c);
+    assert.equal(deps.clock, 'global', `clockOriginFrame=${String(origin)}`);
+    assert.equal(deps.clockProof, 'unproven(clock-origin-missing)');
+  }
+  // 守卫 3：源码缺失、读不到时 local 一律降级（真实链对没有 module 的镜头给的就是 null）
+  const noSource = filmWith();
+  assert.equal(resolveShotDependencies(noSource, 'S2', { shotSources: {} }).clock, 'global');
+  assert.equal(resolveShotDependencies(noSource, 'S2', { shotSources: { S2: null } }).clock, 'global');
+  // 守卫 4：审计原因是「页面把 t 放进 render params」等不可证明的类别时，即便源码其余部分合规也不翻
+  const paramsLie = `${page()}\nfunction drawLook(t) { const params = { exposure: 1, t, fog: false }; look.render(scene, camera, params); }`;
+  assert.equal(resolveShotDependencies(filmWith(), 'S2', { shotSources: { S2: paramsLie } }).clock, 'global');
+  // 守卫 5：有前序状态耦合的镜头即使证明成立也保持 global
+  const sequential = filmWith();
+  sequential.shots[1].evaluation = 'sequential';
+  const coupled = resolveShotDependencies(sequential, 'S2', c);
+  assert.equal(coupled.clock, 'global');
+  assert.equal(coupled.clockProof, 'none', '有前序耦合的镜头不进证明通道');
+  // 证明缓存透明：同一份源码反复问，结果相同
+  assert.deepEqual(proveShotLocalClock(page()), proveShotLocalClock(page()));
 });
 
 test('负测 2：未声明依赖的镜头默认 Fail-Closed（ripple 必失效），仅显式 local 且无耦合才允许平移复用', () => {
@@ -415,7 +542,7 @@ test('负测 13（P1-2）：3 节点依赖环 S1->S2->S3->S1 环截断向上传�
   assert.deepEqual(plan.reusedShots, [], '环上任意节点改动应使整环全失效');
 });
 
-test('负测 14（P1-3 + P2-2）：生产 pageTrees 与 frames.mjs 缓存键接入 shotSources 审计，误标 A05 local 后 ripple 必失效，且覆盖全部 JS 语法与 fail-closed', () => {
+test('负测 14（P1-3 + P2-2）：生产 pageTrees 与 frames.mjs 缓存键接入 shotSources 审计；wonderx 迁移后下游摘要不随 ripple 变，页面改传全局 t 则降级失效；覆盖全部 JS 语法与 fail-closed', async () => {
   // 1) auditShotSourceClock 语法与 fail-closed 覆盖
   assert.equal(auditShotSourceClock('function update(progress, $t) { return Math.sin($t); }').usesGlobalTime, true);
   assert.equal(auditShotSourceClock('function update(progress, _t) { return `${_t}`; }').usesGlobalTime, true);
@@ -438,15 +565,12 @@ test('负测 14（P1-3 + P2-2）：生产 pageTrees 与 frames.mjs 缓存键接�
   });
   assert.equal(resolveShotDependencies(localFilm, 'S1', { shotSources: {} }).clock, 'global');
 
-  // 3) 生产路径 pageTrees & pageFrameCacheKey：WonderX A05 误标 local 后 ripple A01 720->732，A05 摘要与缓存键必变化
-  const wonderxDir = path.join(REPO, 'films', 'wonderx');
+  // 3) 生产路径 pageTrees & pageFrameCacheKey：迁移后 A05 是 local，A01 ripple 720->732 时下游 9 镜摘要与缓存键都不变；
+  //    把页面调用点改回传全局 t（源码撒谎）后审计降级为 global，A05 摘要与缓存键必变化
   const beforeRaw = readJson(path.join(wonderxDir, 'film.json'));
-  beforeRaw.shots.find(s => s.id === 'A05').dependencies = { clock: 'local', randomStream: 'local' };
   const afterRaw = retimeShot(beforeRaw, 'A01', { out: 732 }, { mode: 'ripple' }).film;
-  afterRaw.shots.find(s => s.id === 'A05').dependencies = { clock: 'local', randomStream: 'local' };
-
-  const mkCtx = raw => ({
-    film: { dir: wonderxDir, pageDir: wonderxDir, raw },
+  const mkCtx = (raw, dir = wonderxDir) => ({
+    film: { dir, pageDir: dir, raw },
     width: 1920,
     height: 1080,
     fps: 24,
@@ -458,11 +582,25 @@ test('负测 14（P1-3 + P2-2）：生产 pageTrees 与 frames.mjs 缓存键接�
   });
   const treesBefore = pageTrees(mkCtx(beforeRaw));
   const treesAfter = pageTrees(mkCtx(afterRaw));
-  const a05Before = treesBefore.incremental.find(s => s.id === 'A05');
-  const a05After = treesAfter.incremental.find(s => s.id === 'A05');
-  assert.equal(a05Before.clock, 'global', 'pageTrees 必须读入 act05_tsunami 源码并将误标 local 的 A05 强制降级为 global');
-  assert.notEqual(a05After.composite, a05Before.composite, 'A01 ripple 后 A05 composite 摘要必须失效');
-  assert.notEqual(pageFrameCacheKey(mkCtx(afterRaw)), pageFrameCacheKey(mkCtx(beforeRaw)), 'frames.mjs 缓存键必须随 A05 失效而变化');
+  assert.equal(treesBefore.incremental.find(s => s.id === 'A05').clock, 'local', 'pageTrees 读入真实源码后 A05 靠镜头时钟证明判为 local');
+  assert.deepEqual(treesAfter.incremental.slice(1), treesBefore.incremental.slice(1), 'A01 ripple 后下游 9 镜的增量摘要必须逐位不变');
+  assert.notEqual(treesAfter.incremental[0].composite, treesBefore.incremental[0].composite, 'A01 自己的长度变了必须失效');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-wonderx-liar-'));
+  try {
+    fs.writeFileSync(path.join(tmp, 'film.json'), JSON.stringify(beforeRaw));
+    const needle = 'activeAct.update(progress, clockT, pointer, merged, camera)';
+    const main = fs.readFileSync(path.join(wonderxDir, 'main.js'), 'utf8');
+    assert.equal(main.split(needle).length, 2, 'wonderx main.js 的 update 调用点必须唯一');
+    fs.writeFileSync(path.join(tmp, 'main.js'), main.replace(needle, 'activeAct.update(progress, t, pointer, merged, camera)'));
+    const liarBefore = pageTrees(mkCtx(beforeRaw, tmp));
+    const liarAfter = pageTrees(mkCtx(afterRaw, tmp));
+    assert.equal(liarBefore.incremental.find(s => s.id === 'A05').clock, 'global', '页面传全局 t 时 A05 必须被降级为 global');
+    assert.ok(liarBefore.incremental.every(s => s.clock === 'global'));
+    assert.notEqual(liarAfter.incremental.find(s => s.id === 'A05').composite, liarBefore.incremental.find(s => s.id === 'A05').composite, 'A01 ripple 后 A05 composite 摘要必须失效');
+    assert.notEqual(pageFrameCacheKey(mkCtx(afterRaw, tmp)), pageFrameCacheKey(mkCtx(beforeRaw, tmp)), 'frames.mjs 缓存键必须随 A05 失效而变化');
+  } finally {
+    await fsRetryRm(tmp, { recursive: true, force: true });
+  }
 });
 
 test('负测 15（P1-4 + P2-5）：E1 基准脚本空 edits、脏复用止损与 E25/E26 强制复用下游必报 exit 4 / ok=false，且报告不含硬编码通过与负 CI', async () => {
@@ -510,6 +648,70 @@ test('负测 15（P1-4 + P2-5）：E1 基准脚本空 edits、脏复用止损与
     assert.ok(okRes.reportMd.includes('64×36'), '报告必须披露 64×36 合成缓冲口径');
     assert.ok(okRes.summary.edits[0].timing.analysisMs.ci95.lo >= 0, 'analysisMs 95% CI 下界不得为负');
     assert.ok(okRes.summary.edits[0].timing.overlayFirstReviewMs.ci95.lo >= 0, 'overlayFirstReviewMs 95% CI 下界不得为负');
+  } finally {
+    await fsRetryRm(tmp, { recursive: true, force: true });
+  }
+});
+
+test('负测 16（BE-PR424-R2-P2-1）：update 读时钟形参的写法——比较、分号、换行、typeof / await / in / of / 三元分支都算读取；只有属性访问、对象键、赋值目标不算', () => {
+  const reads = ['1 < t', '2 > t', 'x <= t', 'x >= t', 'x == t', 'x != t', 'x === t', '; t && x', '\n  t\n', 'typeof t', 'void t', 'await t',
+    'delete t.a', "'a' in t", 'for (const x of t) {}', 'x instanceof t', 'return [t]', 'throw t', 'x ?? t', 'x ??= t', 'cond ? t : x', 'x ? y : t', 'case t:', 'x = "a t b"'];
+  for (const body of reads) {
+    assert.equal(auditShotSourceClock(`function update(progress, t) { const x = 1; ${body}; }`).usesGlobalTime, true, body);
+    assert.equal(auditShotSourceClock(`function update(progress, _t) { const x = 1; ${body.replace(/\bt\b/g, '_t')}; }`).usesGlobalTime, true, `${body}（别名 _t）`);
+  }
+  const notReads = ['obj.t', 'obj?.t', 'obj?.t.x', 'const o = { t: 1, u: 2 };', 'const o = { a: 1, t: 2 };', 't = 1', 'obj.t = 1'];
+  for (const body of notReads) {
+    assert.equal(auditShotSourceClock(`function update(progress, t) { ${body}; return progress; }`).usesGlobalTime, false, body);
+  }
+});
+
+test('负测 17（BE-PR424-R2-P2-4）：overlayIsolated 的镜头，叠加层事件上挂的音频 / 节拍 cue 变了要整镜重渲，不能判成只重做叠加层', () => {
+  const mk = cue => minimalFilm({
+    events: [{ id: 'title.bei', frame: 12, shot: 'S1', domain: 'text', ...cue }],
+    shots: [{ id: 'S1', in: 0, out: 48, subtitles: ['北冥'], dependencies: { clock: 'local', randomStream: 'local', overlayIsolated: true } }],
+  });
+  const plan = (a, b) => planIncrementalInvalidation(a, b);
+  assert.deepEqual(plan(mk({ audio: 'bei.a' }), mk({ audio: 'bei.b' })).fullRebuildShots, ['S1'], '改音频 cue 必须整镜重渲');
+  assert.deepEqual(plan(mk({ beat: 3 }), mk({ beat: 4 })).fullRebuildShots, ['S1'], '改节拍 cue 必须整镜重渲');
+  assert.deepEqual(plan(mk({ audio: 'bei.a' }), mk({})).fullRebuildShots, ['S1'], '摘掉音频 cue 必须整镜重渲');
+  // 只改叠加层自己的字段：仍然只重做叠加层；不带 cue 的文本事件照旧完全交给叠加层
+  const text = mk({ visual: '标题' }), text2 = mk({ visual: '标题·二行' });
+  assert.deepEqual(plan(text, text2).overlayOnlyShots, ['S1']);
+  assert.deepEqual(plan(text, text2).fullRebuildShots, []);
+});
+
+test('WonderX 声明 randomStream: local 的依据：场景里 createRng 的种子全是数字字面量（或固定默认值），没有任何 Math.random', () => {
+  const files = ['main.js', 'hud.js', 'scenes/acts_01_04.js', 'scenes/acts_06_10.js', 'scenes/act05_tsunami.js', 'scenes/shared.js'];
+  for (const rel of files) {
+    const src = fs.readFileSync(path.join(wonderxDir, rel), 'utf8');
+    assert.equal(/Math\.random\s*\(/.test(src), false, `${rel} 不得用 Math.random`);
+    for (const m of src.matchAll(/create(?:Rng|BrushedMetalTexture|GridFloorTexture)\(([^)]*)\)/g)) {
+      assert.match(m[1], /^\s*(?:\d+|seed(?: = \d+)?)?\s*$/, `${rel}: 种子必须是数字字面量，收到 ${m[0]}`);
+    }
+  }
+  for (const s of readJson(path.join(wonderxDir, 'film.json')).shots) {
+    assert.equal(s.dependencies.randomStream, 'local', s.id);
+    assert.equal(s.clockOriginFrame, s.in, `${s.id} 的时钟原点等于入点，当前成片逐位不变`);
+  }
+});
+
+test('E1 基准按真实源码审计口径：迁移前后两种口径都 0 次脏缓存命中、逐位一致；wonderx 的 E22 从 10 镜全重渲降为 1 重渲 9 复用，与独立冷重编逐位一致', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-e1-clock-'));
+  try {
+    const res = runBenchmark({ outDir: tmp, silent: true, edits: build30Edits().filter(e => ['E22', 'E01', 'E25', 'E27'].includes(e.id)) });
+    const { baselines, migrationEffects, wonderxClockMigrationBitExact } = res.summary.clockAudit;
+    assert.equal(res.summary.overallVerdict !== 'STOP_LOSS_TRIGGERED', true, res.summary.stopLossReasons.join('；'));
+    assert.equal(baselines.preMigrationRealAudit.dirtyCacheHits, 0);
+    assert.equal(baselines.postMigrationRealAudit.dirtyCacheHits, 0);
+    assert.equal(baselines.preMigrationRealAudit.bitExact, `40/40`);
+    assert.equal(baselines.postMigrationRealAudit.bitExact, `40/40`);
+    assert.equal(wonderxClockMigrationBitExact, '10/10');
+    assert.deepEqual(baselines.pr424InjectedDeclarations, { gitHead: 'e6258a48b44fed5438dc699a8199e99b01c6cabe', equalFilm_C_vs_A: 2.702, gpuWeighted_C_vs_A: 3.394, dirtyCacheHits: 0, bitExact: '240/240' });
+    assert.deepEqual(migrationEffects.map(x => [x.id, x.pre.fullRebuild, x.post.fullRebuild, x.post.reused]), [['E22', 10, 1, 9]]);
+    assert.equal(res.summary.edits.find(e => e.id === 'E22').shots.reused, 9);
+    assert.match(res.reportMd, /② 真实审计口径 · 迁移前/);
+    assert.match(res.reportMd, /③ 真实审计口径 · 本 PR 迁移后/);
   } finally {
     await fsRetryRm(tmp, { recursive: true, force: true });
   }

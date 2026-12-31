@@ -25,12 +25,38 @@ const escapeRe = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const GLOBAL_TIME_PARAM_RE = /^[$_]?(?:t|tg|time|globalTime|globalT)$/i;
 const IDENT_RE = /^[A-Za-z_$][\w$]*$/;
 
+/**
+ * 形参是否在函数体里被读取。按「前面不是标识符字符或 `.`」判，不枚举前导符号：`1 < t`、`; t && …`、换行后的 t、typeof / await / in / of、
+ * 三元分支、case 标签这些都是读取；只有属性访问（obj.t、obj?.t）、对象键（`{ t: 1 }`）与赋值目标（`t = 1`）不算。
+ */
 function paramIsRead(body, name) {
   const esc = escapeRe(name);
-  const exprRe = new RegExp(`(?:^|[=(,+\\-*\\/%?:\\[\\{!~&|^]|\\breturn\\s+|=>\\s*)\\s*(?<![\\w$])${esc}(?![\\w$])(?!\\s*[:=](?!=))`);
-  if (exprRe.test(body)) return true;
-  const tmplRe = new RegExp(`\\$\\{[^}]*(?<![\\w$])${esc}(?![\\w$])`);
-  return tmplRe.test(body);
+  const tail = m => body.slice(m.index + name.length, m.index + name.length + 3);
+  const keyOrTarget = m => (/^\s*:/.test(tail(m)) && /[{,]\s*$/.test(body.slice(Math.max(0, m.index - 40), m.index))) || /^\s*=(?![=>])/.test(tail(m));
+  if ([...body.matchAll(new RegExp(`(?<![\\w$.])${esc}(?![\\w$])`, 'g'))].some(m => !keyOrTarget(m))) return true;
+  return new RegExp(`\\$\\{[^}]*(?<![\\w$])${esc}(?![\\w$])`).test(body);
+}
+
+const stripComments = code => code.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:\\'"`])\/\/[^\n]*/g, '$1');
+
+const UPDATE_SIG_PATTERNS = [
+  /(?:async\s+)?function\s+update\s*\(([^)]*)\)\s*\{/g,
+  /(?<![\w$.])update\s*[:=]\s*(?:async\s*)?function(?:\s+[A-Za-z_$][\w$]*)?\s*\(([^)]*)\)\s*\{/g,
+  /(?<![\w$.])update\s*[:=]\s*(?:async\s+)?\(([^)]*)\)\s*=>/g,
+  /(?<![\w$.])update\s*[:=]\s*(?:async\s*)?([A-Za-z_$][\w$]*)\s*=>/g,
+  /(?<![\w$.])(?:async\s+)?update\s*\(([^)]*)\)\s*\{/g,
+];
+
+function collectUpdateDefs(stripped) {
+  const defs = [], seen = new Set();
+  for (const re of UPDATE_SIG_PATTERNS) {
+    for (const m of stripped.matchAll(re)) {
+      if (seen.has(m.index)) continue;
+      seen.add(m.index);
+      defs.push({ index: m.index, end: m.index + m[0].length, params: (m[1] ?? '').trim(), isArrow: !m[0].endsWith('{') });
+    }
+  }
+  return defs.sort((a, b) => a.index - b.index);
 }
 
 /**
@@ -42,17 +68,11 @@ export function auditShotSourceClock(sourceCode) {
   if (typeof sourceCode !== 'string' || !sourceCode.trim()) {
     return { usesGlobalTime: true, reason: 'unparsed-update', reasons: ['unparsed-update'] };
   }
-  const stripped = sourceCode.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:\\'"`])\/\/[^\n]*/g, '$1');
+  const stripped = stripComments(sourceCode);
   const reasons = [];
 
   // 收集所有已知形式的 update 定义（函数声明、函数表达式、箭头函数、对象/类方法简写），避免误匹配调用点 foo.update(...)
-  const sigPatterns = [
-    /(?:async\s+)?function\s+update\s*\(([^)]*)\)\s*\{/g,
-    /(?<![\w$.])update\s*[:=]\s*(?:async\s*)?function(?:\s+[A-Za-z_$][\w$]*)?\s*\(([^)]*)\)\s*\{/g,
-    /(?<![\w$.])update\s*[:=]\s*(?:async\s*)?\(([^)]*)\)\s*=>/g,
-    /(?<![\w$.])update\s*[:=]\s*(?:async\s*)?([A-Za-z_$][\w$]*)\s*=>/g,
-    /(?<![\w$.])(?:async\s+)?update\s*\(([^)]*)\)\s*\{/g,
-  ];
+  const sigPatterns = UPDATE_SIG_PATTERNS;
   const seenOffsets = new Set();
   let matchedUpdate = false;
   let unparsedParam = false;
@@ -85,13 +105,174 @@ export function auditShotSourceClock(sourceCode) {
     }
   }
 
-  if (/\buTime\.value\s*=\s*[$_]?t(?![\w$])/.test(stripped)) reasons.push('shader uniform uTime bound to global t');
+  if ([...stripped.matchAll(SHADER_TIME_RE)].length > 0) reasons.push('shader uniform uTime bound to global t');
   if (/\bparams\s*=\s*\{[^}]*[,{\s][$_]?t\s*[,}]/.test(stripped)) reasons.push('render params pass global t');
 
   if ((!matchedUpdate || unparsedParam) && reasons.length === 0) {
     return { usesGlobalTime: true, reason: 'unparsed-update', reasons: ['unparsed-update'] };
   }
   return { usesGlobalTime: reasons.length > 0, ...(reasons.length > 0 ? { reason: reasons[0] } : {}), reasons };
+}
+
+const BRACKET_PAIR = { '(': ')', '[': ']', '{': '}' };
+const REGEX_LEAD = new Set(['(', ',', '=', ':', '[', '!', '&', '|', '?', '{', ';', '+', '-', '*', '%', '~', '^', '<', '>']);
+const REGEX_KEYWORDS = new Set(['return', 'typeof', 'instanceof', 'in', 'of', 'new', 'delete', 'void', 'await', 'case', 'do', 'else', 'yield']);
+
+/** src[i] 是 '/'：按它前面最后一个有效字符判断是不是正则字面量的开头，否则当除号。 */
+function isRegexStart(src, i) {
+  let j = i - 1;
+  while (j >= 0 && /\s/.test(src[j])) j--;
+  if (j < 0 || REGEX_LEAD.has(src[j])) return true;
+  if (!/[\w$]/.test(src[j])) return false;
+  let k = j;
+  while (k >= 0 && /[\w$]/.test(src[k])) k--;
+  return REGEX_KEYWORDS.has(src.slice(k + 1, j + 1));
+}
+
+/**
+ * 跳过 src[i] 起的字符串 / 模板 / 正则字面量，返回其后一位；没闭合返回 -1。模板里 ${…} 的插值是代码，按代码配平。
+ */
+function skipLiteral(src, i) {
+  const q = src[i];
+  if (q === '/') {
+    let inClass = false;
+    for (let j = i + 1; j < src.length; j++) {
+      const c = src[j];
+      if (c === '\\') { j++; continue; }
+      if (c === '\n') return -1;
+      if (c === '[') inClass = true; else if (c === ']') inClass = false;
+      else if (c === '/' && !inClass) { let k = j + 1; while (/[a-z]/i.test(src[k] ?? '')) k++; return k; }
+    }
+    return -1;
+  }
+  for (let j = i + 1; j < src.length; j++) {
+    const c = src[j];
+    if (c === '\\') { j++; continue; }
+    if (c === q) return j + 1;
+    if (c === '$' && q === '`' && src[j + 1] === '{') { const close = scanBalanced(src, j + 1); if (close < 0) return -1; j = close; continue; }
+    if (c === '\n' && q !== '`') return -1;
+  }
+  return -1;
+}
+
+/** 从开括号 src[open] 起配平，返回配对闭括号的下标；括号类型对不上或没闭合返回 -1。字面量里的括号不算。 */
+function scanBalanced(src, open) {
+  const stack = [];
+  for (let i = open; i < src.length;) {
+    const c = src[i];
+    if (c === "'" || c === '"' || c === '`' || (c === '/' && isRegexStart(src, i))) { const n = skipLiteral(src, i); if (n < 0) return -1; i = n; continue; }
+    if (c === '(' || c === '[' || c === '{') stack.push(BRACKET_PAIR[c]);
+    else if (c === ')' || c === ']' || c === '}') { if (stack.pop() !== c) return -1; if (!stack.length) return i; }
+    i++;
+  }
+  return -1;
+}
+
+/** 实参区间：src[open] 是 '('、src[close] 是配对的 ')'。括号与字面量里的逗号不算分隔；字面量跳不过去返回空数组。 */
+function splitArgs(src, open, close) {
+  const out = [];
+  let depth = 0, start = open + 1;
+  for (let i = open + 1; i < close;) {
+    const c = src[i], n = (c === '/' && isRegexStart(src, i)) || c === "'" || c === '"' || c === '`' ? skipLiteral(src, i) : -2;
+    if (n === -1) return [];
+    if (n > 0) { i = n; continue; }
+    if (c in BRACKET_PAIR) depth++;
+    else if (c === ')' || c === ']' || c === '}') depth--;
+    else if (c === ',' && depth === 0) { out.push([start, i]); start = i + 1; }
+    i++;
+  }
+  out.push([start, close]);
+  return out.filter(([a, b]) => src.slice(a, b).trim());
+}
+
+/**
+ * name 在 src 里除了 allowed 区间，只能作为值出现：对象值 `key: name`、成员读取 `name.`、调用实参 `f(name` / `f(a, name`；别的位置（声明目标、形参、解构重命名、catch、赋值、自增、箭头单参）都算被重新绑定，分不清的场合不算值。
+ */
+function isRebound(src, name, allowed, { member = false, callArg = false } = {}) {
+  for (const m of src.matchAll(new RegExp(`(?<![\\w$.])${escapeRe(name)}(?![\\w$])`, 'g'))) {
+    if (allowed.some(([a, b]) => m.index >= a && m.index < b)) continue;
+    const before = src.slice(Math.max(0, m.index - 200), m.index), after = src.slice(m.index + name.length, m.index + name.length + 8);
+    const asValue = (/[\w$]\s*:\s*$/.test(before) && !/\b(?:const|let|var)\s*\{[^{}]*:\s*$/.test(before)) || (member && /^\s*\./.test(after))
+      || (callArg && /(?<!\bfunction)[\w$]\s*\(\s*(?:[^()]*,\s*)?$/.test(before) && !/^\s*\)\s*\{/.test(after));
+    if (!asValue) return true;
+  }
+  return false;
+}
+
+const SHADER_TIME_RE = /\buTime\.value\s*=\s*[$_]?t(?![\w$])/g;
+const UPDATE_WORD_RE = /(?<![\w$])update(?![\w$])/g;
+
+/**
+ * 镜头时钟证明：auditShotSourceClock 报「update 读了时钟形参」之后，这是把它翻回 local 的唯一通道，只加条件不放宽既有规则。
+ * 整份镜头源码（页面入口 + 一层 import）四条都成立才返回 proven，任何一条不成立、括号配不平、字面量跳不过去、update 是箭头函数都返回 false：
+ *   1. 把 t 绑给 shader 的 uTime 的赋值都落在某个 update 的函数体内，绑的是 update 的时钟形参；
+ *   2. 页面只有一处 `const { …, localFrame, …, clockT, … } = timing.at(…)`，timing 是唯一的 `const timing = pageTiming(…)`，这三个名字只能作为值出现；
+ *   3. update 只以「接收者.update(…, clockT, …)」的成员调用或对象字面量里的简写属性出现，且至少有一个这样的调用点；
+ *   4. 成员调用的其余实参、第 1 实参的 const 初始化式都不引用 timing.at(…) 的入参（页面全局时间）。
+ * 词法层面证不到的不算数：别的模块拿到页面再调 update、Date.now() 之类的非确定性来源，都不在这份证明的范围内。
+ */
+const proofMemo = new Map();
+export function proveShotLocalClock(sourceCode) {
+  let hit = proofMemo.get(sourceCode);
+  if (hit === undefined) {
+    if (proofMemo.size >= 64) proofMemo.clear();
+    hit = proveUncached(sourceCode);
+    proofMemo.set(sourceCode, hit);
+  }
+  return hit;
+}
+
+function proveUncached(sourceCode) {
+  const fail = reason => ({ proven: false, reasons: [reason] });
+  if (typeof sourceCode !== 'string' || !sourceCode.trim()) return fail('missing-shot-source');
+  const src = stripComments(sourceCode);
+  // 整份源码的括号要先配得平：update 体里少一个闭括号会把后面的代码吞进体里，让体外的 uTime 绑定被当成体内
+  if (scanBalanced(`(${src})`, 0) !== src.length + 1) return fail('unbalanced-source');
+  const defs = [];
+  for (const d of collectUpdateDefs(src)) {
+    const params = d.params ? d.params.split(',').map(p => p.split('=')[0].trim()) : [];
+    const end = d.isArrow ? -1 : scanBalanced(src, d.end - 1);
+    if (d.isArrow) return fail('arrow-function update is not provable');
+    if (params.some(p => !IDENT_RE.test(p))) return fail('unparsed-update');
+    if (end < 0) return fail('unbalanced-source');
+    defs.push({ ...d, clocks: (params.length === 1 ? params : [params[1], ...(GLOBAL_TIME_PARAM_RE.test(params[0]) ? [params[0]] : [])]).filter(p => params.length > 1 || GLOBAL_TIME_PARAM_RE.test(p)), body: [d.end - 1, end] });
+  }
+  if (!defs.length) return fail('unparsed-update');
+  for (const m of src.matchAll(SHADER_TIME_RE)) {
+    const owner = defs.find(d => m.index > d.body[0] && m.index < d.body[1]);
+    if (!owner || !owner.clocks.includes(`${m[0].includes('_t') ? '_' : ''}t`)) return fail('shader uTime bound outside update() body');
+  }
+  const destructure = [...src.matchAll(/const\s*\{([^{}]*)\}\s*=\s*timing\s*\.\s*at\s*\(/g)];
+  const timingBind = [...src.matchAll(/\bconst\s+timing\s*=\s*pageTiming\s*\(/g)];
+  if (destructure.length !== 1 || timingBind.length !== 1) return fail('timing / timing.at() destructure must be bound exactly once');
+  const bound = destructure[0], items = bound[1].split(',').map(x => x.trim());
+  if (!items.includes('localFrame') || !items.includes('clockT')) return fail('timing.at() destructure does not bind localFrame and clockT');
+  const allowed = [bound, timingBind[0]].map(m => [m.index, m.index + m[0].length]);
+  if (isRebound(src, 'timing', allowed, { member: true }) || isRebound(src, 'localFrame', allowed, { callArg: true }) || isRebound(src, 'clockT', allowed, { callArg: true })) return fail('timing / localFrame / clockT rebound outside the one timing.at() destructure');
+
+  const pageTime = [...src.matchAll(/\btiming\s*\.\s*at\s*\(\s*([A-Za-z_$][\w$]*)\s*\)/g)].map(m => m[1]);
+  let callSites = 0;
+  for (const m of src.matchAll(UPDATE_WORD_RE)) {
+    if (defs.some(d => m.index >= d.index && m.index < d.end)) continue;
+    let after = m.index + 6, before = m.index - 1;
+    while (/\s/.test(src[after] ?? '')) after++;
+    while (before >= 0 && /\s/.test(src[before])) before--;
+    if (src[after] !== '(' || src[before] !== '.') {
+      if (!/[{,]/.test(src[before] ?? '') || !/[,}]/.test(src[after] ?? '')) return fail('update referenced outside a proven call site');
+      continue;
+    }
+    const close = scanBalanced(src, after), args = close < 0 ? [] : splitArgs(src, after, close);
+    if (args.length < 2 || src.slice(args[1][0], args[1][1]).trim() !== 'clockT') return fail('update() clock argument is not clockT');
+    callSites++;
+    const texts = args.filter((_, k) => k !== 1).map(([a, b]) => src.slice(a, b)), first = texts[0].trim();
+    if (IDENT_RE.test(first)) {
+      const inits = [...src.matchAll(new RegExp(`\\bconst\\s+${escapeRe(first)}\\s*=([^;\\n]*)`, 'g'))];
+      if (inits.length !== 1) return fail(`cannot trace update() argument '${first}'`);
+      texts.push(inits[0][1]);
+    }
+    if (texts.some(text => pageTime.some(name => new RegExp(`(?<![\\w$.])${escapeRe(name)}(?![\\w$])`).test(text)))) return fail('update() receives page-global time');
+  }
+  return callSites ? { proven: true, reasons: [] } : fail('no update() call site');
 }
 
 /**
@@ -134,6 +315,16 @@ export function resolveShotDependencies(film, shotId, context = {}) {
       sourceAudit = { usesGlobalTime: true, reason: 'missing-shot-source', reasons: ['missing-shot-source'] };
     }
   }
+  // 镜头时钟证明（只加条件不放宽）：审计原因只有「update 读时钟形参 / 把 t 绑给 shader uTime」、镜头声明了 clockOriginFrame、整份源码过 proveShotLocalClock
+  // 才翻回 local。unparsed-update、missing-shot-source、render params 传 t 一律不翻；没有原点也不翻——原点默认等于入点，时钟跟着全局位置走。
+  let clockProof = 'none';
+  const readsClock = sourceAudit.usesGlobalTime && sourceAudit.reasons.length > 0
+    && sourceAudit.reasons.every(r => r.startsWith('update() reads global time parameter') || r === 'shader uniform uTime bound to global t');
+  if (declaredLocal && !priorState && readsClock) {
+    const proof = Number.isInteger(s.clockOriginFrame) && s.clockOriginFrame >= 0 ? proveShotLocalClock(context.shotSources[shotId]) : { proven: false, reasons: ['clock-origin-missing'] };
+    if (proof.proven) { sourceAudit = { usesGlobalTime: false, reasons: [] }; clockProof = 'shot-clock'; }
+    else clockProof = `unproven(${proof.reasons[0]})`;
+  }
   const clock = (declaredLocal && !priorState && !sourceAudit.usesGlobalTime) ? 'local' : 'global';
 
   // 共享资产：显式声明或继承作品级 assets
@@ -161,6 +352,7 @@ export function resolveShotDependencies(film, shotId, context = {}) {
   return {
     clock,
     declaredClock: raw.clock ?? 'undeclared',
+    clockProof,
     sourceAudit,
     priorState,
     priorShots,
@@ -202,13 +394,15 @@ function collectQaRangesForShot(film, s, localMode) {
   return out.sort((x, y) => x[1] - y[1] || x[2] - y[2] || x[0].localeCompare(y[0]));
 }
 
+const isOverlayEvent = e => e?.domain === 'overlay' || e?.domain === 'text' || e?.layer === 'overlay';
+
 function extractOverlayPayload(film, s, localMode) {
   const shotPrefix = `${s.id}-`;
   const filmTexts = Array.isArray(film?.texts)
     ? film.texts.filter(t => t?.shot === s.id || String(t?.id ?? '').startsWith(shotPrefix) || !t?.shot)
     : [];
   const overlayEvents = (film?.events ?? [])
-    .filter(e => e?.shot === s.id && (e?.domain === 'overlay' || e?.domain === 'text' || e?.layer === 'overlay'))
+    .filter(e => e?.shot === s.id && isOverlayEvent(e))
     .map(e => localMode
       ? { ...e, frame: e.frame - s.in, end: e.end === undefined ? undefined : e.end - s.in }
       : { ...e })
@@ -246,11 +440,13 @@ function createSigner(film, context) {
       ? Object.fromEntries(Object.entries(actorClockOrigin).map(([k, f]) => [k, localMode ? f - s.in : f]))
       : undefined;
 
+    // 叠加层隔离时，文本事件上挂的音频 / 节拍 cue 仍属于画面层：改了 cue 要整镜重渲，不能判成只重做叠加层
     const events = (film?.events ?? [])
-      .filter(e => e?.shot === s.id && !(deps.overlayIsolated && (e?.domain === 'overlay' || e?.domain === 'text' || e?.layer === 'overlay')))
-      .map(e => localMode
-        ? { ...e, frame: e.frame - s.in, end: e.end === undefined ? undefined : e.end - s.in }
-        : { ...e })
+      .filter(e => e?.shot === s.id && (!deps.overlayIsolated || !isOverlayEvent(e) || e?.audio !== undefined || e?.beat !== undefined))
+      .map(e => {
+        const base = deps.overlayIsolated && isOverlayEvent(e) ? { id: e.id, frame: e.frame, end: e.end, audio: e.audio, beat: e.beat } : e;
+        return localMode ? { ...base, frame: base.frame - s.in, end: base.end === undefined ? undefined : base.end - s.in } : { ...base };
+      })
       .sort((a, b) => a.frame - b.frame || String(a.id).localeCompare(String(b.id)));
 
     const ranges = collectQaRangesForShot(film, s, localMode);
