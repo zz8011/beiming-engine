@@ -781,10 +781,11 @@ test('负测 19（Codex #5111555281，必红）：timing.at 的入参认不出�
   assert.match(proveShotLocalClock(plain).reasons[0], /escapes timing\.at\(\) and parameter lists/);
 });
 
-// P1-1：timing.at 解构键与 timing 成员访问的白名单
-test('证明只认 timing.at 解构的 shot / localFrame / clockT / local 与 timing 的 fps / width / height：全局位置字段、未知键、rest、计算键、默认值都判不证明，ripple 后不复用', () => {
+// P1-1：timing.at 解构键与 timing 成员访问的白名单（不含 local：t - s.in/fps 存在浮点舍入漂移）
+test('证明只认 timing.at 解构的 shot / localFrame / clockT 与 timing 的 fps / width / height：local、全局位置字段、未知键、rest、计算键、默认值都判不证明，ripple 后不复用', () => {
   const goodDestr = 'const { shot: id, localFrame, clockT } = timing.at(t);';
   const destrLies = [
+    ['解构 local', 'const { shot: id, localFrame, clockT, local } = timing.at(t);'],
     ['解构 frame', 'const { shot: id, localFrame, clockT, frame } = timing.at(t);'],
     ['解构 index', 'const { shot: id, localFrame, clockT, index } = timing.at(t);'],
     ['解构 ...rest', 'const { shot: id, localFrame, clockT, ...rest } = timing.at(t);'],
@@ -818,9 +819,9 @@ test('证明只认 timing.at 解构的 shot / localFrame / clockT / local 与 ti
     const rippled = retimeShot(proofFilm(), 'S1', { out: 60 }, { mode: 'ripple' }).film;
     assert.deepEqual(planIncrementalInvalidation(proofFilm(), rippled, ctx, ctx).reusedShots, [], `${name}：ripple 后不得复用`);
   }
-  // 正测对照：四个安全键（含重命名）与 fps / width / height 放行
+  // 正测对照：三个安全键（含重命名）与 fps / width / height 放行
   const renamed = withEntry(
-    e => e.replace(goodDestr, 'const { shot: id, localFrame: lf, clockT, local } = timing.at(t);'),
+    e => e.replace(goodDestr, 'const { shot: id, localFrame: lf, clockT } = timing.at(t);'),
     undefined, '', '', 'const progress = clamp(lf / Math.max(1, 24), 0, 1);',
   );
   assert.equal(proveShotLocalClock(renamed).proven, true, JSON.stringify(proveShotLocalClock(renamed)));
@@ -1046,4 +1047,75 @@ test('负测 22（Codex #5112491837，必红）：update 闭包捕获 render 的
     assert.equal(resolveShotDependencies(proofFilm(), 'S2', ctx).clock, 'local', name);
     assert.deepEqual(planIncrementalInvalidation(proofFilm(), rippled, ctx, ctx).reusedShots, ['S2'], name);
   }
+});
+
+// 负测 23（Codex P1 #5112639645，必红）：影片级全片时序配置污点闭集拦截
+test('负测 23（Codex #5112639645，必红）：render / update / import 内读取 frameCount / totalFrames / durationSec / totalDuration / *.shots / 单独 shot.in|out 或传 film / film.output 一律拒证（global）', () => {
+  const outer = decl => withEntry(e => e.replace('const timing = pageTiming(film);', `const timing = pageTiming(film);\n${decl}`), 'activeAct.update(total, clockT)');
+  const lies = [
+    ['A1 直接传 film.output.frameCount', proofPage('activeAct.update(film.output.frameCount, clockT)')],
+    ['A2 局部别名 const total = film.output.frameCount', proofPage('activeAct.update(total, clockT)', 'const total = film.output.frameCount;')],
+    ['A2 外层别名 const total = film.output.frameCount', outer('const total = film.output.frameCount;')],
+    ['解构 { frameCount } = film.output', proofPage('activeAct.update(frameCount, clockT)', 'const { frameCount } = film.output;')],
+    ['解构重命名 { frameCount: total } = film.output', proofPage('activeAct.update(total, clockT)', 'const { frameCount: total } = film.output;')],
+    ['外层解构 { output: { frameCount: total } } = film', outer('const { output: { frameCount: total } } = film;')],
+    ["引号键 film.output['frameCount']", proofPage("activeAct.update(film.output['frameCount'], clockT)")],
+    ['模板键 film.output[`frameCount`]', proofPage('activeAct.update(film.output[`frameCount`], clockT)')],
+    ['可选链 totalFrames', proofPage('activeAct.update(x, clockT)', 'const x = film.output?.totalFrames ?? 0;')],
+    ['durationSec / totalDuration', proofPage('activeAct.update(d, clockT)', 'const d = film.output.durationSec + film.totalDuration;')],
+    ['film.shots.length 流入 update', proofPage('activeAct.update(film.shots.length, clockT)')],
+    ['film.shots[0] 直接传入 update', proofPage('activeAct.update(film.shots[0], clockT)')],
+    ['单独读取 shot.in（非 shot.out - shot.in）', proofPage('activeAct.update(shot.in, clockT)', 'const shot = shotSpec.get(id) ?? film.shots[0];')],
+    ['单独读取 shot.out', proofPage('activeAct.update(shot.out, clockT)', 'const shot = shotSpec.get(id) ?? film.shots[0];')],
+    ['运算优先级破坏配对差值 2 * shot.out - shot.in', proofPage('activeAct.update(2 * shot.out - shot.in, clockT)', 'const shot = shotSpec.get(id) ?? film.shots[0];')],
+    ['直接传 film 或 film.output 给 update', proofPage('activeAct.update(film.output, clockT)')],
+    ['直接传 film 给 update', proofPage('activeAct.update(film, clockT)')],
+    ['pageTiming(cfg) 改名配置对象传入 update', withEntry(e => e.replace('const film =', 'const cfg =').replace('pageTiming(film)', 'pageTiming(cfg)'), 'activeAct.update(cfg, clockT)')],
+    ['pageTiming(cfg) 改名配置对象读 cfg.output', withEntry(e => e.replace('const film =', 'const cfg =').replace('pageTiming(film)', 'pageTiming(cfg)'), 'activeAct.update(cfg.output, clockT)')],
+    ['import 模块内读取 frameCount', proofPage(undefined, '', 'const n = cfg.frameCount;')],
+  ];
+  const rippled = retimeShot(proofFilm(), 'S1', { out: 60 }, { mode: 'ripple' }).film;
+  for (const [name, source] of lies) {
+    const proof = proveShotLocalClock(source);
+    assert.equal(proof.proven, false, `${name}：证明必须不成立`);
+    const ctx = { shotSources: { S2: source } };
+    const deps = resolveShotDependencies(proofFilm(), 'S2', ctx);
+    assert.equal(deps.clock, 'global', `${name}：镜头必须保持 global`);
+    assert.ok(deps.clockProof.startsWith('unproven('), `${name}：${deps.clockProof}`);
+    const plan = planIncrementalInvalidation(proofFilm(), rippled, ctx, ctx);
+    assert.deepEqual(plan.reusedShots, [], `${name}：ripple 后不得复用`);
+    assert.deepEqual(plan.fullRebuildShots, ['S1', 'S2'], `${name}：S2 必须整镜重渲`);
+  }
+  // 对照：render 之外的播放器/导出读取（未流入 render/update）与配对时长差 shot.out - shot.in 照常放行
+  const safePage = withEntry(
+    e => `${e}\nObject.assign(window, { DUR: film.output.frameCount / timing.fps });\nfunction onScrub() { const totalFrames = film.output?.frameCount ?? 0; return totalFrames; }`,
+    'activeAct.update(progress, clockT, pointer)',
+    '',
+    '',
+    'const shot = shotSpec.get(id) ?? film.shots[0];\n  const progress = clamp(localFrame / Math.max(1, shot.out - shot.in), 0, 1);',
+  );
+  assert.equal(proveShotLocalClock(safePage).proven, true, JSON.stringify(proveShotLocalClock(safePage)));
+  assert.equal(resolveShotDependencies(proofFilm(), 'S2', { shotSources: { S2: safePage } }).clock, 'local');
+});
+
+// 负测 24（Codex #5112639637，必红）：移除 local 解构，浮点舍入漂移必须 fail-closed
+test('负测 24（Codex #5112639637，必红）：timing.at(t) 解构 local 一律 fail-closed 拒证，镜头判 global，ripple 后 S2 整镜重渲', () => {
+  const lying = withEntry(
+    e => e.replace('const { shot: id, localFrame, clockT } = timing.at(t);', 'const { shot: id, localFrame, local, clockT } = timing.at(t);'),
+    'activeAct.update(Math.floor(local * 24), clockT)',
+    '',
+    '',
+    'const progress = 0;',
+  );
+  const proof = proveShotLocalClock(lying);
+  assert.equal(proof.proven, false, JSON.stringify(proof));
+  assert.match(proof.reasons[0], /timing\.at\(\) destructure/);
+  const ctx = { shotSources: { S2: lying } };
+  const deps = resolveShotDependencies(proofFilm(), 'S2', ctx);
+  assert.equal(deps.clock, 'global');
+  assert.ok(deps.clockProof.startsWith('unproven('), deps.clockProof);
+  const rippled = retimeShot(proofFilm(), 'S1', { out: 60 }, { mode: 'ripple' }).film;
+  const plan = planIncrementalInvalidation(proofFilm(), rippled, ctx, ctx);
+  assert.deepEqual(plan.reusedShots, [], '解构 local 后 S2 随位置出现浮点舍入漂移，不得复用');
+  assert.deepEqual(plan.fullRebuildShots, ['S1', 'S2']);
 });
