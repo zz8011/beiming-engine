@@ -27,6 +27,14 @@ export class AsymmetricAssemblerError extends Error {
 }
 const checkAborted = signal => { if (signal?.aborted) throw new AsymmetricAssemblerError('E2_ABORTED', 'Assembly aborted by caller signal'); };
 
+const assertFiniteIn = (val, name, min = -Infinity, max = Infinity, int = false) => {
+  if (typeof val !== 'number' || !Number.isFinite(val) || (int && !Number.isInteger(val)) || !(val >= min && val <= max)) {
+    throw new AsymmetricAssemblerError('E2_INVALID_INPUT', `Invalid ${name}: expected ${int ? 'integer' : 'finite number'} in [${min}, ${max}], got ${val}`, { name, value: val, min, max });
+  }
+  return val;
+};
+const validateNums = specs => { for (const [v, n, min, max, int] of specs) assertFiniteIn(v, n, min, max, int); };
+
 async function spawnBin(bin, args, { onStdout, captureStdout = false, signal } = {}) {
   checkAborted(signal);
   return new Promise((res, rej) => {
@@ -87,7 +95,6 @@ export function parseRational(s) {
   const num = Number(m[1]), den = m[2] ? Number(m[2]) : 1;
   return Number.isSafeInteger(num) && Number.isSafeInteger(den) && num > 0 && den > 0 ? { num, den } : null;
 }
-
 export function exactSamplesPerFrame(sampleRate, fpsRatio) {
   const r = typeof fpsRatio === 'string' ? parseRational(fpsRatio) : fpsRatio;
   if (!Number.isSafeInteger(sampleRate) || sampleRate <= 0 || !r) return null;
@@ -96,9 +103,7 @@ export function exactSamplesPerFrame(sampleRate, fpsRatio) {
   const q = Number(total / num);
   return Number.isSafeInteger(q) && q > 0 ? q : null;
 }
-
 export const buildConcatManifest = entries => `${entries.map(e => `file '${e.path.replace(/\\/g, '/').replace(/'/g, "'\\''")}'\nduration ${e.durationSec.toFixed(6)}`).join('\n')}\n`;
-
 const bsfArgsForCodec = c => (c === 'h264' ? ['-bsf:v', 'h264_mp4toannexb'] : c === 'hevc' ? ['-bsf:v', 'hevc_mp4toannexb'] : []);
 
 function createAnnexBScanner(codec) {
@@ -164,7 +169,7 @@ export async function probeVideoSegment(filePath, { ffprobeBin = 'ffprobe', ffmp
   ptsList.sort((a, b) => a - b);
   for (let i = 1; i < ptsList.length; i++) {
     const dt = ptsList[i] - ptsList[i - 1];
-    if (!(dt > 0) || Math.abs(dt - expectedTicks) > tickTol) {
+    if (!(dt > 0) || !(Math.abs(dt - expectedTicks) <= tickTol)) {
       throw new AsymmetricAssemblerError('E2_NON_CFR_TIMING', `Non-CFR frame interval at ${i} (dt=${dt}, expected=${expectedTicks}): ${filePath}`, { filePath, index: i, dt, expectedTicks });
     }
   }
@@ -202,15 +207,13 @@ export async function hashVideoElementaryStream(filePath, codecName, { ffmpegBin
   if (rem) pushLine(rem);
   return { packetCount: packetHashes.length, packetHashes, streamSha256: hasher.digest('hex') };
 }
-
 export function applyRaisedCosineCrossfade(segmentsPcm, {
   sampleRate = DEFAULTS.sampleRate, channels = DEFAULTS.channels, crossfadeMs = DEFAULTS.crossfadeMs,
 } = {}) {
   if (!Array.isArray(segmentsPcm) || segmentsPcm.length === 0) throw new AsymmetricAssemblerError('E2_INVALID_INPUT', 'segmentsPcm must be a non-empty array');
-  if (crossfadeMs < DEFAULTS.minCrossfadeMs || crossfadeMs > DEFAULTS.maxCrossfadeMs) {
-    throw new AsymmetricAssemblerError('E2_INVALID_INPUT', `crossfadeMs must be in [${DEFAULTS.minCrossfadeMs}, ${DEFAULTS.maxCrossfadeMs}], got ${crossfadeMs}`);
-  }
+  validateNums([[sampleRate, 'sampleRate', 1, Infinity, true], [channels, 'channels', 1, Infinity, true], [crossfadeMs, 'crossfadeMs', DEFAULTS.minCrossfadeMs, DEFAULTS.maxCrossfadeMs]]);
   const fadeSamples = Math.round((crossfadeMs / 1000) * sampleRate);
+  if (!(fadeSamples >= 1)) throw new AsymmetricAssemblerError('E2_INVALID_INPUT', `crossfadeMs (${crossfadeMs}) yields zero fadeSamples at ${sampleRate} Hz`);
   const segFrames = segmentsPcm.map(s => Math.floor(s.length / channels));
   const totalSamples = segFrames.reduce((a, b) => a + b, 0);
   const out = new Float32Array(totalSamples * channels);
@@ -250,26 +253,27 @@ export function applyRaisedCosineCrossfade(segmentsPcm, {
 export function detectSpliceDiscontinuity(pcm, spliceOffsets, {
   channels = DEFAULTS.channels, windowSamples = DEFAULTS.spliceWindowSamples, threshold = DEFAULTS.spliceDeltaThreshold,
 } = {}) {
+  validateNums([[channels, 'channels', 1, Infinity, true], [windowSamples, 'windowSamples', 0, Infinity, true], [threshold, 'threshold', 0]]);
   const totalFrames = Math.floor(pcm.length / channels), violations = [];
   const d2At = (f, c) => Math.abs(pcm[f * channels + c] - 2 * pcm[(f - 1) * channels + c] + pcm[(f - 2) * channels + c]);
   let maxDelta = 0;
   for (const center of spliceOffsets) {
     const start = Math.max(2, center - windowSamples), end = Math.min(totalFrames - 1, center + windowSamples);
     let ctxMax = 0, spliceMax = 0, worstFrame = start, worstChannel = 0;
-    const scanCtx = (lo, hi) => { for (let f = lo; f <= hi; f++) for (let c = 0; c < channels; c++) ctxMax = Math.max(ctxMax, d2At(f, c)); };
+    const scanCtx = (lo, hi) => { for (let f = lo; f <= hi; f++) for (let c = 0; c < channels; c++) { const d = d2At(f, c); if (Number.isFinite(d) && d > ctxMax) ctxMax = d; } };
     scanCtx(Math.max(2, start - 64), start - 1);
     scanCtx(end + 1, Math.min(totalFrames - 1, end + 64));
     const limit = Math.max(threshold, ctxMax * 1.5 + 0.02);
     for (let f = start; f <= end; f++) for (let c = 0; c < channels; c++) {
       const d = d2At(f, c);
+      if (!Number.isFinite(d)) { spliceMax = Infinity; worstFrame = f; worstChannel = c; break; }
       if (d > spliceMax) { spliceMax = d; worstFrame = f; worstChannel = c; }
     }
-    if (spliceMax > maxDelta) maxDelta = spliceMax;
-    if (spliceMax > limit) violations.push({ center, worstFrame, worstChannel, delta: Number(spliceMax.toFixed(6)), threshold: Number(limit.toFixed(6)) });
+    if (!Number.isFinite(spliceMax) || spliceMax > maxDelta) maxDelta = spliceMax;
+    if (!(spliceMax <= limit)) violations.push({ center, worstFrame, worstChannel, delta: Number.isFinite(spliceMax) ? Number(spliceMax.toFixed(6)) : spliceMax, threshold: Number(limit.toFixed(6)) });
   }
-  return { ok: violations.length === 0, maxDelta: Number(maxDelta.toFixed(6)), threshold, spliceCount: spliceOffsets.length, violations };
+  return { ok: violations.length === 0, maxDelta: Number.isFinite(maxDelta) ? Number(maxDelta.toFixed(6)) : maxDelta, threshold, spliceCount: spliceOffsets.length, violations };
 }
-
 async function writeFloat32Wav(filePath, pcm, sampleRate, channels) {
   const bytes = pcm.byteLength, hdr = Buffer.alloc(44);
   hdr.write('RIFF', 0); hdr.writeUInt32LE(36 + bytes, 4); hdr.write('WAVE', 8);
@@ -285,9 +289,7 @@ async function writeFloat32Wav(filePath, pcm, sampleRate, channels) {
   } finally { await fh.close(); }
 }
 
-export async function publishFileAtomic(srcPath, destPath, {
-  renameFn = fsRetryRename, copyFn = copyFile, rmFn = fsRetryRm, signal,
-} = {}) {
+export async function publishFileAtomic(srcPath, destPath, { renameFn = fsRetryRename, copyFn = copyFile, rmFn = fsRetryRm, signal } = {}) {
   mkdirSync(dirname(destPath), { recursive: true });
   try { await renameFn(srcPath, destPath, { signal }); } catch (err) {
     if (signal?.aborted || err?.name === 'AbortError') throw new AsymmetricAssemblerError('E2_ABORTED', 'Assembly aborted by caller signal');
@@ -300,7 +302,6 @@ export async function publishFileAtomic(srcPath, destPath, {
     }
   }
 }
-
 export async function measureLoudness(filePath, { ffmpegBin = 'ffmpeg', ownWav = false, signal } = {}) {
   const { stderr } = await spawnBin(ffmpegBin, ['-hide_banner', '-nostats', ...(ownWav ? ['-f', 'wav'] : []), '-i', filePath, '-vn', '-af', 'ebur128=peak=true:framelog=quiet', '-f', 'null', '-'], { signal });
   let integratedLufs = null, truePeakDbtp = null, lra = null;
@@ -313,15 +314,14 @@ export async function measureLoudness(filePath, { ffmpegBin = 'ffmpeg', ownWav =
   if (!Number.isFinite(integratedLufs) || !Number.isFinite(truePeakDbtp)) throw new AsymmetricAssemblerError('E2_LOUDNESS_OUT_OF_SPEC', `Unable to measure EBU R128 loudness: ${filePath}`, { filePath, integratedLufs, truePeakDbtp });
   return { integratedLufs, truePeakDbtp, lra };
 }
-
 export async function verifyLoudness(filePath, { targetLufs = DEFAULTS.targetLufs, lufsTolerance = DEFAULTS.lufsTolerance, maxTruePeakDbtp = DEFAULTS.maxTruePeakDbtp, ffmpegBin = 'ffmpeg', signal } = {}) {
+  validateNums([[targetLufs, 'targetLufs'], [lufsTolerance, 'lufsTolerance', 0], [maxTruePeakDbtp, 'maxTruePeakDbtp']]);
   const m = await measureLoudness(filePath, { ffmpegBin, signal });
-  if (Math.abs(m.integratedLufs - targetLufs) > lufsTolerance || m.truePeakDbtp > maxTruePeakDbtp) {
+  if (!Number.isFinite(m.integratedLufs) || !Number.isFinite(m.truePeakDbtp) || !(Math.abs(m.integratedLufs - targetLufs) <= lufsTolerance) || !(m.truePeakDbtp <= maxTruePeakDbtp)) {
     throw new AsymmetricAssemblerError('E2_LOUDNESS_OUT_OF_SPEC', `EBU R128 out of spec: I=${m.integratedLufs} LUFS (target ${targetLufs}±${lufsTolerance}), TP=${m.truePeakDbtp} dBTP (max ${maxTruePeakDbtp})`, { ...m, targetLufs, lufsTolerance, maxTruePeakDbtp });
   }
   return { ok: true, ...m, targetLufs, lufsTolerance, maxTruePeakDbtp };
 }
-
 export async function assembleAsymmetricAV(options = {}) {
   const {
     segments, outputPath, baseDir = null, audioCodec = DEFAULTS.audioCodec, audioBitrate = audioCodec === 'opus' ? '192k' : '256k',
@@ -334,7 +334,11 @@ export async function assembleAsymmetricAV(options = {}) {
   checkAborted(signal);
   if (!Array.isArray(segments) || segments.length === 0) throw new AsymmetricAssemblerError('E2_INVALID_INPUT', 'segments must be a non-empty array');
   if (audioCodec !== 'aac' && audioCodec !== 'opus') throw new AsymmetricAssemblerError('E2_INVALID_INPUT', `Unsupported audioCodec: ${audioCodec}`);
-  if (crossfadeMs < DEFAULTS.minCrossfadeMs || crossfadeMs > DEFAULTS.maxCrossfadeMs) throw new AsymmetricAssemblerError('E2_INVALID_INPUT', `crossfadeMs must be in [${DEFAULTS.minCrossfadeMs}, ${DEFAULTS.maxCrossfadeMs}]`);
+  validateNums([
+    [sampleRate, 'sampleRate', 1, Infinity, true], [channels, 'channels', 1, Infinity, true], [crossfadeMs, 'crossfadeMs', DEFAULTS.minCrossfadeMs, DEFAULTS.maxCrossfadeMs],
+    [targetLufs, 'targetLufs'], [lufsTolerance, 'lufsTolerance', 0], [maxTruePeakDbtp, 'maxTruePeakDbtp'],
+    [spliceDeltaThreshold, 'spliceDeltaThreshold', 0], [spliceWindowSamples, 'spliceWindowSamples', 0, Infinity, true], [maxAlignDriftSamples, 'maxAlignDriftSamples', 0, Infinity, true],
+  ]);
   const safeOut = assertSafePath(outputPath, { baseDir, allowMissing: true, label: 'outputPath' });
   const normalizedSegs = segments.map((s, idx) => {
     const obj = typeof s === 'string' ? { path: s } : s;
@@ -342,6 +346,7 @@ export async function assembleAsymmetricAV(options = {}) {
     const safePath = assertSafePath(obj.path, { baseDir, label: `segments[${idx}].path` });
     const safeAudio = obj.audioPath ? assertSafePath(obj.audioPath, { baseDir, label: `segments[${idx}].audioPath` }) : safePath;
     if (obj.audioOffsetSamples !== undefined && (!Number.isInteger(obj.audioOffsetSamples) || obj.audioOffsetSamples < 0)) throw new AsymmetricAssemblerError('E2_AUDIO_FRAME_BOUNDARY', `Segment ${idx} audioOffsetSamples must be a non-negative integer`);
+    if (obj.expectedAudioSamples !== undefined) assertFiniteIn(obj.expectedAudioSamples, 'expectedAudioSamples', 1, Infinity, true);
     return { ...obj, path: safePath, audioPath: safeAudio, unmodified: obj.unmodified !== false };
   });
 
@@ -386,7 +391,7 @@ export async function assembleAsymmetricAV(options = {}) {
       await spawnBin(ffmpegBin, ['-y', '-loglevel', 'error', '-i', seg.audioPath, '-vn', '-ar', String(sampleRate), '-ac', String(channels), '-f', 'f32le', '-c:a', 'pcm_f32le', pcmFile], { signal });
       const off = seg.audioOffsetSamples ?? 0, avail = Math.floor(statSync(pcmFile).size / bytesPerFrame) - off;
       const expected = seg.expectedAudioSamples ?? (probed[i].frameCount * samplesPerFrame);
-      if (!Number.isInteger(expected) || expected <= 0 || avail <= 0 || Math.abs(avail - expected) > maxAlignDriftSamples) {
+      if (!Number.isInteger(expected) || !(expected > 0) || !(avail > 0) || !(Math.abs(avail - expected) <= maxAlignDriftSamples)) {
         throw new AsymmetricAssemblerError('E2_AUDIO_FRAME_BOUNDARY', `Segment ${i} audio frame mismatch (avail=${avail}, expected=${expected}, maxDrift=${maxAlignDriftSamples})`, { index: i, avail, expected, maxAlignDriftSamples });
       }
       const aligned = new Float32Array(expected * channels), copyFrames = Math.min(avail, expected), fh = await open(pcmFile, 'r');
@@ -413,9 +418,11 @@ export async function assembleAsymmetricAV(options = {}) {
       const af = `aresample=async=1:first_pts=0,volume=${gainDb.toFixed(2)}dB,aresample=192000,alimiter=limit=${lim.toFixed(4)}:attack=1:release=60:level=0:latency=1,aresample=${sampleRate}`;
       await spawnBin(ffmpegBin, ['-y', '-loglevel', 'error', '-f', 'wav', '-i', wavPath, '-af', af, ...codecArgs, encAudio], { signal });
       const m = await measureLoudness(encAudio, { ffmpegBin, signal });
-      if (Math.abs(m.integratedLufs - targetLufs) <= Math.min(0.3, lufsTolerance) && m.truePeakDbtp <= maxTruePeakDbtp) break;
-      if (m.truePeakDbtp > maxTruePeakDbtp) lim = Math.max(0.0625, lim * 10 ** (-(m.truePeakDbtp - (maxTruePeakDbtp - 0.2)) / 20));
-      if (Math.abs(m.integratedLufs - targetLufs) > Math.min(0.3, lufsTolerance)) gainDb += targetLufs - m.integratedLufs;
+      const okI = Number.isFinite(m.integratedLufs) && Math.abs(m.integratedLufs - targetLufs) <= Math.min(0.3, lufsTolerance);
+      const okP = Number.isFinite(m.truePeakDbtp) && m.truePeakDbtp <= maxTruePeakDbtp;
+      if (okI && okP) break;
+      if (!okP) lim = Math.max(0.0625, lim * 10 ** (-(m.truePeakDbtp - (maxTruePeakDbtp - 0.2)) / 20));
+      if (!okI) gainDb += targetLufs - m.integratedLufs;
     }
 
     // 6. Mux video (-c:v copy) + encoded audio (-c:a copy) into partial output.

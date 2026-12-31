@@ -290,6 +290,74 @@ describe('E2 Asymmetric A/V Media Compiler (Pure Node)', () => {
     );
     assert.deepEqual(listE2TempDirs().filter(d => !beforeTmp.has(d)), []);
   });
+
+  it('U6. Rejects NaN / Infinity / -Infinity across all public API numeric options (Fail-Closed)', async () => {
+    const nonFinite = [NaN, Infinity, -Infinity];
+    const pcm = new Float32Array(4800 * 2);
+    const stepPcm = new Float32Array(4000 * 2);
+    stepPcm.fill(-0.9, 0, 2000 * 2);
+    stepPcm.fill(0.9, 2000 * 2);
+    const nanPcm = new Float32Array(4000 * 2);
+    nanPcm[2000 * 2] = NaN;
+
+    for (const bad of nonFinite) {
+      // 1) crossfadeMs / sampleRate / channels in applyRaisedCosineCrossfade & assembleAsymmetricAV
+      assert.throws(
+        () => applyRaisedCosineCrossfade([pcm], { crossfadeMs: bad }),
+        err => err instanceof AsymmetricAssemblerError && err.code === 'E2_INVALID_INPUT',
+      );
+      assert.throws(
+        () => applyRaisedCosineCrossfade([pcm], { sampleRate: bad }),
+        err => err instanceof AsymmetricAssemblerError && err.code === 'E2_INVALID_INPUT',
+      );
+      assert.throws(
+        () => applyRaisedCosineCrossfade([pcm], { channels: bad }),
+        err => err instanceof AsymmetricAssemblerError && err.code === 'E2_INVALID_INPUT',
+      );
+      await assert.rejects(
+        () => assembleAsymmetricAV({ segments: [dummySeg], outputPath: join(root, 'bad-cf.mp4'), baseDir: root, crossfadeMs: bad }),
+        err => err instanceof AsymmetricAssemblerError && err.code === 'E2_INVALID_INPUT',
+      );
+
+      // 2) spliceDeltaThreshold / spliceWindowSamples in detectSpliceDiscontinuity & assembleAsymmetricAV
+      assert.throws(
+        () => detectSpliceDiscontinuity(stepPcm, [2000], { threshold: bad }),
+        err => err instanceof AsymmetricAssemblerError && err.code === 'E2_INVALID_INPUT',
+      );
+      assert.throws(
+        () => detectSpliceDiscontinuity(stepPcm, [2000], { windowSamples: bad }),
+        err => err instanceof AsymmetricAssemblerError && err.code === 'E2_INVALID_INPUT',
+      );
+      await assert.rejects(
+        () => assembleAsymmetricAV({ segments: [dummySeg], outputPath: join(root, 'bad-th.mp4'), baseDir: root, spliceDeltaThreshold: bad }),
+        err => err instanceof AsymmetricAssemblerError && err.code === 'E2_INVALID_INPUT',
+      );
+
+      // 3) maxAlignDriftSamples / spliceWindowSamples / sampleRate / channels in assembleAsymmetricAV
+      await assert.rejects(
+        () => assembleAsymmetricAV({ segments: [dummySeg], outputPath: join(root, 'bad-dr.mp4'), baseDir: root, maxAlignDriftSamples: bad }),
+        err => err instanceof AsymmetricAssemblerError && err.code === 'E2_INVALID_INPUT',
+      );
+      await assert.rejects(
+        () => assembleAsymmetricAV({ segments: [dummySeg], outputPath: join(root, 'bad-win.mp4'), baseDir: root, spliceWindowSamples: bad }),
+        err => err instanceof AsymmetricAssemblerError && err.code === 'E2_INVALID_INPUT',
+      );
+
+      // 4) verifyLoudness & assembleAsymmetricAV loudness numeric options
+      for (const field of ['targetLufs', 'lufsTolerance', 'maxTruePeakDbtp']) {
+        await assert.rejects(
+          () => verifyLoudness(dummySeg, { [field]: bad }),
+          err => err instanceof AsymmetricAssemblerError && err.code === 'E2_INVALID_INPUT',
+        );
+        await assert.rejects(
+          () => assembleAsymmetricAV({ segments: [dummySeg], outputPath: join(root, 'bad-loud.mp4'), baseDir: root, [field]: bad }),
+          err => err instanceof AsymmetricAssemblerError && err.code === 'E2_INVALID_INPUT',
+        );
+      }
+    }
+    // NaN inside PCM samples at splice must also fail discontinuity check
+    assert.equal(detectSpliceDiscontinuity(nanPcm, [2000], { channels: 2, threshold: 0.25 }).ok, false);
+  });
 });
 
 describe('E2 Asymmetric A/V Media Compiler (FFmpeg E2E)', { skip: ffmpegSkip }, () => {
@@ -437,7 +505,7 @@ describe('E2 Asymmetric A/V Media Compiler (FFmpeg E2E)', { skip: ffmpegSkip }, 
     totalRealSamplesTested += 2;
   });
 
-  it('4. Rejects EBU R128 loudness and true-peak violations', async () => {
+  it('4. Rejects EBU R128 loudness and true-peak violations (including NaN/Infinity gates)', async () => {
     await assert.rejects(
       () => verifyLoudness(hotAudio, { targetLufs: -14.0, lufsTolerance: 1.0, maxTruePeakDbtp: -1.5 }),
       err => err instanceof AsymmetricAssemblerError && err.code === 'E2_LOUDNESS_OUT_OF_SPEC',
@@ -446,7 +514,28 @@ describe('E2 Asymmetric A/V Media Compiler (FFmpeg E2E)', { skip: ffmpegSkip }, 
       () => verifyLoudness(quietAudio, { targetLufs: -14.0, lufsTolerance: 1.0, maxTruePeakDbtp: -1.5 }),
       err => err instanceof AsymmetricAssemblerError && err.code === 'E2_LOUDNESS_OUT_OF_SPEC',
     );
-    totalRealSamplesTested += 2;
+    await assert.rejects(
+      () => verifyLoudness(hotAudio, { targetLufs: NaN, lufsTolerance: 1.0, maxTruePeakDbtp: -1.5 }),
+      err => err instanceof AsymmetricAssemblerError && err.code === 'E2_INVALID_INPUT',
+    );
+    await assert.rejects(
+      () => verifyLoudness(hotAudio, { targetLufs: -14.0, lufsTolerance: Infinity, maxTruePeakDbtp: -1.5 }),
+      err => err instanceof AsymmetricAssemblerError && err.code === 'E2_INVALID_INPUT',
+    );
+    await assert.rejects(
+      () => assembleAsymmetricAV({ segments: [seg1, segShortAudio], outputPath: join(root, 'nan-drift.mp4'), baseDir: root, maxAlignDriftSamples: NaN }),
+      err => err instanceof AsymmetricAssemblerError && err.code === 'E2_INVALID_INPUT',
+    );
+    await assert.rejects(
+      () => assembleAsymmetricAV({ segments: [seg1, seg2], outputPath: join(root, 'nan-cf.mp4'), baseDir: root, crossfadeMs: NaN }),
+      err => err instanceof AsymmetricAssemblerError && err.code === 'E2_INVALID_INPUT',
+    );
+    await assert.rejects(
+      () => assembleAsymmetricAV({ segments: [seg1, seg2], outputPath: join(root, 'nan-th.mp4'), baseDir: root, spliceDeltaThreshold: NaN }),
+      err => err instanceof AsymmetricAssemblerError && err.code === 'E2_INVALID_INPUT',
+    );
+    totalRealSamplesTested += 4;
+    console.log(`[E2-METRICS] NaN/Inf fail-closed: totalRealSamplesTested=${totalRealSamplesTested}`);
   });
 
   it('5. Assembles 3-segment Closed-GOP media to AAC (.mp4) and Opus (.mkv) with bit-exact SHA-256 and EBU R128', async () => {
