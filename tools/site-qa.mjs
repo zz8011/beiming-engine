@@ -64,6 +64,8 @@ const PY_HTTP_SERVER = [
   'class Server(http.server.ThreadingHTTPServer):',
   '    daemon_threads = True',
   '    block_on_close = False',
+  // Winsock2 下 SO_REUSEADDR 能与同用户的监听器双绑，端口被占时就报不出 WSAEADDRINUSE
+  '    allow_reuse_address = sys.platform != "win32"',
   'handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=sys.argv[2])',
   "with Server(('127.0.0.1', int(sys.argv[1])), handler) as httpd:",
   '    def watch():',
@@ -98,10 +100,9 @@ function waitClosed(closedPromise, ms) {
 async function killWin32Tree(child, timeoutMs = 2000) {
   if (!child?.pid) return;
   for (let attempt = 0; attempt < 2; attempt++) {
-    if (child.exitCode !== null || child.signalCode !== null) break;
     const res = await new Promise((resolve) => {
       const killer = spawn('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
-      const timer = setTimeout(() => { try { killer.kill('SIGKILL'); } catch { /* ignore */ } resolve({ code: null }); }, Math.max(1000, timeoutMs));
+      const timer = setTimeout(() => { try { killer.kill('SIGKILL'); } catch { /* ignore */ } resolve({ code: null }); }, Math.max(timeoutMs, 15000));
       timer.unref?.();
       killer.once('error', () => { clearTimeout(timer); resolve({ code: null }); });
       killer.once('exit', (code) => { clearTimeout(timer); resolve({ code }); });
@@ -115,8 +116,21 @@ async function killWin32Tree(child, timeoutMs = 2000) {
   }
 }
 
-export async function stopChild(child, { closedPromise = trackClosed(child), timeoutMs = 2000, graceMs = 1000 } = {}) {
+// POSIX：killProcessTree 只对以 child.pid 为号的进程组发信号，非 detached 子进程不在这样的组里，
+// 组杀会因 ESRCH 被当作「已退出」而漏杀，所以之后总要对子进程本身补发一次。
+async function killTree(child, graceful, graceMs) {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  try { await killProcessTree(child.pid, { graceful, graceMs }); } catch { /* 组杀失败，退到只杀直接子进程 */ }
+  try { child.kill(graceful ? 'SIGTERM' : 'SIGKILL'); } catch { /* already exited */ }
+}
+
+export async function stopChild(child, { closedPromise = null, timeoutMs = 2000, graceMs = 1000 } = {}) {
   if (!child) return;
+  if (!closedPromise) {
+    // 事后才挂的 close 监听等不到已触发的事件：子进程已退出就直接返回，免得干等到超时
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    closedPromise = trackClosed(child);
+  }
   if (child.exitCode === null && child.signalCode === null && child.stdin && !child.stdin.destroyed) {
     try { child.stdin.end(); } catch { /* ignore */ }
     await waitClosed(closedPromise, Math.min(graceMs, timeoutMs));
@@ -125,16 +139,15 @@ export async function stopChild(child, { closedPromise = trackClosed(child), tim
     if (process.platform === 'win32') {
       await killWin32Tree(child, timeoutMs);
     } else if (child.pid) {
-      await killProcessTree(child.pid, { graceful: true, graceMs: timeoutMs }).catch(() => {
-        try { child.kill('SIGKILL'); } catch { /* already exited */ }
-      });
+      await killTree(child, true, timeoutMs);
     } else {
       try { child.kill('SIGKILL'); } catch { /* already exited */ }
     }
   }
   if (!(await waitClosed(closedPromise, timeoutMs))) {
-    if (process.platform !== 'win32' && child.pid) {
-      await killProcessTree(child.pid, { graceful: false, graceMs: 500 }).catch(() => { /* ignore */ });
+    if (child.pid) {
+      if (process.platform === 'win32') await killWin32Tree(child, timeoutMs);
+      else await killTree(child, false, 500);
     }
     for (const s of [child.stdin, child.stdout, child.stderr]) {
       try { s?.destroy(); } catch { /* ignore */ }
@@ -176,7 +189,8 @@ export async function startServer(dir, port, kind) {
       }
       if (ready) {
         try {
-          const r = await fetch(`http://127.0.0.1:${actualPort}/`);
+          const r = await fetch(`http://127.0.0.1:${actualPort}/`, { signal: AbortSignal.timeout(1500) });
+          await r.body?.cancel?.();
           if ((r.ok || r.status === 404) && child.exitCode === null && child.signalCode === null) {
             return { stop, log, child, port: actualPort };
           }
