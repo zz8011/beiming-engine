@@ -202,6 +202,7 @@
     "core/kernel/id-allocator.mjs",
     "core/kernel/index.mjs",
     "core/kernel/interp.mjs",
+    "core/kernel/optics-directives.mjs",
     "core/kernel/otio-spine.mjs",
     "core/kernel/patch-apply.mjs",
     "core/kernel/patch-incremental.mjs",

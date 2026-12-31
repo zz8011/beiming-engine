@@ -11,6 +11,7 @@ import { OTIO_SCHEMA_VERSION, filmIrToOtio, isValidShotId } from './otio-spine.m
 import { SchemaRegistry } from './schema.mjs';
 import { createRenderBackendRegistry } from './spi.mjs';
 import { parseRationalFps } from './time.mjs';
+import { shotDirectives } from './optics-directives.mjs';
 
 export const DIRECTOR_SPEC_VERSION = 'beiming.directorspec.v2';
 export const DIRECTOR_SPEC_EXTENSION_NS = 'beiming.directorspec';
@@ -422,10 +423,24 @@ function compilePreparedToFilmIR({ clean, options: opts, fps, fpsText, size, sho
     aspect_ratio: clean.aspect_ratio, fps: fpsText, story_digest_sha256: clean.story_digest_sha256,
   };
   for (const key of DOC_OPTIONAL_EXT_KEYS) if (clean[key] !== undefined) docExt[key] = clean[key];
-  const irShots = shots.map(({ shot, id, in: start, out, renderTier, backend, refClass, lookBible, styleAnchor }) => {
+  // j_cut 只认切点之后最早的对白起点：取自同一套帧量化的 TTS 事件，不另算一套时间。
+  const events = buildFilmIrEvents(shots, fps);
+  const firstDialogue = new Map();
+  for (const e of events) {
+    if (e.data.kind !== 'tts_anchor' && e.data.kind !== 'symbolic_tts_anchor') continue;
+    const seen = firstDialogue.get(e.data.shot_id);
+    if (seen === undefined || e.at < seen) firstDialogue.set(e.data.shot_id, e.at);
+  }
+  const seconds = frames => (Number(fps.den) * frames) / Number(fps.num);
+  const irShots = shots.map(({ shot, id, in: start, out, renderTier, backend, refClass, lookBible, styleAnchor }, i) => {
     const ext = { original_shot_id: shot.shot_id, film_ir_shot_id: id, render_tier: renderTier, duration_sec: shot.duration_sec, ...(refClass !== undefined ? { ref_class: refClass } : {}), ...(lookBible !== undefined ? { look_bible: lookBible } : {}), ...(styleAnchor !== undefined ? { style_anchor: styleAnchor } : {}) };
     for (const key of SHOT_OPTIONAL_EXT_KEYS) if (shot[key] !== undefined) ext[key] = shot[key];
     for (const group of DIRECTOR_EXTENSION_GROUPS) if (shot[group] !== undefined) ext[group] = shot[group];
+    const dialogueAt = firstDialogue.get(id);
+    const directives = shotDirectives(shot.optics, {
+      cutAt: seconds(start), endAt: seconds(out), dialogueAt: dialogueAt === undefined ? undefined : seconds(dialogueAt),
+    }, `/shots/${i}/extensions/${DIRECTOR_SPEC_EXTENSION_NS}/audio`);
+    if (directives !== undefined) ext.directives = directives;
     const shotExtensions = { [DIRECTOR_SPEC_EXTENSION_NS]: ext };
     if (shot.extensions?.['beiming.cut'] !== undefined) shotExtensions['beiming.cut'] = shot.extensions['beiming.cut'];
     if (shot.extensions?.['beiming.look'] !== undefined) shotExtensions['beiming.look'] = shot.extensions['beiming.look'];
@@ -436,7 +451,6 @@ function compilePreparedToFilmIR({ clean, options: opts, fps, fpsText, size, sho
       extensions: shotExtensions,
     };
   });
-  const events = buildFilmIrEvents(shots, fps);
   const plan = compileFilmIR({
     irVersion: '1.0', id: opts.id ?? slug, seed: opts.seed ?? 0,
     output: { size, fps: fpsText, frames: totalFrames }, shots: irShots,
@@ -488,6 +502,7 @@ export function compileDirectorSpecToOtio(spec, options = {}) {
     });
     rawCues.sort((a, b) => a.local - b.local || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
     const cutStart = shot.extensions?.['beiming.cut']?.sourceStart;
+    const audioDirectives = compiled.shots[i].extensions[DIRECTOR_SPEC_EXTENSION_NS].directives?.audio;
     const makeMarker = (c, startFrame) => ({
       OTIO_SCHEMA: 'Marker.2', name: c.name, color: c.color, marked_range: tr(startFrame, 1),
       metadata: { [DIRECTOR_SPEC_EXTENSION_NS]: c.payload },
@@ -498,7 +513,7 @@ export function compileDirectorSpecToOtio(spec, options = {}) {
     audioClips.push({
       OTIO_SCHEMA: 'Clip.2', name: `${id}:audio`, source_range: tr(shotIn, shotFrames),
       ...(timelineMarkers.length ? { markers: timelineMarkers } : {}),
-      metadata: { [DIRECTOR_SPEC_EXTENSION_NS]: { shot_id: id, ...(abm ? { audio_beat_map: abm } : {}) } },
+      metadata: { [DIRECTOR_SPEC_EXTENSION_NS]: { shot_id: id, ...(abm ? { audio_beat_map: abm } : {}), ...(audioDirectives ? { directives: audioDirectives } : {}) } },
     });
     return videoMarkers.length ? { ...clip, markers: videoMarkers } : clip;
   });
