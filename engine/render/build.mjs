@@ -24,6 +24,7 @@ import { fileURLToPath } from 'node:url';
 import { defineCommand, isMain, runCli } from '../../core/foundation/cli.mjs';
 import { filmForPicture } from '../../core/foundation/film-json.mjs';
 import { filmIncrementalDigest } from '../production/timeline.js';
+import { SHOT_SOURCE_FILE_MARK } from '../production/incremental.js';
 import { resolveDaemonTarget } from '../offscreen/daemon.mjs';
 import { MASTER_CQ, startEncodeProbe } from '../offscreen/encode.mjs';
 
@@ -95,7 +96,7 @@ export function collectShotSources(ctx) {
     for (const fp of extraFiles) {
       try { chunks.push(fs.readFileSync(fp, 'utf8')); } catch { /* 不可读时按主源码审计 */ }
     }
-    sources[s.id] = chunks.join('\n');
+    sources[s.id] = chunks.join(`\n${SHOT_SOURCE_FILE_MARK}\n`);
   }
   return sources;
 }

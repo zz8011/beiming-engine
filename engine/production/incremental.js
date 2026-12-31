@@ -202,14 +202,18 @@ function isRebound(src, name, allowed, { member = false, callArg = false } = {})
 const SHADER_TIME_RE = /\buTime\.value\s*=\s*[$_]?t(?![\w$])/g;
 const UPDATE_WORD_RE = /(?<![\w$])update(?![\w$])/g;
 
+/** collectShotSources 用它隔开镜头入口文件与一层 import：证明只认入口文件（页面）里的时钟来源与 update 调用点。它是块注释，审计去注释时会被剥掉。 */
+export const SHOT_SOURCE_FILE_MARK = '/* shot-source-file */';
+
 /**
  * 镜头时钟证明：auditShotSourceClock 报「update 读了时钟形参」之后，这是把它翻回 local 的唯一通道，只加条件不放宽既有规则。
  * 整份镜头源码（页面入口 + 一层 import）四条都成立才返回 proven，任何一条不成立、括号配不平、字面量跳不过去、update 是箭头函数都返回 false：
  *   1. 把 t 绑给 shader 的 uTime 的赋值都落在某个 update 的函数体内，绑的是 update 的时钟形参；
- *   2. 页面只有一处 `const { …, localFrame, …, clockT, … } = timing.at(…)`，timing 是唯一的 `const timing = pageTiming(…)`，这三个名字只能作为值出现；
- *   3. update 只以「接收者.update(…, clockT, …)」的成员调用或对象字面量里的简写属性出现，且至少有一个这样的调用点；
- *   4. 成员调用的其余实参、第 1 实参的 const 初始化式都不引用 timing.at(…) 的入参（页面全局时间）。
- * 词法层面证不到的不算数：别的模块拿到页面再调 update、Date.now() 之类的非确定性来源，都不在这份证明的范围内。
+ *   2. 页面入口只有一处 `const { …, localFrame, …, clockT, … } = timing.at(<页面时间名>)`，timing 是唯一的 `const timing = pageTiming(…)`，这三个名字只能作为值出现；
+ *   3. 页面入口里的 update 只以「接收者.update(…, clockT, …)」的成员调用出现，至少有一个调用点，时钟实参以外的实参不含页面时间名；
+ *   4. 页面时间名（timing.at 的入参，必须是一个纯标识符）在页面入口里只能交给 timing.at、当函数形参，出现在别的位置即不证明。
+ * 第 4 条是第 3 条的前提：页面时间不被拿去运算、不存进别的变量、不转交给别的函数，所以时钟实参以外的实参只要不含这个名字就不可能带进页面时间。
+ * 词法层面证不到的不算数：Date.now() 这类与页面时间同值的别的时间源，不在证明范围内；一层 import 里的 update 调用不算调用点。
  */
 const proofMemo = new Map();
 export function proveShotLocalClock(sourceCode) {
@@ -226,6 +230,7 @@ function proveUncached(sourceCode) {
   const fail = reason => ({ proven: false, reasons: [reason] });
   if (typeof sourceCode !== 'string' || !sourceCode.trim()) return fail('missing-shot-source');
   const src = stripComments(sourceCode);
+  const page = stripComments(sourceCode.split(SHOT_SOURCE_FILE_MARK)[0]);
   // 整份源码的括号要先配得平：update 体里少一个闭括号会把后面的代码吞进体里，让体外的 uTime 绑定被当成体内
   if (scanBalanced(`(${src})`, 0) !== src.length + 1) return fail('unbalanced-source');
   const defs = [];
@@ -242,37 +247,39 @@ function proveUncached(sourceCode) {
     const owner = defs.find(d => m.index > d.body[0] && m.index < d.body[1]);
     if (!owner || !owner.clocks.includes(`${m[0].includes('_t') ? '_' : ''}t`)) return fail('shader uTime bound outside update() body');
   }
-  const destructure = [...src.matchAll(/const\s*\{([^{}]*)\}\s*=\s*timing\s*\.\s*at\s*\(/g)];
-  const timingBind = [...src.matchAll(/\bconst\s+timing\s*=\s*pageTiming\s*\(/g)];
+  const destructure = [...page.matchAll(/const\s*\{([^{}]*)\}\s*=\s*timing\s*\.\s*at\s*\(/g)];
+  const timingBind = [...page.matchAll(/\bconst\s+timing\s*=\s*pageTiming\s*\(/g)];
   if (destructure.length !== 1 || timingBind.length !== 1) return fail('timing / timing.at() destructure must be bound exactly once');
   const bound = destructure[0], items = bound[1].split(',').map(x => x.trim());
   if (!items.includes('localFrame') || !items.includes('clockT')) return fail('timing.at() destructure does not bind localFrame and clockT');
   const allowed = [bound, timingBind[0]].map(m => [m.index, m.index + m[0].length]);
-  if (isRebound(src, 'timing', allowed, { member: true }) || isRebound(src, 'localFrame', allowed, { callArg: true }) || isRebound(src, 'clockT', allowed, { callArg: true })) return fail('timing / localFrame / clockT rebound outside the one timing.at() destructure');
+  if (isRebound(page, 'timing', allowed, { member: true }) || isRebound(page, 'localFrame', allowed, { callArg: true }) || isRebound(page, 'clockT', allowed, { callArg: true })) return fail('timing / localFrame / clockT rebound outside the one timing.at() destructure');
 
-  const pageTime = [...src.matchAll(/\btiming\s*\.\s*at\s*\(\s*([A-Za-z_$][\w$]*)\s*\)/g)].map(m => m[1]);
+  // timing.at(…) 的入参必须是一个纯标识符（页面时间名）：写法认不出（timing.at(t + 0)、timing['at'](t)、先取成变量再调）就不知道该盯哪个名字
+  const atCalls = [...page.matchAll(/\btiming\s*\.\s*at\s*\(\s*([A-Za-z_$][\w$]*)\s*\)/g)];
+  if (!atCalls.length || atCalls.length !== [...page.matchAll(/\btiming\s*\.\s*at\s*\(/g)].length) return fail('timing.at() argument is not a plain identifier');
+  const rootRe = new RegExp(`(?<![\\w$.])(${[...new Set(atCalls.map(m => m[1]))].map(escapeRe).join('|')})(?![\\w$])`, 'g');
+  const paramLists = [...page.matchAll(/\bfunction\s+[\w$]+\s*(\([^()]*\))|(\([^()]*\)|[A-Za-z_$][\w$]*)\s*=>/g)].map(m => { const a = m.index + m[0].indexOf(m[1] ?? m[2]); return [a + (m[1] ? 1 : 0), a + (m[1] ?? m[2]).length]; });
   let callSites = 0;
-  for (const m of src.matchAll(UPDATE_WORD_RE)) {
-    if (defs.some(d => m.index >= d.index && m.index < d.end)) continue;
+  for (const m of page.matchAll(UPDATE_WORD_RE)) {
+    if (collectUpdateDefs(page).some(d => m.index >= d.index && m.index < d.end)) continue;
     let after = m.index + 6, before = m.index - 1;
-    while (/\s/.test(src[after] ?? '')) after++;
-    while (before >= 0 && /\s/.test(src[before])) before--;
-    if (src[after] !== '(' || src[before] !== '.') {
-      if (!/[{,]/.test(src[before] ?? '') || !/[,}]/.test(src[after] ?? '')) return fail('update referenced outside a proven call site');
-      continue;
-    }
-    const close = scanBalanced(src, after), args = close < 0 ? [] : splitArgs(src, after, close);
-    if (args.length < 2 || src.slice(args[1][0], args[1][1]).trim() !== 'clockT') return fail('update() clock argument is not clockT');
+    while (/\s/.test(page[after] ?? '')) after++;
+    while (before >= 0 && /\s/.test(page[before])) before--;
+    if (page[after] !== '(' || page[before] !== '.') return fail('update referenced outside a proven call site');
+    const close = scanBalanced(page, after), args = close < 0 ? [] : splitArgs(page, after, close);
+    if (args.length < 2 || page.slice(args[1][0], args[1][1]).trim() !== 'clockT') return fail('update() clock argument is not clockT');
     callSites++;
-    const texts = args.filter((_, k) => k !== 1).map(([a, b]) => src.slice(a, b)), first = texts[0].trim();
-    if (IDENT_RE.test(first)) {
-      const inits = [...src.matchAll(new RegExp(`\\bconst\\s+${escapeRe(first)}\\s*=([^;\\n]*)`, 'g'))];
-      if (inits.length !== 1) return fail(`cannot trace update() argument '${first}'`);
-      texts.push(inits[0][1]);
-    }
-    if (texts.some(text => pageTime.some(name => new RegExp(`(?<![\\w$.])${escapeRe(name)}(?![\\w$])`).test(text)))) return fail('update() receives page-global time');
+    if ([...args.filter((_, k) => k !== 1).map(([a, b]) => page.slice(a, b)).join(' ').matchAll(rootRe)].length) return fail('update() receives page-global time');
   }
-  return callSites ? { proven: true, reasons: [] } : fail('no update() call site');
+  if (!callSites) return fail('no update() call site');
+  for (const m of page.matchAll(rootRe)) {
+    const list = paramLists.find(([a, b]) => m.index >= a && m.index < b), before = page.slice(0, m.index), after = page.slice(m.index + m[1].length);
+    // 对象键 `{ t: … }` 不是读取；形参表里出现在 = 之后的，是别的形参的默认值在读它
+    const ok = (/^\s*:/.test(after) && /[{,]\s*$/.test(before)) || (list ? !page.slice(list[0], m.index).includes('=') : atCalls.some(c => m.index > c.index && m.index < c.index + c[0].length));
+    if (!ok) return fail(`page time '${m[1]}' escapes timing.at() and parameter lists`);
+  }
+  return { proven: true, reasons: [] };
 }
 
 /**

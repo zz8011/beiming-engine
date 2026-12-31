@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { sha256Hex } from '../../engine/core/hash.js';
+import { SHOT_SOURCE_FILE_MARK } from '../../engine/production/incremental.js';
 import {
   auditShotSourceClock,
   filmIncrementalDigest,
@@ -36,6 +37,33 @@ const preMigrationWonderx = () => {   // 迁移前的 wonderx：没有局部时�
   for (const s of raw.shots) { delete s.clockOriginFrame; delete s.dependencies; }
   return raw;
 };
+
+// 镜头时钟证明用的最小页面：入口文件（含 update 调用点）+ 一层 import（场景模块，含 update 定义）
+const proofPage = (call = 'activeAct.update(progress, clockT, pointer)', extra = '', scene = '', progress = 'const progress = clamp(localFrame / Math.max(1, 24), 0, 1);', updateDef = 'function update(progress, t) { mat.uniforms.uTime.value = t; return Math.sin(t * 0.4) + progress; }') => [
+  "import { pageTiming } from '../../engine/production/timeline.js';",
+  "import { makeScene } from './scene.js';",
+  "const film = await (await fetch('./film.json')).json();",
+  'const timing = pageTiming(film);',
+  'const activeAct = makeScene();',
+  'function render(t, input = {}) {',
+  '  const { shot: id, localFrame, clockT } = timing.at(t);',
+  `  ${progress}`,
+  `  ${call};`,
+  extra,
+  '}',
+  SHOT_SOURCE_FILE_MARK,
+  'export function makeScene() {',
+  updateDef,
+  '  return { update };',
+  '}',
+  scene,
+].join('\n');
+const proofFilm = () => minimalFilm({
+  shots: [
+    { id: 'S1', in: 0, out: 48, dependencies: { clock: 'local' } },
+    { id: 'S2', in: 48, out: 96, clockOriginFrame: 48, dependencies: { clock: 'local', randomStream: 'local' } },
+  ],
+});
 
 test('正测 1：WonderX 已迁镜头时钟——真实源码审计下 10 镜都是 local，首镜 ripple +12f 后下游 9 镜签名不变、只重渲 A01；迁移前的声明则全部失效', () => {
   const wonderx = readJson(path.join(wonderxDir, 'film.json'));
@@ -107,91 +135,83 @@ test('正测 2：在前面增 / 删镜头，采用镜头时钟的下游镜头签
   assert.deepEqual(rem.reusedShots, wonderx.shots.map(s => s.id).filter(id => id !== 'A02'));
 });
 
-test('负测 1（必红）：镜头误标 clock: local 而页面仍把全局时间交给 update、或时钟来源被改动时，证明不成立、镜头保持 global，ripple 后不得复用', () => {
-  const page = (call = 'activeAct.update(progress, clockT, pointer)', extra = '', scene = '', progress = 'const progress = clamp(localFrame / Math.max(1, 24), 0, 1);', updateDef = 'function update(progress, t) { mat.uniforms.uTime.value = t; return Math.sin(t * 0.4) + progress; }') => [
-    "import { pageTiming } from '../../engine/production/timeline.js';",
-    "const film = await (await fetch('./film.json')).json();",
-    'const timing = pageTiming(film);',
-    updateDef,
-    'const activeAct = { update };',
-    'function render(t, input = {}) {',
-    '  const { shot: id, localFrame, clockT } = timing.at(t);',
-    `  ${progress}`,
-    `  ${call};`,
-    extra,
-    '}',
-    scene,
-  ].join('\n');
-  const filmWith = source => minimalFilm({
-    shots: [
-      { id: 'S1', in: 0, out: 48, dependencies: { clock: 'local' } },
-      { id: 'S2', in: 48, out: 96, clockOriginFrame: 48, dependencies: { clock: 'local', randomStream: 'local' } },
-    ],
-  });
-  const c = { shotSources: { S2: page() } };
+test('负测 1（必红）：镜头误标 clock: local 而页面仍把全局时间交给 update、或时钟来源被改动时，证明不成立、镜头保持 global，ripple 后整镜重渲', () => {
+  const c = { shotSources: { S2: proofPage() } };
   // 合规基线：证明成立，S2 是 local，S1 延长 12 帧后 S2 复用
-  assert.equal(resolveShotDependencies(filmWith(), 'S2', c).clock, 'local');
-  const rippled = retimeShot(filmWith(), 'S1', { out: 60 }, { mode: 'ripple' }).film;
-  assert.deepEqual(planIncrementalInvalidation(filmWith(), rippled, c, c).reusedShots, ['S2']);
+  assert.equal(resolveShotDependencies(proofFilm(), 'S2', c).clock, 'local');
+  const rippled = retimeShot(proofFilm(), 'S1', { out: 60 }, { mode: 'ripple' }).film;
+  assert.deepEqual(planIncrementalInvalidation(proofFilm(), rippled, c, c).reusedShots, ['S2']);
   // 配平不被字面量里的括号、引号带偏：正则与模板插值里都有不成对的括号
-  const literals = page(undefined, "  const re = /[(\"']/g; const s = `${')'} ${'('}`;");
+  const literals = proofPage(undefined, "  const re = /[(\"']/g; const s = `${')'} ${'('}`;");
   assert.equal(proveShotLocalClock(literals).proven, true, JSON.stringify(proveShotLocalClock(literals)));
   // 守卫 1：update 读的是全局时间却只声明不证明（迁移前的真实写法）
   const lies = [
-    ['页面把全局时间 t 交给 update', page('activeAct.update(progress, t, pointer)'), 'clock argument is not clockT'],
-    ['页面把 localFrame 之外的东西当 progress', page(undefined, '', '', 'const progress = t / 4;'), 'receives page-global time'],
-    ['update 的其余实参带上页面全局时间', page('activeAct.update(progress, clockT, { at: t })'), 'receives page-global time'],
-    ['progress 不是唯一的 const，追不到来源', page(undefined, '', '', 'let progress = 0;'), "cannot trace update() argument 'progress'"],
-    ['progress 另有一处 const 声明，分不清调用点用的是哪个', page(undefined, '{ const progress = t / 4; }'), "cannot trace update() argument 'progress'"],
-    ['clockT 被重新赋值', page(undefined, 'clockT = t;'), 'rebound'],
-    ['clockT 在别处被解构重命名', page(undefined, 'const { x: clockT } = other;'), 'rebound'],
-    ['clockT 被当作形参', page(undefined, 'function warm(clockT) { return clockT; }'), 'rebound'],
-    ['localFrame 被重新赋值', page(undefined, 'localFrame = 0;'), 'rebound'],
-    ['timing 被重新绑定', page(undefined, 'let timing = null;'), 'rebound'],
-    ['页面有第二处 timing.at() 解构', page(undefined, 'const { clockT: again } = timing.at(t);'), 'exactly once'],
-    ['timing 不是 pageTiming 的返回值', page().replace('const timing = pageTiming(film);', 'const timing = { at: (x) => ({ localFrame: 0, clockT: x }) };'), 'exactly once'],
-    ['update 之外的函数把 t 绑给 shader', page(undefined, '', 'function warm(t) { mat.uniforms.uTime.value = t; }'), 'shader uTime bound outside update() body'],
-    ['update 被当值引用', page(undefined, 'const alias = activeAct.update;'), 'referenced outside a proven call site'],
-    ['update 被裸调用', page(undefined, '', 'function run(update) { update(progress, clockT); }'), 'referenced outside a proven call site'],
-    ['没有成员调用点', page(''), 'no update() call site'],
-    ['update 是带括号的箭头函数', page(undefined, '', 'const other = { update: (progress, t) => Math.sin(t) };'), 'arrow-function update'],
-    ['update 是单参箭头函数', page(undefined, '', 'const other = { update: x => Math.sin(x) };'), 'arrow-function update'],
-    ['update 是 async 箭头函数', page(undefined, '', 'const other = { update: async (progress, t) => Math.sin(t) };'), 'arrow-function update'],
-    ['update 体内括号配不平', page(undefined, '', '', '', 'function update(progress, t) { const broken = ((('), 'unbalanced-source'],
-    ['调用点之后的代码括号配不平', page(undefined, 'const dangling = ((((;'), 'unbalanced-source'],
+    ['timing.at 的入参是函数调用', proofPage().replace('timing.at(t)', 'timing.at(now())'), 'not a plain identifier'],
+    ['timing.at 另有一处调用的入参不是纯标识符（等价时间源）', proofPage(undefined, 'const other = timing.at(input.t);'), 'not a plain identifier'],
+    ['页面把全局时间 t 交给 update', proofPage('activeAct.update(progress, t, pointer)'), 'clock argument is not clockT'],
+    ['页面把 localFrame 之外的东西当 progress', proofPage(undefined, '', '', 'const progress = t / 4;'), 'escapes timing.at() and parameter lists'],
+    ['update 的其余实参直接带上页面时间', proofPage('activeAct.update(progress, clockT, { at: t })'), 'receives page-global time'],
+    ['页面时间经间接别名进入实参', proofPage('activeAct.update(progress, clockT, pointer)', 'const tt = t; const pointer = [tt, 0];'), 'escapes timing.at() and parameter lists'],
+    ['页面时间被写进已有的变量', proofPage('activeAct.update(progress, clockT, pointer)', 'pointer[0] = t;'), 'escapes timing.at() and parameter lists'],
+    ['页面时间被写进对象属性', proofPage('activeAct.update(progress, clockT, pointer)', 'const pointer = {}; pointer.x = t;'), 'escapes timing.at() and parameter lists'],
+    ['页面时间经函数返回值进入实参', proofPage('activeAct.update(progress, clockT, pointer)', 'const pointer = pick(t);'), 'escapes timing.at() and parameter lists'],
+    ['页面时间被转交给以它为形参的函数', proofPage(undefined, 'function relay(t) { return relay2(t); } relay(t);'), 'escapes timing.at() and parameter lists'],
+    ['别的形参的默认值读了页面时间', proofPage(undefined, 'function g(x = t) {}'), 'escapes timing.at() and parameter lists'],
+    ['页面时间进了对象字面量', proofPage(undefined, 'const look = { at: t };'), 'escapes timing.at() and parameter lists'],
+    ['页面时间进了三元分支', proofPage(undefined, 'const look = { at: flag ? t : 0 };'), 'escapes timing.at() and parameter lists'],
+    ['三层函数调用也追不到的写法：页面时间被存进形参', proofPage(undefined, 'function stash(p) { p[0] = t; } stash(pointer);'), 'escapes timing.at() and parameter lists'],
+    ['clockT 被重新赋值', proofPage(undefined, 'clockT = t;'), 'rebound'],
+    ['clockT 在别处被解构重命名', proofPage(undefined, 'const { x: clockT } = other;'), 'rebound'],
+    ['clockT 被当作形参', proofPage(undefined, 'function warm(clockT) { return clockT; }'), 'rebound'],
+    ['localFrame 被重新赋值', proofPage(undefined, 'localFrame = 0;'), 'rebound'],
+    ['timing 被重新绑定', proofPage(undefined, 'let timing = null;'), 'rebound'],
+    ['页面有第二处 timing.at() 解构', proofPage(undefined, 'const { clockT: again } = timing.at(t);'), 'exactly once'],
+    ['timing 不是 pageTiming 的返回值', proofPage().replace('const timing = pageTiming(film);', 'const timing = { at: (x) => ({ localFrame: 0, clockT: x }) };'), 'exactly once'],
+    ['update 之外的函数把 t 绑给 shader', proofPage(undefined, '', 'function warm(t) { mat.uniforms.uTime.value = t; }'), 'shader uTime bound outside update() body'],
+    ['update 被当值引用', proofPage(undefined, 'const alias = activeAct.update;'), 'referenced outside a proven call site'],
+    ['update 被裸调用', proofPage(undefined, 'function run(update) { update(progress, clockT); }'), 'referenced outside a proven call site'],
+    ['页面入口把 update 当简写属性转出去', proofPage(undefined, 'const exported = { update };'), 'referenced outside a proven call site'],
+    ['没有成员调用点', proofPage(''), 'no update() call site'],
+    ['update 是带括号的箭头函数', proofPage(undefined, '', 'const other = { update: (progress, t) => Math.sin(t) };'), 'arrow-function update'],
+    ['update 是单参箭头函数', proofPage(undefined, '', 'const other = { update: x => Math.sin(x) };'), 'arrow-function update'],
+    ['update 是 async 箭头函数', proofPage(undefined, '', 'const other = { update: async (progress, t) => Math.sin(t) };'), 'arrow-function update'],
+    ['update 体内括号配不平', proofPage(undefined, '', '', '', 'function update(progress, t) { mat.uniforms.uTime.value = t; const broken = ((('), 'unbalanced-source'],
+    ['调用点之后的代码括号配不平', proofPage(undefined, 'const dangling = ((((;'), 'unbalanced-source'],
   ];
   for (const [name, source, reason] of lies) {
     const proof = proveShotLocalClock(source);
     assert.equal(proof.proven, false, `${name}：证明必须不成立`);
     assert.ok(proof.reasons[0].includes(reason), `${name}：原因是 ${proof.reasons[0]}，应含 ${reason}`);
-    const deps = resolveShotDependencies(filmWith(), 'S2', { shotSources: { S2: source } });
+    const deps = resolveShotDependencies(proofFilm(), 'S2', { shotSources: { S2: source } });
     assert.equal(deps.clock, 'global', `${name}：镜头必须保持 global`);
     assert.ok(deps.clockProof.startsWith('unproven('), `${name}：${deps.clockProof}`);
-    assert.deepEqual(planIncrementalInvalidation(filmWith(), rippled, { shotSources: { S2: source } }, { shotSources: { S2: source } }).reusedShots, [], `${name}：ripple 后不得复用`);
+    const lied = planIncrementalInvalidation(proofFilm(), rippled, { shotSources: { S2: source } }, { shotSources: { S2: source } });
+    assert.deepEqual(lied.reusedShots, [], `${name}：ripple 后不得复用`);
+    assert.deepEqual(lied.fullRebuildShots, ['S1', 'S2'], `${name}：ripple 后 S2 必须整镜重渲（S1 是被改长度的那镜）`);
   }
   // 守卫 2：读时钟形参的镜头没有声明固定原点（或原点不是非负整数帧）也不翻——原点默认等于入点，时钟跟着位置走
   for (const origin of [undefined, -1, 3.5, '48']) {
-    const noOrigin = filmWith();
+    const noOrigin = proofFilm();
     if (origin === undefined) delete noOrigin.shots[1].clockOriginFrame; else noOrigin.shots[1].clockOriginFrame = origin;
     const deps = resolveShotDependencies(noOrigin, 'S2', c);
     assert.equal(deps.clock, 'global', `clockOriginFrame=${String(origin)}`);
     assert.equal(deps.clockProof, 'unproven(clock-origin-missing)');
   }
   // 守卫 3：源码缺失、读不到时 local 一律降级（真实链对没有 module 的镜头给的就是 null）
-  const noSource = filmWith();
+  const noSource = proofFilm();
   assert.equal(resolveShotDependencies(noSource, 'S2', { shotSources: {} }).clock, 'global');
   assert.equal(resolveShotDependencies(noSource, 'S2', { shotSources: { S2: null } }).clock, 'global');
   // 守卫 4：审计原因是「页面把 t 放进 render params」等不可证明的类别时，即便源码其余部分合规也不翻
-  const paramsLie = `${page()}\nfunction drawLook(t) { const params = { exposure: 1, t, fog: false }; look.render(scene, camera, params); }`;
-  assert.equal(resolveShotDependencies(filmWith(), 'S2', { shotSources: { S2: paramsLie } }).clock, 'global');
+  const paramsLie = `${proofPage()}\nfunction drawLook(t) { const params = { exposure: 1, t, fog: false }; look.render(scene, camera, params); }`;
+  assert.equal(resolveShotDependencies(proofFilm(), 'S2', { shotSources: { S2: paramsLie } }).clock, 'global');
   // 守卫 5：有前序状态耦合的镜头即使证明成立也保持 global
-  const sequential = filmWith();
+  const sequential = proofFilm();
   sequential.shots[1].evaluation = 'sequential';
   const coupled = resolveShotDependencies(sequential, 'S2', c);
   assert.equal(coupled.clock, 'global');
   assert.equal(coupled.clockProof, 'none', '有前序耦合的镜头不进证明通道');
   // 证明缓存透明：同一份源码反复问，结果相同
-  assert.deepEqual(proveShotLocalClock(page()), proveShotLocalClock(page()));
+  assert.deepEqual(proveShotLocalClock(proofPage()), proveShotLocalClock(proofPage()));
 });
 
 test('负测 2：未声明依赖的镜头默认 Fail-Closed（ripple 必失效），仅显式 local 且无耦合才允许平移复用', () => {
@@ -715,4 +735,41 @@ test('E1 基准按真实源码审计口径：迁移前后两种口径都 0 次�
   } finally {
     await fsRetryRm(tmp, { recursive: true, force: true });
   }
+});
+
+test('负测 18（Codex #5111555272，必红）：时钟实参以外的实参经初始化式带进页面时间（const pointer = [t, 0]）时证明不成立，镜头判 global，ripple 后整镜重渲', () => {
+  const lying = proofPage('activeAct.update(progress, clockT, pointer)', 'const pointer = [t, 0];');
+  const proof = proveShotLocalClock(lying);
+  assert.equal(proof.proven, false, JSON.stringify(proof));
+  assert.match(proof.reasons[0], /page time 't' escapes timing\.at\(\) and parameter lists/);
+  const ctx = { shotSources: { S2: lying } };
+  const deps = resolveShotDependencies(proofFilm(), 'S2', ctx);
+  assert.equal(deps.clock, 'global');
+  assert.ok(deps.clockProof.startsWith('unproven('), deps.clockProof);
+  const rippled = retimeShot(proofFilm(), 'S1', { out: 60 }, { mode: 'ripple' }).film;
+  const plan = planIncrementalInvalidation(proofFilm(), rippled, ctx, ctx);
+  assert.deepEqual(plan.reusedShots, [], '页面时间经 pointer 进了 update，S2 的画面随位置变，不得复用');
+  assert.deepEqual(plan.fullRebuildShots, ['S1', 'S2'], 'S2 必须整镜重渲');
+  // 对照：同一页面只把初始化式换成不含页面时间的写法，证明就成立、S2 复用
+  const honest = { shotSources: { S2: proofPage('activeAct.update(progress, clockT, pointer)', 'const pointer = [0, 0];') } };
+  assert.equal(resolveShotDependencies(proofFilm(), 'S2', honest).clock, 'local');
+  assert.deepEqual(planIncrementalInvalidation(proofFilm(), rippled, honest, honest).reusedShots, ['S2']);
+});
+
+test('负测 19（Codex #5111555281，必红）：timing.at 的入参认不出（timing.at(t + 0)）而 progress 读页面时间时证明不成立，镜头判 global，ripple 后整镜重渲', () => {
+  const lying = proofPage(undefined, '', '', 'const progress = t / 48;').replace('timing.at(t)', 'timing.at(t + 0)');
+  const proof = proveShotLocalClock(lying);
+  assert.equal(proof.proven, false, JSON.stringify(proof));
+  assert.equal(proof.reasons[0], 'timing.at() argument is not a plain identifier');
+  const ctx = { shotSources: { S2: lying } };
+  const deps = resolveShotDependencies(proofFilm(), 'S2', ctx);
+  assert.equal(deps.clock, 'global');
+  assert.ok(deps.clockProof.startsWith('unproven('), deps.clockProof);
+  const rippled = retimeShot(proofFilm(), 'S1', { out: 60 }, { mode: 'ripple' }).film;
+  const plan = planIncrementalInvalidation(proofFilm(), rippled, ctx, ctx);
+  assert.deepEqual(plan.reusedShots, [], 'progress 随页面时间变，S2 的画面随位置变，不得复用');
+  assert.deepEqual(plan.fullRebuildShots, ['S1', 'S2'], 'S2 必须整镜重渲');
+  // 对照：入参是纯标识符时同样的 progress 写法照样被抓住，原因是页面时间名出现在形参表与 timing.at 之外
+  const plain = proofPage(undefined, '', '', 'const progress = t / 48;');
+  assert.match(proveShotLocalClock(plain).reasons[0], /escapes timing\.at\(\) and parameter lists/);
 });

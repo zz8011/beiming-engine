@@ -760,7 +760,7 @@ async function boot() {
     TIMELINE: timing,
     DUR: timing.DUR,
     FPS: timing.fps,
-    TEXTS: t => { render(t); return rows; },
+    TEXTS: textT => { render(textT); return rows; },
   });
 
   if (bench) {
