@@ -133,6 +133,14 @@ async function renderPageFrames(ctx, frames, cacheDir) {
   return todo.length;
 }
 
+export function pageFrameCacheKey(ctx) {
+  return ctx.hashJson({
+    step: 'frames@1', trees: pageTrees(ctx), size: `${ctx.width}x${ctx.height}`, fps: ctx.fps, query: ctx.query || '',
+    renderer: ['page.mjs', 'still.mjs', 'lib/gpu.mjs'].map(f => ctx.fileHash(path.join(ROOT, 'engine/render', f))), playwright: ctx.tools.playwright, browser: ctx.tools.browser,
+    angle: process.env.BEIMING_ANGLE || null, chrome: process.env.BEIMING_CHROME || null, platform: `${process.platform}-${process.arch}`,
+  });
+}
+
 export async function runFrames(kind, opts, positionals) {
   if (opts.deliveryMode && !['automatic', 'review'].includes(opts.deliveryMode)) throw usage('--delivery-mode 只能是 automatic 或 review');
   if (kind === 'stills' && opts.frames && opts.times) throw usage('--frames 与 --times 只能给一个');
@@ -229,11 +237,7 @@ export async function runFrames(kind, opts, positionals) {
     } else {
       await runSteps(ctx, [pageProbe]);
       ctx.gpu = ctx.meta.probe?.gpu || null;
-      cacheKey = ctx.hashJson({
-        step: 'frames@1', trees: pageTrees(ctx), size: `${ctx.width}x${ctx.height}`, fps: ctx.fps, query: ctx.query || '',
-        renderer: ['page.mjs', 'still.mjs', 'lib/gpu.mjs'].map(f => ctx.fileHash(path.join(ROOT, 'engine/render', f))), playwright: ctx.tools.playwright, browser: ctx.tools.browser,
-        angle: process.env.BEIMING_ANGLE || null, chrome: process.env.BEIMING_CHROME || null, platform: `${process.platform}-${process.arch}`,
-      });
+      cacheKey = pageFrameCacheKey(ctx);
       const cdir = frameCacheDir(ctx.outRoot, cacheKey);
       if (opts.noCache) for (const f of frames) fs.rmSync(path.join(cdir, `f${String(f).padStart(6, '0')}.jpg`), { force: true });
       ctx.currentStep = 'stills';

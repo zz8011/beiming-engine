@@ -5,17 +5,34 @@
 //   restore(entry, runDir)                  把缓存产物硬链接回本次运行目录；返回 meta
 //   frameCache(outRoot, key)                逐帧缓存目录（render / stills 用）：<outRoot>/cache/frames/<key>/f000123.jpg
 // 硬链接不占额外空间；跨卷或文件系统不支持时退回复制。缓存只是加速，删掉 out/cache/ 任何时候都安全。
+import { Buffer } from 'node:buffer';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
 const KEEP = 2;
-const sha256FileSync = p => crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex');
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
+const HASH_CHUNK_BYTES = 1024 * 1024;
+
+function sha256FileSync(p) {
+  const hash = crypto.createHash('sha256');
+  const fd = fs.openSync(p, 'r');
+  try {
+    const buf = Buffer.allocUnsafe(HASH_CHUNK_BYTES);
+    let n = 0;
+    while ((n = fs.readSync(fd, buf, 0, buf.length, null)) > 0) {
+      hash.update(n === buf.length ? buf : buf.subarray(0, n));
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+  return hash.digest('hex');
+}
 
 export function isCachedFrameValid(filePath) {
   try {
-    const st = fs.statSync(filePath);
-    return st.isFile() && st.size > 0;
+    const st = fs.lstatSync(filePath);
+    return !st.isSymbolicLink() && st.isFile() && st.size > 0;
   } catch { return false; }
 }
 
@@ -34,12 +51,13 @@ export function lookup(outRoot, step, key) {
   const resolvedDir = path.resolve(dir);
   for (const f of m.files) {
     if (!f || typeof f.rel !== 'string' || !f.rel || !Number.isInteger(f.size) || f.size < 0) return null;
+    if (typeof f.sha256 !== 'string' || !SHA256_HEX_RE.test(f.sha256)) return null;
     const fp = path.resolve(dir, f.rel);
     if (!fp.startsWith(resolvedDir + path.sep)) return null;
     try {
-      const st = fs.statSync(fp);
-      if (!st.isFile() || st.size !== f.size) return null;
-      if (typeof f.sha256 === 'string' && sha256FileSync(fp) !== f.sha256) return null;
+      const st = fs.lstatSync(fp);
+      if (st.isSymbolicLink() || !st.isFile() || st.size !== f.size) return null;
+      if (sha256FileSync(fp) !== f.sha256) return null;
     } catch { return null; }
   }
   return { dir, ...m };
@@ -57,8 +75,8 @@ export function store(outRoot, step, key, runDir, files, meta = {}, runId = null
     if (!fs.existsSync(src) || !fs.statSync(src).isFile()) continue;
     linkOrCopy(src, path.join(tmp, r));
     const size = fs.statSync(src).size;
-    // 对中小产物（<= 4 MiB）顺手写入 sha256，防止同字节损坏/残留污染静默命中
-    list.push({ rel: r, size, ...(size <= 4 * 1024 * 1024 ? { sha256: sha256FileSync(src) } : {}) });
+    // 所有产物统一分块计算完整 sha256（含 >4 MiB 大文件），防止同字节损坏/残留污染静默命中
+    list.push({ rel: r, size, sha256: sha256FileSync(src) });
   }
   fs.writeFileSync(path.join(tmp, 'manifest.json'), JSON.stringify({ step, key, runId, createdAt: new Date().toISOString(), files: list, meta }, null, 1));
   fs.rmSync(dir, { recursive: true, force: true });

@@ -16,6 +16,7 @@ import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import {
   planIncrementalInvalidation,
+  resolveShotDependencies,
   retimeShot,
   stableStringify,
 } from '../../engine/production/timeline.js';
@@ -30,17 +31,22 @@ const readJson = rel => JSON.parse(fs.readFileSync(path.join(ROOT, rel), 'utf8')
 const readText = rel => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 const sha256 = buf => createHash('sha256').update(buf).digest('hex');
 
-const gitHead = () => {
-  try { return execSync('git rev-parse HEAD', { cwd: ROOT, encoding: 'utf8' }).trim(); } catch { return 'unknown'; }
-};
+function readGitProvenance() {
+  const head = execSync('git rev-parse HEAD', { cwd: ROOT, encoding: 'utf8' }).trim();
+  if (!/^[0-9a-f]{40}$/.test(head)) throw new Error(`Invalid git HEAD SHA: ${head}`);
+  const porcelain = execSync('git status --porcelain', { cwd: ROOT, encoding: 'utf8' });
+  return { gitHead: head, gitDirty: porcelain.trim().length > 0 };
+}
 
 function median(arr) {
+  if (!arr.length) return 0;
   const s = [...arr].sort((a, b) => a - b);
   const m = Math.floor(s.length / 2);
   return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
 }
 
 function percentile(arr, p) {
+  if (!arr.length) return 0;
   const s = [...arr].sort((a, b) => a - b);
   const idx = Math.min(s.length - 1, Math.max(0, Math.ceil((p / 100) * s.length) - 1));
   return s[idx];
@@ -48,12 +54,13 @@ function percentile(arr, p) {
 
 function ci95(arr) {
   const n = arr.length;
+  if (n === 0) return { mean: 0, lo: 0, hi: 0 };
   const mean = arr.reduce((a, b) => a + b, 0) / n;
-  if (n < 2) return { mean, lo: mean, hi: mean };
+  if (n < 2) return { mean: +mean.toFixed(4), lo: +Math.max(0, mean).toFixed(4), hi: +mean.toFixed(4) };
   const variance = arr.reduce((a, x) => a + (x - mean) ** 2, 0) / (n - 1);
   const se = Math.sqrt(variance / n);
-  const tCrit = 2.776; // df=4 (5 rounds), two-sided 95% CI
-  return { mean: +mean.toFixed(4), lo: +(mean - tCrit * se).toFixed(4), hi: +(mean + tCrit * se).toFixed(4) };
+  const tCrit = 2.776; // df=4 (5 rounds), two-sided 95% CI; non-negative physical domain clamped at 0 ms
+  return { mean: +mean.toFixed(4), lo: +Math.max(0, mean - tCrit * se).toFixed(4), hi: +(mean + tCrit * se).toFixed(4) };
 }
 
 /** 模拟修复前的旧 shotSignature（无条件剥离 in/out/actorClockOrigin，用于量化 B_unsafe 静默脏缓存命中数）。 */
@@ -70,6 +77,34 @@ function legacyUnsafeShotSignature(film, shotId) {
 }
 
 /**
+ * 独立前序状态 Oracle：当镜头存在前序状态依赖（explicit priorState / sequential / continuous / dissolve）时，
+ * 将所有前序镜头的可变状态纳入渲染器输入，确保强制跳过下游重算时 Oracle 必然检出逐位差异。
+ */
+function oraclePriorStateDigest(film, shotId, ctx, visiting = new Set()) {
+  const deps = resolveShotDependencies(film, shotId, ctx);
+  if (!deps?.priorState || !deps.priorShots.length) return null;
+  visiting.add(shotId);
+  const parts = [];
+  for (const pid of deps.priorShots) {
+    if (visiting.has(pid)) continue;
+    const ps = film.shots.find(x => x.id === pid);
+    if (!ps) continue;
+    parts.push({
+      id: ps.id,
+      in: ps.in,
+      out: ps.out,
+      note: ps.note ?? '',
+      camera: ps.camera ?? null,
+      lookPreset: ps.lookPreset ?? null,
+      seed: ps.seed ?? null,
+      prior: oraclePriorStateDigest(film, pid, ctx, visiting),
+    });
+  }
+  visiting.delete(shotId);
+  return sha256(stableStringify(parts));
+}
+
+/**
  * 确定性无损帧合成器（64×36 RGBA 像素缓冲区，精确模拟 base 3D 帧 + overlay 2D 叠加层合成）。
  * 用于在固定确定性环境下验证：增量复用 + 局部叠加层重合成输出 与 独立全量冷重建逐位一致（SHA-256 严格相等）。
  */
@@ -78,12 +113,14 @@ function renderDeterministicBaseFrame(film, shot, localFrame, ctx, usesGlobalTim
   const globalFrame = shot.in + localFrame;
   const t = globalFrame / film.output.fps;
   const camX = usesGlobalTime ? Math.sin(t * 0.22) * 2.2 : Math.sin((localFrame / Math.max(1, shot.out - shot.in)) * Math.PI);
+  const priorStateDigest = oraclePriorStateDigest(film, shot.id, ctx);
   const seedStr = stableStringify({
     shotId: shot.id,
     note: shot.note ?? '',
     camera: shot.camera ?? null,
     lookPreset: shot.lookPreset ?? null,
     camX: +camX.toFixed(6),
+    priorStateDigest,
     globalParams: film.globalParams ?? null,
     style: film.style ?? null,
     tempo: film.tempo ?? null,
@@ -275,19 +312,25 @@ function build30Edits() {
     { id: 'E23', filmId: 'wonderx-m0', type: 'ripple_12f', desc: 'WonderX M0 首镜 A01 ripple +12f（纯局部时钟安全平移复用）', apply: (f, c) => [retimeShot(f, 'A01', { out: f.shots[0].out + 12 }, { mode: 'ripple' }).film, c] },
     { id: 'E24', filmId: 'beiming-10s', type: 'ripple_12f', desc: '北冥 10s 首镜 A ripple +12f（纯局部时钟安全平移复用）', apply: (f, c) => [retimeShot(f, 'A', { out: f.shots[0].out + 12 }, { mode: 'ripple' }).film, c] },
 
-    // 6. 粒子初态 / 前序状态变更（2 个）
+    // 6. 粒子初态 / 前序状态变更（2 个；依赖声明置于 beforeFilm 与 afterFilm 两侧，验证上游改动强制级联失效）
     {
       id: 'E25', filmId: 'wonderx', type: 'prior_state', desc: 'WonderX A04→A05 连续状态传递与粒子初态变更',
-      apply: (f, c) => {
+      prepareBefore: (f, c) => {
         f.shots[4].dependencies = { ...f.shots[4].dependencies, priorState: ['A04'] };
+        return [f, c];
+      },
+      apply: (f, c) => {
         f.shots[3].note += ' [particle-init-v2]';
         return [f, c];
       },
     },
     {
       id: 'E26', filmId: 'beiming-10s', type: 'prior_state', desc: '北冥 10s 镜头 B→C 连续状态变更（sequential）',
-      apply: (f, c) => {
+      prepareBefore: (f, c) => {
         f.shots[2].evaluation = 'sequential';
+        return [f, c];
+      },
+      apply: (f, c) => {
         f.shots[1].note = 'girl-wind-state-v2';
         return [f, c];
       },
@@ -303,9 +346,13 @@ function build30Edits() {
   ];
 }
 
-function run() {
+export function runBenchmark(options = {}) {
+  const outDir = options.outDir ? path.resolve(options.outDir) : HERE;
+  const silent = options.silent === true;
+  const planner = typeof options.planner === 'function' ? options.planner : planIncrementalInvalidation;
   const films = loadRealFilms();
-  const edits = build30Edits();
+  const edits = Array.isArray(options.edits) ? options.edits : build30Edits();
+  const provenance = readGitProvenance();
   const editResults = [];
 
   let totalHardConstraintDiffs = 0;
@@ -317,8 +364,11 @@ function run() {
 
   for (const ed of edits) {
     const entry = films[ed.filmId];
-    const beforeFilm = clone(entry.film);
-    const beforeCtx = clone(entry.baseCtx);
+    let beforeFilm = clone(entry.film);
+    let beforeCtx = clone(entry.baseCtx);
+    if (typeof ed.prepareBefore === 'function') {
+      [beforeFilm, beforeCtx] = ed.prepareBefore(beforeFilm, beforeCtx);
+    }
     const [afterFilm, afterCtx] = ed.apply(clone(beforeFilm), clone(beforeCtx));
 
     const totalFrames = afterFilm.shots.reduce((a, s) => a + (s.out - s.in), 0);
@@ -337,13 +387,13 @@ function run() {
 
     for (let r = 0; r < ROUNDS; r++) {
       const t0 = performance.now();
-      const plan = planIncrementalInvalidation(beforeFilm, afterFilm, beforeCtx, afterCtx);
+      const plan = planner(beforeFilm, afterFilm, beforeCtx, afterCtx, ed);
       const t1 = performance.now();
       analysisMsRounds.push(t1 - t0);
       finalPlan = plan;
 
       if (ed.type === 'overlay_text') {
-        // 真实测量局部文字改稿的首次可审延迟（依赖分析 + 叠加层像素重合成首帧并编码/校验）
+        // 真实测量局部文字改稿的首次可审延迟（依赖分析 + 64×36 合成缓冲叠加层像素重合成首帧并校验）
         const targetId = plan.overlayOnlyShots[0] ?? afterFilm.shots[0].id;
         const targetShot = afterFilm.shots.find(s => s.id === targetId);
         const tRev0 = performance.now();
@@ -451,79 +501,92 @@ function run() {
     });
   }
 
-  // 四权重汇总（强制报告样本分母）
-  const filmIds = Object.keys(films);
-  const perFilmRatiosA = filmIds.map(fid => {
+  // 四权重汇总（强制报告样本分母；空样本 fail-closed）
+  const activeFilmIds = [...new Set(editResults.map(e => e.filmId))];
+  const emptySample = edits.length === 0 || activeFilmIds.length === 0 || totalBitExactChecks === 0;
+
+  const perFilmRatiosA = activeFilmIds.map(fid => {
     const items = editResults.filter(e => e.filmId === fid);
+    const sumC = items.reduce((a, x) => a + x.gpuSec.C, 0);
     return {
       filmId: fid,
       nEdits: items.length,
-      ratioA: items.reduce((a, x) => a + x.gpuSec.A, 0) / items.reduce((a, x) => a + x.gpuSec.C, 0),
-      ratioB: items.reduce((a, x) => a + x.gpuSec.B, 0) / items.reduce((a, x) => a + x.gpuSec.C, 0),
+      ratioA: sumC > 0 ? items.reduce((a, x) => a + x.gpuSec.A, 0) / sumC : 0,
+      ratioB: sumC > 0 ? items.reduce((a, x) => a + x.gpuSec.B, 0) / sumC : 0,
     };
   });
 
-  // ① 按作品等权（先算每部作品总加速比，再 4 部作品等权平均）
-  const w1_vs_A = perFilmRatiosA.reduce((a, x) => a + x.ratioA, 0) / filmIds.length;
-  const w1_vs_B = perFilmRatiosA.reduce((a, x) => a + x.ratioB, 0) / filmIds.length;
+  const w1_vs_A = activeFilmIds.length ? perFilmRatiosA.reduce((a, x) => a + x.ratioA, 0) / activeFilmIds.length : 0;
+  const w1_vs_B = activeFilmIds.length ? perFilmRatiosA.reduce((a, x) => a + x.ratioB, 0) / activeFilmIds.length : 0;
 
-  // ② 按真实改稿事件加权（30 个事件等权算术平均 + 调和/总时间比双口径）
-  const w2_mean_vs_A = editResults.reduce((a, x) => a + x.speedup.C_vs_A, 0) / editResults.length;
-  const w2_mean_vs_B = editResults.reduce((a, x) => a + x.speedup.C_vs_B, 0) / editResults.length;
+  const w2_mean_vs_A = editResults.length ? editResults.reduce((a, x) => a + x.speedup.C_vs_A, 0) / editResults.length : 0;
+  const w2_mean_vs_B = editResults.length ? editResults.reduce((a, x) => a + x.speedup.C_vs_B, 0) / editResults.length : 0;
   const w2_median_vs_A = median(editResults.map(x => x.speedup.C_vs_A));
   const w2_median_vs_B = median(editResults.map(x => x.speedup.C_vs_B));
 
-  // ③ 按 GPU 秒加权（总基线 GPU 秒 / 总优化后 GPU 秒）
   const sumGpuA = editResults.reduce((a, x) => a + x.gpuSec.A, 0);
   const sumGpuB = editResults.reduce((a, x) => a + x.gpuSec.B, 0);
   const sumGpuC = editResults.reduce((a, x) => a + x.gpuSec.C, 0);
-  const w3_vs_A = sumGpuA / sumGpuC;
-  const w3_vs_B = sumGpuB / sumGpuC;
+  const w3_vs_A = sumGpuC > 0 ? sumGpuA / sumGpuC : 0;
+  const w3_vs_B = sumGpuC > 0 ? sumGpuB / sumGpuC : 0;
 
-  // ④ 按交付成本加权（总基线成本 / 总优化后成本）
   const sumCostA = editResults.reduce((a, x) => a + x.costUsd.A, 0);
   const sumCostB = editResults.reduce((a, x) => a + x.costUsd.B, 0);
   const sumCostC = editResults.reduce((a, x) => a + x.costUsd.C, 0);
-  const w4_vs_A = sumCostA / sumCostC;
-  const w4_vs_B = sumCostB / sumCostC;
+  const w4_vs_A = sumCostC > 0 ? sumCostA / sumCostC : 0;
+  const w4_vs_B = sumCostC > 0 ? sumCostB / sumCostC : 0;
 
   const totalCacheMaintSec = editResults.reduce((a, x) => a + x.timing.analysisMs.median / 1000, 0);
   const savedGpuSecVsA = Math.max(0.0001, sumGpuA - sumGpuC);
-  const maintOverheadRatio = totalCacheMaintSec / savedGpuSecVsA;
+  const maintOverheadRatio = emptySample ? 1 : totalCacheMaintSec / savedGpuSecVsA;
   const localTextP95Ms = percentile(localTextReviewMsAll, 95);
 
   const gates = {
-    hardConstraintDiffsZero: totalHardConstraintDiffs === 0,
-    bitExactLossless: totalBitExactMatches === totalBitExactChecks,
-    zeroSilentDirtyHitsC: groupCSilentDirtyHits === 0,
-    speedupVsA_ge_10x_eventMean: w2_mean_vs_A >= 10,
-    speedupVsA_ge_10x_gpuWeighted: w3_vs_A >= 10,
-    speedupVsB_ge_3x_eventMean: w2_mean_vs_B >= 3,
-    speedupVsB_ge_3x_gpuWeighted: w3_vs_B >= 3,
-    localTextP95_le_2s: localTextP95Ms <= 2000,
+    nonEmptySample: !emptySample,
+    hardConstraintDiffsZero: !emptySample && totalHardConstraintDiffs === 0,
+    bitExactLossless: !emptySample && totalBitExactMatches === totalBitExactChecks,
+    zeroSilentDirtyHitsC: !emptySample && groupCSilentDirtyHits === 0,
+    speedupVsA_ge_10x_eventMean: !emptySample && w2_mean_vs_A >= 10,
+    speedupVsA_ge_10x_gpuWeighted: !emptySample && w3_vs_A >= 10,
+    speedupVsB_ge_3x_eventMean: !emptySample && w2_mean_vs_B >= 3,
+    speedupVsB_ge_3x_gpuWeighted: !emptySample && w3_vs_B >= 3,
+    localTextP95_le_2s: !emptySample && localTextP95Ms <= 2000,
+    stopLoss_emptySample: emptySample,
     stopLoss_anyDirtyHit: groupCSilentDirtyHits > 0,
-    stopLoss_vsB_lt_1_5x_gpuWeighted: w3_vs_B < 1.5,
-    stopLoss_maintOverhead_gt_30pct: maintOverheadRatio > 0.30,
+    stopLoss_vsB_lt_1_5x_gpuWeighted: !emptySample && w3_vs_B < 1.5,
+    stopLoss_maintOverhead_gt_30pct: !emptySample && maintOverheadRatio > 0.30,
   };
 
-  // 诚实判定：GPU 秒加权因全局曝光/共享资产/WonderX 全局 t 保守失效占比较高，如实标明「部分通过 / 处于通过线与止损线之间（待验证）」而非美化！
+  const stopLossReasons = [];
+  if (gates.stopLoss_emptySample) stopLossReasons.push(`样本为空（edits=${edits.length}, checks=${totalBitExactChecks}）`);
+  if (gates.stopLoss_anyDirtyHit) stopLossReasons.push(`存在静默脏缓存错误复用（${groupCSilentDirtyHits} 次）`);
+  if (gates.stopLoss_vsB_lt_1_5x_gpuWeighted) stopLossReasons.push(`GPU 秒加权相对 B = ${w3_vs_B.toFixed(3)}× < 1.5×`);
+  if (gates.stopLoss_maintOverhead_gt_30pct) stopLossReasons.push(`缓存维护开销占节省计算 ${(maintOverheadRatio * 100).toFixed(2)}% > 30%`);
+
+  const stopLossTriggered = stopLossReasons.length > 0;
   let overallVerdict = 'PASS';
-  if (gates.stopLoss_anyDirtyHit || gates.stopLoss_vsB_lt_1_5x_gpuWeighted || gates.stopLoss_maintOverhead_gt_30pct) {
+  if (stopLossTriggered) {
     overallVerdict = 'STOP_LOSS_TRIGGERED';
   } else if (!gates.speedupVsA_ge_10x_gpuWeighted || !gates.speedupVsB_ge_3x_gpuWeighted) {
     overallVerdict = 'PARTIAL_PASS_NEEDS_LOCAL_CLOCK_MIGRATION';
   }
+  const ok = !stopLossTriggered;
+  const exitCode = ok ? 0 : 4;
 
   const summary = {
+    ok,
     experiment: 'E1-incremental-compilation-and-four-weight-benchmark',
     generatedAt: new Date().toISOString(),
-    gitHead: gitHead(),
+    gitHead: provenance.gitHead,
+    gitDirty: provenance.gitDirty,
     host: { platform: process.platform, arch: process.arch, node: process.version, cpu: os.cpus()[0]?.model ?? 'unknown', cpuCores: os.cpus().length },
     methodology: {
       roundsPerEdit: ROUNDS,
-      filmsCount: filmIds.length,
+      filmsCount: activeFilmIds.length,
       editsCount: edits.length,
-      measurementNote: '依赖分析、保守失效计划、局部文字叠加层首次可审延迟与无损帧 SHA-256 逐位一致为本机 CPU 真实实测；GPU 秒与交付成本基于各片真实帧数与显式校准单帧算力系数计算（明示口径，不冒充 5090 真机渲染计时）。',
+      localTextBufferSpec: '64x36 RGBA 合成帧缓冲基准（CPU 叠加层像素重合成 + SHA-256 校验，不含 1080p 真实浏览器光栅与编码）',
+      ci95Note: '两尾 95% 置信区间（t=2.776, df=4），时间下界按非负物理域截断于 0 ms。',
+      measurementNote: '依赖分析、保守失效计划、局部文字叠加层首次可审延迟（64×36 RGBA 合成帧缓冲基准）与无损帧 SHA-256 逐位一致为本机 CPU 真实实测；GPU 秒与交付成本基于各片真实帧数与显式校准单帧算力系数计算（明示口径，不冒充 5090 真机渲染计时）。',
     },
     correctness: {
       totalBitExactChecks,
@@ -536,26 +599,42 @@ function run() {
       cacheMaintenanceOverheadPctOfSavedCompute: +(maintOverheadRatio * 100).toFixed(6),
     },
     fourWeights: {
-      perFilmEqual: { denominator: `${filmIds.length} films`, C_vs_A: +w1_vs_A.toFixed(3), C_vs_B: +w1_vs_B.toFixed(3), breakdown: perFilmRatiosA.map(x => ({ ...x, ratioA: +x.ratioA.toFixed(3), ratioB: +x.ratioB.toFixed(3) })) },
+      perFilmEqual: { denominator: `${activeFilmIds.length} films`, C_vs_A: +w1_vs_A.toFixed(3), C_vs_B: +w1_vs_B.toFixed(3), breakdown: perFilmRatiosA.map(x => ({ ...x, ratioA: +x.ratioA.toFixed(3), ratioB: +x.ratioB.toFixed(3) })) },
       perEditEvent: { denominator: `${edits.length} edits`, mean_C_vs_A: +w2_mean_vs_A.toFixed(3), mean_C_vs_B: +w2_mean_vs_B.toFixed(3), median_C_vs_A: +w2_median_vs_A.toFixed(3), median_C_vs_B: +w2_median_vs_B.toFixed(3) },
       perGpuSecond: { denominator: `${sumGpuA.toFixed(2)}s baseline GPU-sec`, sumGpuA: +sumGpuA.toFixed(2), sumGpuB: +sumGpuB.toFixed(2), sumGpuC: +sumGpuC.toFixed(2), C_vs_A: +w3_vs_A.toFixed(3), C_vs_B: +w3_vs_B.toFixed(3) },
       perDeliveryCost: { denominator: `$${sumCostA.toFixed(4)} baseline USD`, sumCostA: +sumCostA.toFixed(4), sumCostB: +sumCostB.toFixed(4), sumCostC: +sumCostC.toFixed(4), C_vs_A: +w4_vs_A.toFixed(3), C_vs_B: +w4_vs_B.toFixed(3) },
     },
     gates,
+    stopLossTriggered,
+    stopLossReasons,
     overallVerdict,
     edits: editResults,
   };
 
-  fs.writeFileSync(path.join(HERE, 'results.json'), `${JSON.stringify(summary, null, 2)}\n`, 'utf8');
+  fs.mkdirSync(outDir, { recursive: true });
+  fs.writeFileSync(path.join(outDir, 'results.json'), `${JSON.stringify(summary, null, 2)}\n`, 'utf8');
+
+  const corePassAll = gates.hardConstraintDiffsZero && gates.bitExactLossless && gates.zeroSilentDirtyHitsC
+    && gates.localTextP95_le_2s && gates.speedupVsA_ge_10x_eventMean && gates.speedupVsB_ge_3x_eventMean;
+  const stopLossLine = stopLossTriggered
+    ? `- **止损线核查**：**已触发止损线（FAILED, exitCode=${exitCode}）** — ${stopLossReasons.join('；')}。`
+    : `- **止损线核查**：未触发任何止损线（0 次错误复用；GPU 秒加权相对 B = ${w3_vs_B.toFixed(3)}× ≥ 1.5×；缓存维护开销 = ${summary.correctness.cacheMaintenanceOverheadPctOfSavedCompute}% ≪ 30%）。`;
+  const passSummaryLine = corePassAll
+    ? `  - 硬约束差异 = ${totalHardConstraintDiffs}、无损帧逐位一致 = ${totalBitExactMatches}/${totalBitExactChecks}、局部文字 P95（64×36 合成缓冲基准）= ${localTextP95Ms.toFixed(3)} ms ≤ 2s、事件均值加速 C vs A = ${w2_mean_vs_A.toFixed(2)}× (≥10×) & C vs B = ${w2_mean_vs_B.toFixed(2)}× (≥3×)：**全部达标**。`
+    : `  - 核心通过线存在未达标项：硬约束差异 = ${totalHardConstraintDiffs}、无损帧逐位一致 = ${totalBitExactMatches}/${totalBitExactChecks}、局部文字 P95（64×36 合成缓冲基准）= ${localTextP95Ms.toFixed(3)} ms、事件均值 C vs A = ${w2_mean_vs_A.toFixed(2)}×、C vs B = ${w2_mean_vs_B.toFixed(2)}×。`;
+  const ceilingLine = stopLossTriggered
+    ? `  - **结论**：因触发止损线（\`${overallVerdict}\`），本次基准不放行（\`ok=false\`，\`exitCode=${exitCode}\`）。`
+    : `  - **诚实暴露天花板**：按 GPU 秒 / 交付成本加权（口径 ③④），C vs B = **${w3_vs_B.toFixed(3)}×**（${gates.speedupVsB_ge_3x_gpuWeighted ? '已达 ≥3× 通过线' : '低于 3× 通过线'}），C vs A = **${w3_vs_A.toFixed(3)}×**（${gates.speedupVsA_ge_10x_gpuWeighted ? '已达 ≥10× 通过线' : '尚未达到 10×，位于通过线与止损线之间'}）。根因完全透明：全局曝光（E19–E21）、共享资产变更（E27–E28）、音频包络变更（E29–E30）以及 \`wonderx\` 全片读取全局时间 \`t\` 导致 E22 ripple +12f 必须保守全量重渲（占总 GPU 秒权重的大头）。这恰恰印证了红队审计的判断——**保守正确性优先，下一步唯有把 \`wonderx\` 场景从全局 \`t\` 迁移到显式局部时钟并拆分全局参数/资产粒度，才能在 GPU 秒加权口径进一步逼近 10×**。`;
 
   const md = [
     '# E1 预注册最小科学实验报告：增量编译正确性与四权重改稿收益基准',
     '',
     `- **执行时间**：${summary.generatedAt}`,
-    `- **源码基准 SHA**：\`${summary.gitHead}\``,
+    `- **源码基准 SHA**：\`${summary.gitHead}\`（\`gitDirty=${summary.gitDirty}\`）`,
     `- **执行环境**：${summary.host.platform}/${summary.host.arch} · Node ${summary.host.node} · ${summary.host.cpu} (${summary.host.cpuCores} cores)`,
-    `- **样本规模**：${filmIds.length} 类真实作品（\`wonderx\`、\`wonderx-m0\`、\`beiming-10s\`、\`calibration-ring\`）× ${edits.length} 个真实改稿事件 × ${ROUNDS} 轮配对测量`,
+    `- **样本规模**：${activeFilmIds.length} 类真实作品 × ${edits.length} 个真实改稿事件 × ${ROUNDS} 轮配对测量`,
     `- **口径说明**：${summary.methodology.measurementNote}`,
+    `- **局部文字测量口径**：${summary.methodology.localTextBufferSpec}；${summary.methodology.ci95Note}`,
     '',
     '## 一、正确性与防静默脏缓存核心结论',
     '',
@@ -564,15 +643,15 @@ function run() {
     `| 静默脏缓存错误复用次数 | **${legacyUnsafeSilentDirtyHits}** | **${groupCSilentDirtyHits}** | 0 次 | ${gates.zeroSilentDirtyHitsC ? 'PASS' : 'FAIL'} |`,
     `| 硬约束差异数 | - | **${totalHardConstraintDiffs}** | 0 | ${gates.hardConstraintDiffsZero ? 'PASS' : 'FAIL'} |`,
     `| 无损帧 SHA-256 逐位一致 | - | **${totalBitExactMatches}/${totalBitExactChecks}** | 100% | ${gates.bitExactLossless ? 'PASS' : 'FAIL'} |`,
-    `| 局部文字修改 P95 首次可审时间（n=${localTextReviewMsAll.length}） | - | **${localTextP95Ms.toFixed(3)} ms** | ≤ 2000 ms | ${gates.localTextP95_le_2s ? 'PASS' : 'FAIL'} |`,
-    `| 缓存维护开销占节省计算比例 | - | **${summary.correctness.cacheMaintenanceOverheadPctOfSavedCompute}%** | ≤ 30% | ${!gates.stopLoss_maintOverhead_gt_30pct ? 'PASS' : 'STOP_LOSS'} |`,
+    `| 局部文字修改 P95 首次可审时间（64×36 合成缓冲，n=${localTextReviewMsAll.length}） | - | **${localTextP95Ms.toFixed(3)} ms** | ≤ 2000 ms | ${gates.localTextP95_le_2s ? 'PASS' : 'FAIL'} |`,
+    `| 缓存维护开销占节省计算比例 | - | **${summary.correctness.cacheMaintenanceOverheadPctOfSavedCompute}%** | ≤ 30% | ${!gates.stopLoss_maintOverhead_gt_30pct && !emptySample ? 'PASS' : 'STOP_LOSS'} |`,
     '',
     '## 二、四权重改稿收益汇总表（含样本分母）',
     '',
     '| 权重口径 | 样本分母 | C vs A（完整冷重建） | C vs B（既有粗粒度缓存） | 备注 |',
     '|---|---|---:|---:|---|',
-    `| ① 按作品等权 | ${summary.fourWeights.perFilmEqual.denominator} | **${summary.fourWeights.perFilmEqual.C_vs_A}×** | **${summary.fourWeights.perFilmEqual.C_vs_B}×** | 4 部作品各占 25% |`,
-    `| ② 按真实改稿事件加权（均值 / 中位数） | ${summary.fourWeights.perEditEvent.denominator} | **${summary.fourWeights.perEditEvent.mean_C_vs_A}×** / ${summary.fourWeights.perEditEvent.median_C_vs_A}× | **${summary.fourWeights.perEditEvent.mean_C_vs_B}×** / ${summary.fourWeights.perEditEvent.median_C_vs_B}× | 30 个真实改稿事件等权 |`,
+    `| ① 按作品等权 | ${summary.fourWeights.perFilmEqual.denominator} | **${summary.fourWeights.perFilmEqual.C_vs_A}×** | **${summary.fourWeights.perFilmEqual.C_vs_B}×** | 各作品等权平均 |`,
+    `| ② 按真实改稿事件加权（均值 / 中位数） | ${summary.fourWeights.perEditEvent.denominator} | **${summary.fourWeights.perEditEvent.mean_C_vs_A}×** / ${summary.fourWeights.perEditEvent.median_C_vs_A}× | **${summary.fourWeights.perEditEvent.mean_C_vs_B}×** / ${summary.fourWeights.perEditEvent.median_C_vs_B}× | 真实改稿事件等权 |`,
     `| ③ 按 GPU 秒加权（总基线/总增量） | ${summary.fourWeights.perGpuSecond.denominator} | **${summary.fourWeights.perGpuSecond.C_vs_A}×** | **${summary.fourWeights.perGpuSecond.C_vs_B}×** | 含全局曝光/共享资产/WonderX 全局 t 保守重渲 |`,
     `| ④ 按交付成本加权 | ${summary.fourWeights.perDeliveryCost.denominator} | **${summary.fourWeights.perDeliveryCost.C_vs_A}×** | **${summary.fourWeights.perDeliveryCost.C_vs_B}×** | 与 GPU 秒口径一致 |`,
     '',
@@ -584,22 +663,37 @@ function run() {
     '',
     '## 三、通过线与止损线如实判定',
     '',
-    `- **综合判定**：\`${overallVerdict}\``,
-    `- **止损线核查**：未触发任何止损线（0 次错误复用；GPU 秒加权相对 B = ${w3_vs_B.toFixed(3)}× ≥ 1.5×；缓存维护开销 = ${summary.correctness.cacheMaintenanceOverheadPctOfSavedCompute}% ≪ 30%）。`,
-    `- **通过线核查**：`,
-    `  - 硬约束差异 = 0、无损帧逐位一致 = 100%、局部文字 P95 = ${localTextP95Ms.toFixed(3)} ms ≤ 2s、事件均值加速 C vs A = ${w2_mean_vs_A.toFixed(2)}× (≥10×) & C vs B = ${w2_mean_vs_B.toFixed(2)}× (≥3×)：**全部达标**。`,
-    `  - **诚实暴露天花板**：按 GPU 秒 / 交付成本加权（口径 ③④），C vs B = **${w3_vs_B.toFixed(3)}×**（已达 ≥3× 通过线），但 C vs A = **${w3_vs_A.toFixed(3)}×**，尚未达到 10×（位于通过线与止损线之间）。根因完全透明：全局曝光（E19–E21）、共享资产变更（E27–E28）、音频包络变更（E29–E30）以及 \`wonderx\` 全片读取全局时间 \`t\` 导致 E22 ripple +12f 必须保守全量重渲（占总 GPU 秒权重的大头）。这恰恰印证了红队审计的判断——**保守正确性优先，下一步唯有把 \`wonderx\` 场景从全局 \`t\` 迁移到显式局部时钟并拆分全局参数/资产粒度，才能在 GPU 秒加权口径进一步逼近 10×**。`,
+    `- **综合判定**：\`${overallVerdict}\`（\`ok=${ok}\`）`,
+    stopLossLine,
+    '- **通过线核查**：',
+    passSummaryLine,
+    ceilingLine,
     '',
   ].join('\n');
 
-  fs.writeFileSync(path.join(HERE, 'REPORT.md'), md, 'utf8');
-  console.log(JSON.stringify({
-    ok: true,
-    overallVerdict,
-    correctness: summary.correctness,
-    fourWeights: summary.fourWeights,
-    gates,
-  }, null, 2));
+  fs.writeFileSync(path.join(outDir, 'REPORT.md'), md, 'utf8');
+  if (!silent) {
+    console.log(JSON.stringify({
+      ok,
+      exitCode,
+      gitHead: summary.gitHead,
+      gitDirty: summary.gitDirty,
+      overallVerdict,
+      stopLossTriggered,
+      stopLossReasons,
+      correctness: summary.correctness,
+      fourWeights: summary.fourWeights,
+      gates,
+    }, null, 2));
+  }
+  return { ok, exitCode, summary, reportMd: md };
 }
 
-run();
+export { build30Edits, loadRealFilms, renderDeterministicBaseFrame };
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const outDirIdx = process.argv.indexOf('--out-dir');
+  const outDir = outDirIdx >= 0 && process.argv[outDirIdx + 1] ? process.argv[outDirIdx + 1] : HERE;
+  const res = runBenchmark({ outDir });
+  if (!res.ok) process.exitCode = res.exitCode;
+}

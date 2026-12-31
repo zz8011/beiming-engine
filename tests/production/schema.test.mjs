@@ -210,3 +210,45 @@ test('audio.telemetry / telemetryScale / dialogue / qa 与 aigc.tools 登记在�
     assert.ok(r.diagnostics.some(d => d.code === 'unknown-field' && d.path === path), `${path}: ${JSON.stringify(r.diagnostics)}`);
   }
 });
+
+test('shots[].dependencies 拒绝依赖环（自环与多节点环）、randomStream 未知键与字符串数组空项（P1-2 & P2-1）', () => {
+  // 1) 自环 A -> A
+  const selfLoop = minimalFilm({
+    shots: [{ id: 'A', in: 0, out: 96, dependencies: { priorState: ['A'] } }],
+  });
+  const rSelf = validateFilm(selfLoop, { checkFiles: false });
+  assert.ok(rSelf.diagnostics.some(d => d.level === 'error' && d.code === 'shot-dependencies-cycle'), JSON.stringify(rSelf.diagnostics));
+
+  // 2) 3 节点环 S1 -> S2 -> S3 -> S1
+  const triCycle = minimalFilm({
+    output: { ...minimalFilm().output, frameCount: 144 },
+    shots: [
+      { id: 'S1', in: 0, out: 48, dependencies: { priorState: ['S2'] } },
+      { id: 'S2', in: 48, out: 96, dependencies: { priorState: ['S3'] } },
+      { id: 'S3', in: 96, out: 144, dependencies: { priorState: ['S1'] } },
+    ],
+  });
+  const rTri = validateFilm(triCycle, { checkFiles: false });
+  assert.ok(rTri.diagnostics.some(d => d.level === 'error' && d.code === 'shot-dependencies-cycle'), JSON.stringify(rTri.diagnostics));
+
+  // 3) randomStream 对象未知键必须报 unknown-field（与 schema additionalProperties: false 对齐）
+  const badRand = minimalFilm({
+    shots: [{ id: 'S1', in: 0, out: 96, dependencies: { randomStream: { seed: 42, extra: 1 } } }],
+  });
+  const rRand = validateFilm(badRand, { checkFiles: false });
+  assert.ok(rRand.diagnostics.some(d => d.code === 'unknown-field' && d.path === 'shots[0].dependencies.randomStream.extra'), JSON.stringify(rRand.diagnostics));
+
+  // 4) 字符串数组项空字符串必须被拒，且 schema 含 minLength: 1
+  const depProps = P.shots.items.properties.dependencies.properties;
+  assert.equal(depProps.priorState.oneOf[1].items.minLength, 1);
+  assert.equal(depProps.sharedAssets.items.minLength, 1);
+  assert.equal(depProps.audio.oneOf[1].items.minLength, 1);
+  assert.equal(depProps.globalParams.oneOf[1].items.minLength, 1);
+  for (const field of ['priorState', 'sharedAssets', 'audio', 'globalParams']) {
+    const badEmpty = minimalFilm({
+      shots: [{ id: 'S1', in: 0, out: 96, dependencies: { [field]: [''] } }],
+    });
+    const rEmpty = validateFilm(badEmpty, { checkFiles: false });
+    assert.ok(rEmpty.diagnostics.some(d => d.level === 'error' && d.code === 'shot-dependencies-invalid' && d.path === `shots[0].dependencies.${field}`), `${field}: ${JSON.stringify(rEmpty.diagnostics)}`);
+  }
+});

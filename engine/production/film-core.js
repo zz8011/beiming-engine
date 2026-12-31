@@ -571,7 +571,14 @@ export function validateFilm(input, opts = {}) {
           for (const pid of d.priorState) if (!ids.includes(pid)) err('shot-dependencies-invalid', `${p}.dependencies.priorState`, `priorState 引用了不存在的镜头 ${JSON.stringify(pid)}`, `可用镜头：${ids.join('、')}`);
         }
         if (d.sharedAssets !== undefined && !isStrList(d.sharedAssets)) err('shot-dependencies-invalid', `${p}.dependencies.sharedAssets`, 'sharedAssets 必须是资产 id 数组');
-        if (d.randomStream !== undefined && !(['local', 'global'].includes(d.randomStream) || (isObj(d.randomStream) && Number.isInteger(d.randomStream.seed)))) err('shot-dependencies-invalid', `${p}.dependencies.randomStream`, 'randomStream 只能是 local / global 或 { seed }（seed 为整数）');
+        if (d.randomStream !== undefined) {
+          if (isObj(d.randomStream)) {
+            known(d.randomStream, ['seed'], `${p}.dependencies.randomStream`);
+            if (!Number.isInteger(d.randomStream.seed)) err('shot-dependencies-invalid', `${p}.dependencies.randomStream`, 'randomStream 只能是 local / global 或 { seed }（seed 为整数）');
+          } else if (!['local', 'global'].includes(d.randomStream)) {
+            err('shot-dependencies-invalid', `${p}.dependencies.randomStream`, 'randomStream 只能是 local / global 或 { seed }（seed 为整数）');
+          }
+        }
         for (const k of ['audio', 'globalParams']) {
           if (d[k] !== undefined && !(typeof d[k] === 'boolean' || isStrList(d[k]))) err('shot-dependencies-invalid', `${p}.dependencies.${k}`, `${k} 只能是布尔值或 id 数组`);
         }
@@ -619,6 +626,52 @@ export function validateFilm(input, opts = {}) {
       }
     }
   });
+
+  // 检测 priorState 依赖环（含自环与任意长度环）
+  if (shots) {
+    const validIds = new Set(shots.filter(x => isObj(x) && isStr(x.id)).map(x => x.id));
+    const idxById = new Map();
+    shots.forEach((s, i) => { if (isObj(s) && isStr(s.id) && !idxById.has(s.id)) idxById.set(s.id, i); });
+    const adj = new Map();
+    shots.forEach((s, i) => {
+      if (!isObj(s) || !isStr(s.id)) return;
+      const d = isObj(s.dependencies) ? s.dependencies : null;
+      const edges = new Set();
+      if (d && Array.isArray(d.priorState)) {
+        for (const pid of d.priorState) if (validIds.has(pid)) edges.add(pid);
+      }
+      const seq = s.evaluation === 'sequential' || s.transition === 'continuous' || s.transition === 'dissolve';
+      if (seq || d?.priorState === true) {
+        for (let j = 0; j < i; j++) {
+          if (isObj(shots[j]) && isStr(shots[j].id)) edges.add(shots[j].id);
+        }
+      }
+      adj.set(s.id, [...edges]);
+    });
+    const state = new Map(); // 0=unvisited, 1=visiting, 2=done
+    const reported = new Set();
+    const stack = [];
+    const dfs = u => {
+      state.set(u, 1);
+      stack.push(u);
+      for (const v of adj.get(u) ?? []) {
+        const st = state.get(v) ?? 0;
+        if (st === 1) {
+          const start = stack.indexOf(v);
+          const cycle = [...stack.slice(start), v];
+          if (!reported.has(u)) {
+            reported.add(u);
+            err('shot-dependencies-cycle', `shots[${idxById.get(u)}].dependencies.priorState`, `priorState 存在依赖环：${cycle.join(' -> ')}`);
+          }
+        } else if (st === 0) {
+          dfs(v);
+        }
+      }
+      stack.pop();
+      state.set(u, 2);
+    };
+    for (const id of idxById.keys()) if ((state.get(id) ?? 0) === 0) dfs(id);
+  }
 
   // 10. 节拍
   let grid = null;

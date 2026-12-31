@@ -47,11 +47,11 @@
             "description": "增量缓存的依赖声明（engine/production/incremental.js）。没写的按保守算：时钟、随机流、音频、全局参数都算依赖，改了就重渲本镜；evaluation 为 sequential、或 transition 为 continuous / dissolve 的镜头一定依赖前序镜头",
             "properties": {
               "clock": { "enum": ["local", "global"], "description": "local：本镜只用自己的局部时钟，前面的镜头改了长度只是平移（源码的 update() 读了全局时间 t 仍按 global）" },
-              "priorState": { "oneOf": [{ "type": "boolean" }, { "type": "array", "items": { "type": "string" } }], "description": "依赖前面镜头的结束状态：true 或镜头 id 数组（id 必须存在，否则报错）；false 或空数组 = 不依赖" },
-              "sharedAssets": { "type": "array", "items": { "type": "string" }, "description": "本镜用到的共享资产 id；不写 = 整片的 assets" },
+              "priorState": { "oneOf": [{ "type": "boolean" }, { "type": "array", "items": { "type": "string", "minLength": 1 } }], "description": "依赖前面镜头的结束状态：true 或镜头 id 数组（id 必须存在，否则报错）；false 或空数组 = 不依赖" },
+              "sharedAssets": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "本镜用到的共享资产 id；不写 = 整片的 assets" },
               "randomStream": { "oneOf": [{ "enum": ["local", "global"] }, { "type": "object", "required": ["seed"], "properties": { "seed": { "type": "integer" } }, "additionalProperties": false }], "description": "local：随机流只由本镜的 seed 决定；{ seed }：固定种子；global（不写）：随镜头位置与片级 seed 变" },
-              "audio": { "oneOf": [{ "type": "boolean" }, { "type": "array", "items": { "type": "string" } }], "description": "是否随音频包络 / 节拍失效；数组 = 依赖的声音 cue id；不写 = 片里有音频、节拍就失效" },
-              "globalParams": { "oneOf": [{ "type": "boolean" }, { "type": "array", "items": { "type": "string" } }], "description": "是否随片级 globalParams 失效；数组 = 依赖的参数名；不写 = 失效" },
+              "audio": { "oneOf": [{ "type": "boolean" }, { "type": "array", "items": { "type": "string", "minLength": 1 } }], "description": "是否随音频包络 / 节拍失效；数组 = 依赖的声音 cue id；不写 = 片里有音频、节拍就失效" },
+              "globalParams": { "oneOf": [{ "type": "boolean" }, { "type": "array", "items": { "type": "string", "minLength": 1 } }], "description": "是否随片级 globalParams 失效；数组 = 依赖的参数名；不写 = 失效" },
               "overlayIsolated": { "type": "boolean", "description": "字幕 / 价格 / 文案与画面分开合成时写 true：只改这些只重做叠加层；不写 = 并入画面一起重渲" }
             },
             "additionalProperties": false

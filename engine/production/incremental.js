@@ -21,24 +21,77 @@ function stableJson(value) {
   return JSON.stringify(value ?? null);
 }
 
+const escapeRe = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const GLOBAL_TIME_PARAM_RE = /^[$_]?(?:t|tg|time|globalTime|globalT)$/i;
+const IDENT_RE = /^[A-Za-z_$][\w$]*$/;
+
+function paramIsRead(body, name) {
+  const esc = escapeRe(name);
+  const exprRe = new RegExp(`(?:^|[=(,+\\-*\\/%?:\\[\\{!~&|^]|\\breturn\\s+|=>\\s*)\\s*(?<![\\w$])${esc}(?![\\w$])(?!\\s*[:=](?!=))`);
+  if (exprRe.test(body)) return true;
+  const tmplRe = new RegExp(`\\$\\{[^}]*(?<![\\w$])${esc}(?![\\w$])`);
+  return tmplRe.test(body);
+}
+
 /**
- * 轻量静态审计：检测镜头源码是否在 update(..., t, ...) 中读取全局时间 t。
- * 命中时强制按 global 时钟保守失效，防止 film.json 误标 local 导致静默脏缓存命中。
+ * 轻量静态审计：检测镜头源码是否在 update(...) 中读取全局时间 t。
+ * 覆盖 function update(...)、方法简写 update(...) {、箭头函数 update: (...) => / update = (...) => 与模板插值 ${t}。
+ * 命中或无法识别 update 签名时一律 Fail-Closed 返回 usesGlobalTime: true，防止 film.json 误标 local 导致静默脏缓存命中。
  */
 export function auditShotSourceClock(sourceCode) {
-  if (typeof sourceCode !== 'string' || !sourceCode.trim()) return { usesGlobalTime: false, reasons: [] };
+  if (typeof sourceCode !== 'string' || !sourceCode.trim()) {
+    return { usesGlobalTime: true, reason: 'unparsed-update', reasons: ['unparsed-update'] };
+  }
   const stripped = sourceCode.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:\\'"`])\/\/[^\n]*/g, '$1');
   const reasons = [];
-  const updateSig = /function\s+update\s*\(\s*([A-Za-z_$][\w$]*)\s*,\s*([A-Za-z_$][\w$]*)/.exec(stripped);
-  if (updateSig) {
-    const tName = updateSig[2];
-    const body = stripped.slice(updateSig.index + updateSig[0].length);
-    const tRead = new RegExp(`(?:[=(,+\\-*\\/%?:\\[]|\\breturn\\s+)\\s*${tName}\\b(?!\\s*[:=])`);
-    if (tRead.test(body)) reasons.push(`update() reads global time parameter '${tName}'`);
+
+  // 收集所有已知形式的 update 定义（函数声明、函数表达式、箭头函数、对象/类方法简写），避免误匹配调用点 foo.update(...)
+  const sigPatterns = [
+    /(?:async\s+)?function\s+update\s*\(([^)]*)\)\s*\{/g,
+    /(?<![\w$.])update\s*[:=]\s*(?:async\s*)?function(?:\s+[A-Za-z_$][\w$]*)?\s*\(([^)]*)\)\s*\{/g,
+    /(?<![\w$.])update\s*[:=]\s*(?:async\s*)?\(([^)]*)\)\s*=>/g,
+    /(?<![\w$.])update\s*[:=]\s*(?:async\s*)?([A-Za-z_$][\w$]*)\s*=>/g,
+    /(?<![\w$.])(?:async\s+)?update\s*\(([^)]*)\)\s*\{/g,
+  ];
+  const seenOffsets = new Set();
+  let matchedUpdate = false;
+  let unparsedParam = false;
+
+  for (const re of sigPatterns) {
+    for (const m of stripped.matchAll(re)) {
+      if (seenOffsets.has(m.index)) continue;
+      seenOffsets.add(m.index);
+      matchedUpdate = true;
+      const rawParams = (m[1] ?? '').trim();
+      const body = stripped.slice(m.index + m[0].length);
+      if (!rawParams) continue;
+      const params = rawParams.split(',').map(p => p.split('=')[0].trim());
+      if (params.some(p => !IDENT_RE.test(p))) {
+        unparsedParam = true;
+        continue;
+      }
+      const globalCandidates = [];
+      if (params.length === 1) {
+        if (GLOBAL_TIME_PARAM_RE.test(params[0])) globalCandidates.push(params[0]);
+      } else {
+        globalCandidates.push(params[1]);
+        if (GLOBAL_TIME_PARAM_RE.test(params[0])) globalCandidates.push(params[0]);
+      }
+      for (const tName of new Set(globalCandidates)) {
+        if (paramIsRead(body, tName)) {
+          reasons.push(`update() reads global time parameter '${tName}'`);
+        }
+      }
+    }
   }
-  if (/\buTime\.value\s*=\s*t\b/.test(stripped)) reasons.push('shader uniform uTime bound to global t');
-  if (/\bparams\s*=\s*\{[^}]*[,{\s]t\s*[,}]/.test(stripped)) reasons.push('render params pass global t');
-  return { usesGlobalTime: reasons.length > 0, reasons };
+
+  if (/\buTime\.value\s*=\s*[$_]?t(?![\w$])/.test(stripped)) reasons.push('shader uniform uTime bound to global t');
+  if (/\bparams\s*=\s*\{[^}]*[,{\s][$_]?t\s*[,}]/.test(stripped)) reasons.push('render params pass global t');
+
+  if ((!matchedUpdate || unparsedParam) && reasons.length === 0) {
+    return { usesGlobalTime: true, reason: 'unparsed-update', reasons: ['unparsed-update'] };
+  }
+  return { usesGlobalTime: reasons.length > 0, ...(reasons.length > 0 ? { reason: reasons[0] } : {}), reasons };
 }
 
 /**
@@ -69,8 +122,18 @@ export function resolveShotDependencies(film, shotId, context = {}) {
   }
 
   // 时钟域：默认 Fail-Closed = 'global'；仅当显式声明 'local' 且无前序状态耦合且通过源码审计时允许 'local'
-  const sourceAudit = auditShotSourceClock(context.shotSources?.[shotId]);
+  // 若调用方传入了 shotSources，但对应镜头源码缺失/不可读，一律 fail-closed 视为 usesGlobalTime=true
+  const hasShotSources = isObj(context.shotSources);
   const declaredLocal = raw.clock === 'local';
+  let sourceAudit = { usesGlobalTime: false, reasons: [] };
+  if (hasShotSources) {
+    const src = context.shotSources[shotId];
+    if (typeof src === 'string' && src.trim()) {
+      sourceAudit = auditShotSourceClock(src);
+    } else if (declaredLocal) {
+      sourceAudit = { usesGlobalTime: true, reason: 'missing-shot-source', reasons: ['missing-shot-source'] };
+    }
+  }
   const clock = (declaredLocal && !priorState && !sourceAudit.usesGlobalTime) ? 'local' : 'global';
 
   // 共享资产：显式声明或继承作品级 assets
@@ -192,15 +255,19 @@ function createSigner(film, context) {
 
     const ranges = collectQaRangesForShot(film, s, localMode);
 
-    // 前序镜头的定长摘要；声明成环（A 的前序写了 B、B 又写 A）时停在这里，不再往上展开
+    // 前序镜头的定长摘要；声明成环（A 的前序写了 B、B 又写 A）时停在这里，并将 truncated 向上传播禁止祖先记忆化
     const priorDigests = [];
     let truncated = false;
     if (deps.priorState && deps.priorShots.length > 0) {
       visiting.add(shotId);
       for (const pid of deps.priorShots) {
         const prev = visiting.has(pid) ? null : sign(pid, visiting);
-        if (prev) priorDigests.push([pid, prev.digest]);
-        else truncated = true;
+        if (prev) {
+          priorDigests.push([pid, prev.digest]);
+          if (prev.truncated) truncated = true;
+        } else {
+          truncated = true;
+        }
       }
       visiting.delete(shotId);
     }
@@ -235,6 +302,15 @@ function createSigner(film, context) {
       runtime: context.globalParams ?? null,
     };
 
+    // 叠加层载荷前移至 sign() 内计算，并纳入顶层 film.fonts；未隔离时并入 base 单一真源（同步进 digest / priorDigests / shotSignature）
+    const overlayPayload = {
+      ...extractOverlayPayload(film, s, localMode),
+      fonts: film?.fonts ?? null,
+      fontsDigest: context.fontsDigest ?? null,
+      overlayAssetDigest: context.overlayAssetDigest ?? null,
+    };
+    const overlayRaw = stableJson(overlayPayload);
+
     const raw = stableJson({
       sigVersion: 2,
       clock: deps.clock,
@@ -252,9 +328,10 @@ function createSigner(film, context) {
       randomStream: randomBinding,
       audio: audioBinding,
       globalParams: globalParamsBinding,
+      ...(deps.overlayIsolated ? {} : { overlay: overlayPayload }),
     });
-    const entry = { shot: s, raw, digest: sha256Hex(raw), deps };
-    // 被环截断的结果取决于从哪个镜头进来，不能留给别的入口复用
+    const entry = { shot: s, raw, overlayRaw, digest: sha256Hex(raw), deps, truncated };
+    // 被环截断（含上游子调用截断）的结果取决于从哪个镜头进来，不能留给别的入口复用
     if (!truncated) memo.set(shotId, entry);
     return entry;
   };
@@ -272,19 +349,13 @@ export function computeShotSignature(film, shotId, context = {}) {
 
 /**
  * 分层缓存签名：区分 base（3D/相机/材质/灯光/时钟）与 overlay（字幕/价格/文案/字体），
- * 未显式声明 overlayIsolated 时默认把 overlay 并入 base（Fail-Closed）。
+ * 未显式声明 overlayIsolated 时默认把 overlay 并入 base（Fail-Closed，与 priorDigests 单一真源一致）。
  */
 function layerSignatures(signer, shotId) {
   const entry = signer.sign(shotId, new Set());
   if (!entry) return null;
-  const { film, context } = signer;
-  const { raw: baseRaw, deps } = entry;
-  const overlayRaw = stableJson({
-    ...extractOverlayPayload(film, entry.shot, deps.clock === 'local'),
-    fontsDigest: context.fontsDigest ?? null,
-    overlayAssetDigest: context.overlayAssetDigest ?? null,
-  });
-  const base = deps.overlayIsolated ? sha256Hex(baseRaw) : sha256Hex(`${baseRaw}|${overlayRaw}`);
+  const { film } = signer;
+  const { raw: baseRaw, overlayRaw, digest: base, deps } = entry;
   const overlay = sha256Hex(overlayRaw);
   const composite = sha256Hex(`${base}|${overlay}|${film?.output?.width ?? 0}x${film?.output?.height ?? 0}@${film?.output?.fps ?? 0}`);
   return { base, overlay, composite, deps, baseRaw, overlayRaw };

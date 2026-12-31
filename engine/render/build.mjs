@@ -37,13 +37,76 @@ const SHARED_TREES = ['engine', 'fonts', 'assets', 'src'];
 const ENGINE_NOT_PAGE = ['render', 'audio', 'native', 'pathtrace', 'production'];
 const FILM_EXCLUDE = ['out', 'media', 'review', 'events.json', 'timeline.json', 'kinematics.json'];
 const PAGE_EXCLUDE = ['node_modules', 'cases', 'out', 'films', 'docs', 'media', 'site', 'tests', 'tools', 'examples', 'routes', 'audio', 'lab', '.github', '.claude', 'engine', 'fonts', 'assets', 'src'];
+const SHOT_IMPORT_RE = /(?:import|export)[^;='"`()]+?\bfrom\s*['"](\.\.?\/[^'"\r\n]+)['"]/g;
+
+function readShotSourceText(baseDirs, relPath) {
+  if (typeof relPath !== 'string' || !relPath.trim()) return null;
+  for (const base of baseDirs) {
+    if (!base) continue;
+    const res = resolveContainedPath(base, relPath);
+    if (res.ok && res.exists && hasFile(res.path)) {
+      try { return { path: res.path, base, code: fs.readFileSync(res.path, 'utf8') }; } catch { return null; }
+    }
+  }
+  return null;
+}
+
+/**
+ * 收集镜头源码映射供 auditShotSourceClock 做时钟域静态审计（仅 Node 侧执行，不进入浏览器模块图）。
+ * 优先读取 shot.module / shot.file；若该入口仅做分发并导入相对子模块（如 main.js → scenes/act05_tsunami.js），
+ * 按相对路径在作品目录边界内读取一层关联子模块，确保读全局时间 t 的镜头即使误标 clock:'local' 也会被 fail-closed 降级为 global。
+ */
+export function collectShotSources(ctx) {
+  const shots = ctx?.film?.raw?.shots;
+  if (!Array.isArray(shots)) return {};
+  const baseDirs = [...new Set([ctx?.film?.dir, ctx?.film?.pageDir].filter(Boolean))];
+  const sources = {};
+  for (const s of shots) {
+    if (!s?.id) continue;
+    const relSpec = typeof s.module === 'string' && s.module.trim()
+      ? s.module.trim()
+      : (typeof s.file === 'string' && s.file.trim() ? s.file.trim() : null);
+    const loaded = relSpec ? readShotSourceText(baseDirs, relSpec) : null;
+    if (!loaded) {
+      sources[s.id] = null;
+      continue;
+    }
+    const chunks = [loaded.code];
+    const baseAbs = path.resolve(loaded.base);
+    const baseReal = fs.existsSync(baseAbs) ? fs.realpathSync(baseAbs) : baseAbs;
+    const idLower = String(s.id).toLowerCase();
+    const numMatch = /(\d+)/.exec(idLower);
+    const numToken = numMatch ? numMatch[1] : null;
+    const matchedImports = [];
+    const allImports = [];
+    for (const m of loaded.code.matchAll(SHOT_IMPORT_RE)) {
+      const spec = m[1].split(/[?#]/, 1)[0];
+      if (!/\.(?:m?js|cjs|ts)$/i.test(spec)) continue;
+      const cand = path.resolve(path.dirname(loaded.path), spec);
+      if (!hasFile(cand)) continue;
+      let real;
+      try { real = fs.realpathSync(cand); } catch { continue; }
+      if (!isWithinDir(real, baseReal)) continue;
+      allImports.push(real);
+      const bn = path.basename(real).toLowerCase();
+      if (bn.includes(idLower) || (numToken && bn.includes(numToken))) matchedImports.push(real);
+    }
+    const extraFiles = matchedImports.length > 0 ? matchedImports : allImports;
+    for (const fp of extraFiles) {
+      try { chunks.push(fs.readFileSync(fp, 'utf8')); } catch { /* 不可读时按主源码审计 */ }
+    }
+    sources[s.id] = chunks.join('\n');
+  }
+  return sources;
+}
+
 export function pageTrees(ctx) {
   const t = { film: ctx.hashTree(ctx.film.dir, { exclude: FILM_EXCLUDE, film: true }) };
   for (const d of SHARED_TREES) t[d] = ctx.hashTree(path.join(ROOT, d), d === 'engine' ? { exclude: ENGINE_NOT_PAGE } : {});
   if (path.resolve(ctx.film.pageDir) !== path.resolve(ctx.film.dir)) t.page = ctx.hashTree(ctx.film.pageDir, { exclude: PAGE_EXCLUDE });
   try { t.three = JSON.parse(fs.readFileSync(path.join(ROOT, 'node_modules/three/package.json'), 'utf8')).version; } catch { t.three = null; }
   // 与上面 film 树同一份归一化：只给人看的字段（镜头说明、文档位置、流程标记）不进增量摘要，否则改一句镜头说明就全片失效
-  if (ctx.film?.raw?.shots) t.incremental = filmIncrementalDigest(filmForPicture(ctx.film.raw));
+  if (ctx.film?.raw?.shots) t.incremental = filmIncrementalDigest(filmForPicture(ctx.film.raw), { shotSources: collectShotSources(ctx) });
   return t;
 }
 const sizeArg = ctx => `${ctx.width}x${ctx.height}`;
