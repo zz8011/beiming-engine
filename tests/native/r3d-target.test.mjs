@@ -81,13 +81,16 @@ test('resolveR3dTargetDir: 严格优先级、Linux /mnt/data2 探测与跨平台
 
 test('isPathInside: POSIX、Windows 大小写/反斜杠、前缀碰撞与 symlink 规范化', async () => {
   assert.equal(isPathInside('/a/beiming-showcase/r3d-target', '/a/beiming-showcase', { platform: 'linux' }), true);
+  assert.equal(isPathInside('/a/beiming-showcase/..cargo-cache', '/a/beiming-showcase', { platform: 'linux' }), true);
   assert.equal(isPathInside('/a/beiming-showcase', '/a/beiming-showcase', { platform: 'linux' }), true);
   assert.equal(isPathInside('/a/beiming-showcase-other/target', '/a/beiming-showcase', { platform: 'linux' }), false);
 
   const winRoot = ['Z:', 'Work', 'Beiming-Showcase'].join('\\');
   const winChild = [winRoot, 'R3D-Target'].join('\\');
+  const winDotDotName = [winRoot, '..cargo-cache'].join('\\');
   const winSibling = ['Z:', 'Work', 'Beiming-Showcase2', 'target'].join('\\');
   assert.equal(isPathInside(winChild, ['z:', 'work', 'beiming-showcase'].join('/'), { platform: 'win32' }), true);
+  assert.equal(isPathInside(winDotDotName, winRoot, { platform: 'win32' }), true);
   assert.equal(isPathInside(winSibling, winRoot, { platform: 'win32' }), false);
 
   const work = mkdtempSync(join(tmpdir(), 'r3d-inside-'));
@@ -134,6 +137,17 @@ test('buildR3dCargoEnv: Linux 默认关闭 debuginfo 并 strip debuginfo，macOS
   assert.equal(linuxExplicit.CARGO_PROFILE_RELEASE_DEBUG, 'line-tables-only');
   assert.equal(linuxExplicit.CARGO_PROFILE_RELEASE_STRIP, 'none');
 
+  // 显式请求非零 debuginfo 且未设 strip 时，不得默认注入 strip=debuginfo
+  for (const lvl of ['2', '1', 'full', 'limited', 'line-tables-only', 'line-directives-only', 'true']) {
+    const req = buildR3dCargoEnv({ CARGO_PROFILE_RELEASE_DEBUG: lvl }, { platform: 'linux' });
+    assert.equal(req.CARGO_PROFILE_RELEASE_DEBUG, lvl);
+    assert.equal(req.CARGO_PROFILE_RELEASE_STRIP, undefined, `显式 debug=${lvl} 时不得静默注入 strip=debuginfo`);
+  }
+  for (const zero of ['0', 'none', 'false']) {
+    const z = buildR3dCargoEnv({ CARGO_PROFILE_RELEASE_DEBUG: zero }, { platform: 'linux' });
+    assert.equal(z.CARGO_PROFILE_RELEASE_STRIP, 'debuginfo', `debug=${zero} 时仍默认 strip=debuginfo`);
+  }
+
   for (const plat of ['darwin', 'win32']) {
     const other = buildR3dCargoEnv({}, { platform: plat, targetDir: '/tmp/r3d-target' });
     assert.equal(other.CARGO_PROFILE_RELEASE_DEBUG, undefined, `${plat} 不得覆写 release debug`);
@@ -174,6 +188,26 @@ test('tools/r3d-test.mjs --dry-run: 解析共享 targetDir、透传参数并在�
     );
     assert.notEqual(bad.status, 0, 'target-dir 落在 showcase 内必须报红');
     assert.match(bad.stderr, /r3d-target-guard FAIL/);
+
+    // 负向必红（独立于 showcase）：--target-dir / 环境变量 / symlink 指向仓内路径一律拒绝
+    const repoLink = join(work, 'link-into-repo');
+    symlinkSync(join(REPO_ROOT, 'packages/r3d'), repoLink);
+    const inRepoCases = [
+      { label: '--target-dir packages/r3d/target', args: ['--dry-run', '--target-dir', join(REPO_ROOT, 'packages/r3d/target')], env: {} },
+      { label: 'CARGO_TARGET_DIR in repo', args: ['--dry-run'], env: { CARGO_TARGET_DIR: join(REPO_ROOT, 'target') } },
+      { label: 'BEIMING_R3D_TARGET_DIR in repo', args: ['--dry-run'], env: { BEIMING_R3D_TARGET_DIR: join(REPO_ROOT, 'packages/r3d/target') } },
+      { label: 'symlink into repo', args: ['--dry-run', '--target-dir', join(repoLink, 'target')], env: {} },
+    ];
+    for (const c of inRepoCases) {
+      const env = { ...process.env };
+      delete env.BEIMING_SHOWCASE_DIR;
+      delete env.BEIMING_R3D_TARGET_DIR;
+      delete env.CARGO_TARGET_DIR;
+      Object.assign(env, c.env);
+      const r = spawnSync(process.execPath, [R3D_TEST_CLI, ...c.args], { cwd: work, env, encoding: 'utf8' });
+      assert.equal(r.status, 2, `${c.label} 必须返回 exit 2`);
+      assert.match(r.stderr, /Cargo 构建目录位于仓库内/);
+    }
   } finally {
     await fsRetryRm(work, { recursive: true, force: true });
   }

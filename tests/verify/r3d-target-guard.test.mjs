@@ -61,6 +61,13 @@ test('r3d-target-guard 必红负测：7 类违规场景全部 fail-closed 返回
     assert.equal(rEqual.status, 4);
     assert.equal(JSON.parse(rEqual.stdout).verdict, 'FAIL');
 
+    // 3b. .. 前缀文件名（非父目录逃逸）：<showcase>/..cargo-cache 必须判在 showcase 内并报红
+    const rDotDotName = runGuard(['--showcase-dir', showcase, '--target-dir', join(showcase, '..cargo-cache'), '--json']);
+    assert.equal(rDotDotName.status, 4);
+    const jDotDot = JSON.parse(rDotDotName.stdout);
+    assert.equal(jDotDot.verdict, 'FAIL');
+    assert.ok(jDotDot.violations.some(v => v.code === 'target-inside-showcase'));
+
     // 4. CARGO_TARGET_DIR 环境变量指回 showcase（未传 --target-dir）
     const rEnvInside = runGuard(['--showcase-dir', showcase, '--json'], {
       env: { CARGO_TARGET_DIR: join(showcase, 'r3d-target-env') },

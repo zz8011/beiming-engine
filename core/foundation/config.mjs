@@ -122,6 +122,7 @@ export class ConfigError extends Error {
 const OURS = /^(BEIMING_|BM_)/;
 const row = (key, type, group, extra = {}) => deepFreeze({ key, type, group, default: null, ...extra });
 const str = (key, group, extra) => row(key, 'string', group, extra);
+const strs = (group, ...keys) => keys.map((key) => str(key, group));
 const int = (key, group, extra = {}) => row(key, 'int', group, { min: 1, ...extra });
 const bool = (key, group, extra = {}) => row(key, 'bool', group, { default: false, ...extra });
 const list = (key, group) => row(key, 'list', group, { default: [] });
@@ -140,11 +141,10 @@ export const ENV_SCHEMA = Object.freeze([
   str('BEIMING_CORE_RENDER', 'bin'), str('BEIMING_PT_BIN', 'bin'), str('BEIMING_OIDN_LIB', 'bin'), str('CXX', 'bin'),
   str('BEIMING_EVAL_CLAUDE', 'bin'),
   // 目录与工作区
-  str('BEIMING_HOME', 'path'), str('BEIMING_CWD', 'path'), str('BEIMING_WORKSPACE', 'path'), str('BEIMING_SLOT_DIR', 'path'), str('BEIMING_CORE_LADDER_ROOT', 'path'),
-  str('BEIMING_SYNTAX_ROOT', 'path'), str('BEIMING_FLOORGATE_BASE', 'path'), str('BEIMING_FONT_CACHE', 'path'), str('BEIMING_PLATES_MIRROR', 'path'),
-  str('BEIMING_USAGE_RECEIPT', 'path'), str('BEIMING_OUTPUTS_MANIFEST', 'path'), str('BEIMING_AUDIO_LOCK', 'path'),
-  str('BEIMING_VITE_DIR', 'path'), str('BEIMING_PAINT_WORKFLOW', 'path'),
-  str('BEIMING_POLYHAVEN_CACHE_DIR', 'path'), str('BEIMING_CC0_CACHE_DIR', 'path'),
+  ...strs('path', 'BEIMING_HOME', 'BEIMING_CWD', 'BEIMING_WORKSPACE', 'BEIMING_SLOT_DIR', 'BEIMING_CORE_LADDER_ROOT',
+    'BEIMING_SYNTAX_ROOT', 'BEIMING_FLOORGATE_BASE', 'BEIMING_FONT_CACHE', 'BEIMING_PLATES_MIRROR',
+    'BEIMING_USAGE_RECEIPT', 'BEIMING_OUTPUTS_MANIFEST', 'BEIMING_AUDIO_LOCK',
+    'BEIMING_VITE_DIR', 'BEIMING_PAINT_WORKFLOW', 'BEIMING_POLYHAVEN_CACHE_DIR', 'BEIMING_CC0_CACHE_DIR', 'BEIMING_R3D_TARGET_DIR', 'BEIMING_SHOWCASE_DIR'),
   list('BEIMING_DENY_READ_DIRS', 'path'),
   // 渲染
   str('BEIMING_ANGLE', 'render', { enum: ['swiftshader', 'metal', 'vulkan', 'd3d11', 'd3d9', 'gl', 'gles', 'default', 'd3d12', 'opengl', 'auto', ''] }),
@@ -163,7 +163,7 @@ export const ENV_SCHEMA = Object.freeze([
   str('BEIMING_PAINT_LOCAL_URL', 'render'),
   int('BEIMING_PAINT_TIMEOUT_MS', 'render', { min: 1000, max: 3600000 }),
   bool('BEIMING_R3D_AUDIO_MUTE', 'render', { default: true }), bool('BEIMING_R3D_GOAL_RENDER', 'render'),
-  str('BEIMING_R3D_MIRROR', 'bin'), bool('BEIMING_SKIP_R3D_INSTALL', 'bin'),
+  str('BEIMING_R3D_MIRROR', 'bin'), bool('BEIMING_SKIP_R3D_INSTALL', 'bin'), bool('BEIMING_R3D_KEEP_DEBUG', 'bin'),
   str('BEIMING_R3D_EXPORT_CACHE', 'render'), int('BEIMING_R3D_BAKE_WORKERS', 'render'),
   str('BEIMING_CJK_FONT', 'audio'), str('BEIMING_MIX_READY_FILE', 'audio'), str('BEIMING_AUDIO_OUT', 'audio'), str('BEIMING_AUDIO_STEMS', 'audio'),
   str('BEIMING_DIALOGUE_DIR', 'audio'), str('BEIMING_KINEMATICS', 'audio'), str('BEIMING_ACESTEP_URL', 'audio'),

@@ -15,6 +15,7 @@ export const SHOWCASE_FORBIDDEN_ENTRY_RE = /^(target|r3d-target.*)$/;
 const realpathNativeSync = realpathSync.native ?? realpathSync;
 const hasText = v => typeof v === 'string' && v.trim().length > 0;
 const isTruthyEnv = v => typeof v === 'string' && /^(1|true|yes|on)$/i.test(v.trim());
+const isZeroDebuginfo = v => typeof v === 'string' && /^(0|false|none)$/i.test(v.trim());
 const pathApiFor = platform => (platform === 'win32' ? win32 : posix);
 
 export function defaultCacheBase({ env = process.env, platform = process.platform, homeDir = homedir() } = {}) {
@@ -59,7 +60,8 @@ export function isPathInside(child, parent, {
   const p = norm(parent);
   if (c === p) return true;
   const rel = api.relative(p, c);
-  return rel !== '' && !rel.startsWith('..') && !api.isAbsolute(rel);
+  const escapesParent = rel === '..' || rel.startsWith(`..${api.sep}`);
+  return rel !== '' && !escapesParent && !api.isAbsolute(rel);
 }
 
 export function defaultProbeWritable(candidatePath) {
@@ -113,10 +115,25 @@ export function buildR3dCargoEnv(baseEnv = process.env, { platform = process.pla
   const keep = keepDebuginfo || isTruthyEnv(baseEnv?.BEIMING_R3D_KEEP_DEBUG);
   // 仅 Linux 默认关闭 release debuginfo 并仅 strip debuginfo；严禁触碰 darwin（避免重签丢失 JIT entitlement）
   if (platform === 'linux' && !keep) {
-    if (!hasText(out.CARGO_PROFILE_RELEASE_DEBUG)) out.CARGO_PROFILE_RELEASE_DEBUG = '0';
-    if (!hasText(out.CARGO_PROFILE_RELEASE_STRIP)) out.CARGO_PROFILE_RELEASE_STRIP = 'debuginfo';
+    const explicitDebug = hasText(out.CARGO_PROFILE_RELEASE_DEBUG);
+    if (!explicitDebug) out.CARGO_PROFILE_RELEASE_DEBUG = '0';
+    const requestedNonZeroDebug = explicitDebug && !isZeroDebuginfo(out.CARGO_PROFILE_RELEASE_DEBUG);
+    if (!hasText(out.CARGO_PROFILE_RELEASE_STRIP) && !requestedNonZeroDebug) out.CARGO_PROFILE_RELEASE_STRIP = 'debuginfo';
   }
   return out;
+}
+
+export function assertTargetOutsideRepo(targetDir, repoRoot, { platform = process.platform } = {}) {
+  if (!hasText(targetDir) || !hasText(repoRoot)) return;
+  const absTarget = resolve(targetDir.trim());
+  const absRepo = resolve(repoRoot.trim());
+  if (isPathInside(absTarget, absRepo, { platform })) {
+    const canonTarget = canonicalPathSync(absTarget, { platform });
+    const err = new Error(`Cargo 构建目录位于仓库内：${absTarget}（规范路径 ${canonTarget}，仓库 ${absRepo}）；拒绝写入`);
+    err.exitCode = 2;
+    err.code = 'target-in-repo';
+    throw err;
+  }
 }
 
 export function findShowcaseDir(startDir = process.cwd(), { env = process.env } = {}) {

@@ -6,7 +6,7 @@
 import { spawnSync } from 'node:child_process';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { assertR3dTargetGuard, buildR3dCargoEnv, findShowcaseDir, resolveR3dTargetDir } from '../engine/native/r3d-target.mjs';
+import { assertR3dTargetGuard, assertTargetOutsideRepo, buildR3dCargoEnv, findShowcaseDir, resolveR3dTargetDir } from '../engine/native/r3d-target.mjs';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -46,6 +46,7 @@ function main() {
   const cargoArgs = ['test', '--target-dir', targetDir, ...(opts.release ? ['--release'] : []), ...(opts.jobs ? ['--jobs', String(opts.jobs)] : []), ...opts.cargoArgs];
   const cwd = join(REPO_ROOT, 'packages', 'r3d');
 
+  assertTargetOutsideRepo(targetDir, REPO_ROOT, { platform: process.platform });
   if (showcaseDir) assertR3dTargetGuard({ showcaseDir, targetDir, platform: process.platform });
   if (opts.dryRun) {
     const payload = {
