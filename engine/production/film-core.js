@@ -66,11 +66,11 @@ export const AIGC_MARK = AIGC_KINDS.visual;
 
 const FIELDS = {
   top: ['schemaVersion', '$comment', 'id', 'title', 'flow', 'route', 'backend', 'entry', 'output', 'shots', 'events', 'drive', 'timeline', 'tempo', 'cues',
-    'audio', 'deliveries', 'style', 'assets', 'credits', 'aigc', 'gates', 'native', 'pathtrace', 'cuecheck', 'qa', 'posterFrame', 'docs', 'methodRefs', 'mirror', 'next', 'notes'],
+    'audio', 'deliveries', 'style', 'assets', 'credits', 'aigc', 'gates', 'native', 'pathtrace', 'cuecheck', 'qa', 'posterFrame', 'docs', 'methodRefs', 'mirror', 'next', 'notes', 'globalParams', 'seed'],
   compat: ['dur', 'fps', 'size'],
   output: ['profile', 'width', 'height', 'fps', 'frameCount'],
   shot: ['id', 'in', 'out', 'name', 'purpose', 'module', 'backend', 'evaluation', 'lookPreset', 'transition', 'tracks', 'actorClockOrigin',
-    'framing', 'angle', 'camera', 'sound', 'desc', 'note'],
+    'dependencies', 'overlay', 'subtitles', 'prices', 'seed', 'framing', 'angle', 'camera', 'sound', 'desc', 'note'],
   event: ['id', 'frame', 'shot', 'end', 'audio', 'visual', 'domain', 'sync', 'beat', 'source', 'desc', 'note'],
   timeline: ['sections', 'beats', 'bars', 'meter', 'start', 'id', 'note'],
   tempo: ['id', 't0', 't1', 'bpm', 'meter', 'note'],
@@ -553,6 +553,15 @@ export function validateFilm(input, opts = {}) {
     if (s.module !== undefined) checkPath(s.module, `${p}.module`);
     if (s.backend !== undefined && route && Array.isArray(route.backends) && !route.backends.includes(s.backend)) err('backend-invalid', `${p}.backend`, `镜头后端只能是 ${route.backends.join(' / ')}`);
     if (s.evaluation !== undefined && !EVALUATIONS.includes(s.evaluation)) err('shot-evaluation-invalid', `${p}.evaluation`, `evaluation 只能是 ${EVALUATIONS.join(' / ')}（docs/routes/contracts.md §5）`);
+    if (s.dependencies !== undefined) {
+      const d = s.dependencies;
+      if (!isObj(d)) err('shot-dependencies-invalid', `${p}.dependencies`, 'dependencies 必须是对象');
+      else {
+        known(d, ['clock', 'priorState', 'sharedAssets', 'randomStream', 'audio', 'globalParams', 'overlayIsolated'], `${p}.dependencies`);
+        if (d.clock !== undefined && !['local', 'global'].includes(d.clock)) err('shot-dependencies-invalid', `${p}.dependencies.clock`, 'clock 只能是 local / global');
+        if (d.overlayIsolated !== undefined && typeof d.overlayIsolated !== 'boolean') err('shot-dependencies-invalid', `${p}.dependencies.overlayIsolated`, 'overlayIsolated 必须是布尔值');
+      }
+    }
     if (s.transition !== undefined) {
       if (!TRANSITIONS.includes(s.transition)) err('shot-transition-invalid', `${p}.transition`, `transition（进入本镜的方式）只能是 ${TRANSITIONS.join(' / ')}`);
       else if (i === 0 && !['cut', 'fade'].includes(s.transition)) err('shot-transition-invalid', `${p}.transition`, '第一镜只能是 cut（直接开始）或 fade（从黑场淡入）');

@@ -14,7 +14,7 @@ import { ROOT, rel, sha256File } from '../lib/repo.mjs';
 import { parseFrames, parseTimes } from '../lib/args.mjs';
 import { planSession, openSession, closeSession, addOutput, addUsageRecord, usageData } from '../lib/session.mjs';
 import { runSteps } from '../lib/pipeline.mjs';
-import { frameCacheDir, linkOrCopy } from '../lib/cache.mjs';
+import { frameCacheDir, isCachedFrameValid, linkOrCopy } from '../lib/cache.mjs';
 import { writeContactSheet } from '../lib/deliver.mjs';
 import { imageSize } from '../lib/media.mjs';
 import { nativeStills, nativeKey, cachedStillsDevice, r3dInfo, prepare as nativePrepare } from '../lib/native-steps.mjs';
@@ -95,7 +95,7 @@ function defaultStills(ctx) {
 const tStr = (f, fps) => String(f / fps);
 
 async function renderPageFrames(ctx, frames, cacheDir) {
-  const todo = frames.filter(f => !fs.existsSync(path.join(cacheDir, `f${String(f).padStart(6, '0')}.jpg`)));
+  const todo = frames.filter(f => !isCachedFrameValid(path.join(cacheDir, `f${String(f).padStart(6, '0')}.jpg`)));
   if (!todo.length) return 0;
   const workers = Math.max(1, Math.min(ctx.opts.workers || 2, Math.ceil(todo.length / 4)));
   const chunks = Array.from({ length: workers }, () => []);
@@ -185,7 +185,7 @@ export async function runFrames(kind, opts, positionals) {
       await runSteps(ctx, [nativePrepare]);   // 原生静帧也要求 media/ 齐全；输入没变时直接跳过
       cacheKey = nativeKey(ctx);
       const cdir = frameCacheDir(ctx.outRoot, cacheKey);
-      const todo = opts.noCache ? frames : frames.filter(f => !fs.existsSync(path.join(cdir, `f${String(f).padStart(6, '0')}.${ext}`)));
+      const todo = opts.noCache ? frames : frames.filter(f => !isCachedFrameValid(path.join(cdir, `f${String(f).padStart(6, '0')}.${ext}`)));
       ctx.currentStep = 'native-stills';
       if (todo.length) { await nativeStills(ctx, todo, cdir); rendered = todo.length; }
       else ctx.nativeDevice = cachedStillsDevice(cdir);
@@ -207,7 +207,7 @@ export async function runFrames(kind, opts, positionals) {
       });
       const cdir = frameCacheDir(ctx.outRoot, cacheKey);
       if (opts.noCache) for (const f of frames) fs.rmSync(path.join(cdir, `f${String(f).padStart(6, '0')}.${ext}`), { force: true });
-      const todo = frames.filter(f => !fs.existsSync(path.join(cdir, `f${String(f).padStart(6, '0')}.${ext}`)));
+      const todo = frames.filter(f => !isCachedFrameValid(path.join(cdir, `f${String(f).padStart(6, '0')}.${ext}`)));
       ctx.currentStep = 'stills';
       const t0 = Date.now();
       if (todo.length) {

@@ -77,9 +77,14 @@ test('只改镜头 B 的 out（120 → 132）：总长、切点、事件、QA �
   // 给旧消费者的导出也跟着变（声音表的 t）
   assert.equal(legacyTimeline(after).dur, 10.5);
   assert.equal(legacyEvents(after).ev.find(x => x.id === 'hud.scan').t, 143 / 24);
-  // 只平移不改内容的镜头 C：位置无关签名不变（ripple 不让它重渲）；镜头 B 变了
-  assert.equal(shotSignature(after, 'C'), shotSignature(before, 'C'));
+  // 保守失效（Fail-Closed）：未显式声明纯局部时钟的镜头 C 平移后签名必须变化；显式声明 clock=local + randomStream=local 时才允许平移复用
+  assert.notEqual(shotSignature(after, 'C'), shotSignature(before, 'C'));
   assert.notEqual(shotSignature(after, 'B'), shotSignature(before, 'B'));
+  const localRaw = structuredClone(raw);
+  localRaw.shots[2].dependencies = { clock: 'local', randomStream: 'local' };
+  const localBefore = validateFilm(localRaw, { checkFiles: false }).film;
+  const localAfter = retime(localRaw, 'B', { out: 132 }).normalized;
+  assert.equal(shotSignature(localAfter, 'C'), shotSignature(localBefore, 'C'));
   // 镜头 C 的鲲按镜头 C 的设计帧一拍三（films/beiming-10s/src/shotC.js 的 f = fg - FSHIFT）：时钟起点跟着镜头平移
   assert.equal(after.shots[2].actorClockOrigin.kun, 12);
   assert.equal(after.shots[1].actorClockOrigin.girl, 72);
@@ -130,8 +135,12 @@ test('刻意画面与豁免帧段（qa 段）也跟着镜头走：ripple 平移�
   assert.deepEqual(short.film.qa.intentional[1], { kind: 'black', from: 90, to: 92, reason: '片尾黑场' });
   assert.deepEqual(short.film.qa.waivers[0].frames, [84, 92]);
   assert.throws(() => retime(film, 'S2', { out: 88 }), err => err.code === 'retime-conflict' && /qa\.intentional\[1\]/.test(err.message) && !/qa\.waivers/.test(err.message));
-  // 位置无关签名：只平移的 S2 签名不变（刻意画面按镜头局部帧记）
-  assert.equal(shotSignature(r.normalized, 'S2'), shotSignature(validateFilm(film, { checkFiles: false }).film, 'S2'));
+  // 保守失效（Fail-Closed）：未显式声明 clock=local 的 S2 平移后签名必须变化；显式声明后才保持位置无关
+  assert.notEqual(shotSignature(r.normalized, 'S2'), shotSignature(validateFilm(film, { checkFiles: false }).film, 'S2'));
+  const localQaFilm = structuredClone(film);
+  localQaFilm.shots[1].dependencies = { clock: 'local', randomStream: 'local' };
+  const localQaAfter = retime(localQaFilm, 'S1', { out: 60 }).normalized;
+  assert.equal(shotSignature(localQaAfter, 'S2'), shotSignature(validateFilm(localQaFilm, { checkFiles: false }).film, 'S2'));
 });
 
 test('roll 换了归属的那几帧：贴切点的刻意画面与豁免跟着切点走，整段让给另一镜或被碰到的拒绝；校验器核对写了 shot 的刻意画面在那一镜里', () => {

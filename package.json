@@ -496,6 +496,7 @@
     "engine/production/film.js",
     "engine/production/film.schema.json",
     "engine/production/flow.js",
+    "engine/production/incremental.js",
     "engine/production/io.js",
     "engine/production/profiles.json",
     "engine/production/profiles.mjs",
