@@ -1,0 +1,1 @@
+- 新增 `engine/production/asymmetric-assembler.mjs`：E2 音画非对称媒体装配编译器（Closed-GOP 无重编拼接与逐包 SHA-256 校验、Float32 PCM 精确帧界对齐与 2–5 ms 升余弦交叉淡化、切点突变检测、单遍 AAC/Opus 封装与 EBU R128 后验门禁），附真实 FFmpeg 正负测 `tests/production/asymmetric-assembler.test.mjs`，对既有作品与主流程无侵入。
