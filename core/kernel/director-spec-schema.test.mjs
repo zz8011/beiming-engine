@@ -8,8 +8,9 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import * as kernelBarrel from './index.mjs';
 import {
-  BEIMING_CUT_MODES, BEIMING_LOOK_BLEND_MODES, DIRECTOR_SPEC_SCHEMA, DIRECTOR_SPEC_SCHEMA_PATH,
-  DIRECTOR_SPEC_VERSION, GATE0_SCENARIOS, compileDirectorSpecToFilmIR, computeStoryDigest, validateDirectorSpec,
+  BEIMING_CUT_MODES, BEIMING_LOOK_BLEND_MODES, DIRECTOR_SPEC_EXTENSION_NS, DIRECTOR_SPEC_SCHEMA,
+  DIRECTOR_SPEC_SCHEMA_PATH, DIRECTOR_SPEC_VERSION, GATE0_SCENARIOS,
+  compileDirectorSpecToFilmIR, compileDirectorSpecToOtio, computeStoryDigest, validateDirectorSpec,
 } from './director-spec.mjs';
 import { CoreError } from './errors.mjs';
 import { compileFilmIR } from './film-ir.mjs';
@@ -64,6 +65,27 @@ const REPORT_PASS = {
 
 let posSamples = 0;
 let negSamples = 0;
+let wave1DopPosSamples = 0;
+let wave1DopNegSamples = 0;
+
+const WAVE1_CINE_FOCAL_LENGTHS_MM = Object.freeze([14, 16, 24, 35, 50, 85, 100, 135, 200]);
+const WAVE1_CAMERA_MOVE_IDS = Object.freeze([
+  'CM01_STEADICAM_FOLLOW', 'CM02_LAOWA_PROBE', 'CM03_WORMS_EYE_SKIM', 'CM04_SMALL_TO_GRAND',
+  'CM05_CRANE_DESCENT', 'CM06_LUXURY_ORBIT_180', 'CM07_WHIP_WIPE_OCCLUSION', 'CM08_RACK_FOCUS_MACRO',
+  'CM09_AERIAL_ORBIT_60', 'CM10_FPV_THROUGH_FLY', 'CM11_DOLLY_ZOOM_VERTIGO', 'CM12_OTS_CONVERSATION',
+  'CM13_SUBJECTIVE_POV', 'CM14_LOCKED_TIMELAPSE', 'CM15_HIGH_SPEED_SLOMO', 'CM16_TOP_DOWN_GODVIEW',
+  'T01_BOLT_SNAP_STOP', 'T02_PERIPROBE_SLIT', 'T03_KINETIC_MATCH', 'T04_SPEED_RAMP',
+  'T05_ZOOM_THROUGH', 'T06_BLUEPRINT_CUTAWAY', 'T07_MULTI_SKU_STACK', 'T08_POV_HANDS_IN',
+  'T09_RIGID_SNORRICAM', 'T10_FPV_UNDERPASS', 'T11_WHIP_OCCLUSION_V2', 'T12_SPLASH_POWDER_RIG',
+  'T13_SPLIT_SCREEN_PROOF', 'T14_CONTROLLED_MORPH', 'T15_LIGHT_TRAIL_STREAK', 'T16_HYBRID_AI_WORLD',
+]);
+const WAVE1_ANTI_GLITCH_PROFILES = Object.freeze([
+  'cleanroom_robotics', 'macro_still', 'living_bloom', 'human_expert', 'outdoor_nature', 'architecture_wide',
+]);
+const WAVE1_CUT_STYLES = Object.freeze([
+  'hard_beat', 'blitz_cut', 'match_cut', 'peak_fog_cut', 'pov_cut', 'j_cut', 'silent_boom', 'breath_dip',
+]);
+const WAVE1_GOLDEN_FIXTURE_PATH = fileURLToPath(new URL('./fixtures/positive_wave1_dop_optics.json', import.meta.url));
 
 function baseSpec(over = {}) {
   const doc = {
@@ -230,8 +252,142 @@ test('PR-E0 L2 负测：extensions[beiming.cut|beiming.look] 非法值、硬软�
   posSamples += 1;
 });
 
-test('PR-E0 样本分母守卫：正负样本均 > 0 并打印真实分母', (t) => {
-  assert.ok(posSamples >= 7, `正样本分母不足：${posSamples}`);
-  assert.ok(negSamples >= 25, `负样本分母不足：${negSamples}`);
-  t.diagnostic(`director_spec_schema_pos_samples=${posSamples} director_spec_schema_neg_samples=${negSamples}`);
+test('Wave 1B DOP Optics 正向契约：9 档定焦、32 项 camera_move_id、6 项 anti_glitch_profile、8 项 cut_style、is_still_macro 与跨仓 golden fixture', () => {
+  const opticsSchema = DIRECTOR_SPEC_SCHEMA.$defs.optics;
+  assert.equal(opticsSchema.additionalProperties, false);
+  assert.equal(opticsSchema.required, undefined, '新增 DOP 字段全部 optional，不得加入 required');
+  assert.deepEqual(opticsSchema.properties.camera_move_id.enum, [...WAVE1_CAMERA_MOVE_IDS]);
+  assert.equal(opticsSchema.properties.camera_move_id.enum.length, 32);
+  assert.deepEqual(opticsSchema.properties.anti_glitch_profile.enum, [...WAVE1_ANTI_GLITCH_PROFILES]);
+  assert.equal(opticsSchema.properties.anti_glitch_profile.enum.length, 6);
+  assert.deepEqual(opticsSchema.properties.cut_style.enum, [...WAVE1_CUT_STYLES]);
+  assert.equal(opticsSchema.properties.cut_style.enum.length, 8);
+  assert.deepEqual(opticsSchema.properties.is_still_macro, { type: 'boolean' });
+
+  // 1) 跨仓 golden fixture 端到端校验 + FilmIR / OTIO 编译保留
+  const goldenDoc = JSON.parse(readFileSync(WAVE1_GOLDEN_FIXTURE_PATH, 'utf8'));
+  const validatedGolden = validateDirectorSpec(goldenDoc);
+  const compiledGolden = compileDirectorSpecToFilmIR(goldenDoc);
+  const otioGolden = compileDirectorSpecToOtio(goldenDoc);
+  assert.equal(validatedGolden.shots.length, 3);
+  assert.equal(compiledGolden.shots.length, 3);
+  assert.equal(otioGolden.tracks.children[0].children.length, 3);
+  assert.equal(compiledGolden.shots[0].extensions[DIRECTOR_SPEC_EXTENSION_NS].optics.camera_move_id, 'CM05_CRANE_DESCENT');
+  assert.equal(compiledGolden.shots[0].extensions[DIRECTOR_SPEC_EXTENSION_NS].optics.anti_glitch_profile, 'architecture_wide');
+  assert.equal(compiledGolden.shots[0].extensions[DIRECTOR_SPEC_EXTENSION_NS].optics.is_still_macro, false);
+  assert.equal(compiledGolden.shots[0].extensions[DIRECTOR_SPEC_EXTENSION_NS].optics.cut_style, 'hard_beat');
+  assert.equal(compiledGolden.shots[1].extensions[DIRECTOR_SPEC_EXTENSION_NS].optics.is_still_macro, true);
+  assert.equal(compiledGolden.shots[2].extensions[DIRECTOR_SPEC_EXTENSION_NS].optics.is_still_macro, undefined);
+  posSamples += 1;
+  wave1DopPosSamples += 1;
+
+  // 2) 全 9 档电影定焦
+  for (const focalLengthMm of WAVE1_CINE_FOCAL_LENGTHS_MM) {
+    const doc = validateDirectorSpec(baseSpec({
+      shots: [{ shot_id: 'S001', duration_sec: 2, render_tier: 'webgpu_final', optics: { focal_length_mm: focalLengthMm } }],
+    }));
+    assert.equal(doc.shots[0].optics.focal_length_mm, focalLengthMm);
+    posSamples += 1;
+    wave1DopPosSamples += 1;
+  }
+
+  // 3) 全 32 项 camera_move_id
+  for (const moveId of WAVE1_CAMERA_MOVE_IDS) {
+    const doc = validateDirectorSpec(baseSpec({
+      shots: [{ shot_id: 'S001', duration_sec: 2, render_tier: 'webgpu_final', optics: { camera_move_id: moveId } }],
+    }));
+    assert.equal(doc.shots[0].optics.camera_move_id, moveId);
+    posSamples += 1;
+    wave1DopPosSamples += 1;
+  }
+
+  // 4) 全 6 项 anti_glitch_profile
+  for (const profile of WAVE1_ANTI_GLITCH_PROFILES) {
+    const doc = validateDirectorSpec(baseSpec({
+      shots: [{ shot_id: 'S001', duration_sec: 2, render_tier: 'webgpu_final', optics: { anti_glitch_profile: profile } }],
+    }));
+    assert.equal(doc.shots[0].optics.anti_glitch_profile, profile);
+    posSamples += 1;
+    wave1DopPosSamples += 1;
+  }
+
+  // 5) 全 8 项 cut_style
+  for (const cutStyle of WAVE1_CUT_STYLES) {
+    const doc = validateDirectorSpec(baseSpec({
+      shots: [{ shot_id: 'S001', duration_sec: 2, render_tier: 'webgpu_final', optics: { cut_style: cutStyle } }],
+    }));
+    assert.equal(doc.shots[0].optics.cut_style, cutStyle);
+    posSamples += 1;
+    wave1DopPosSamples += 1;
+  }
+
+  // 6) is_still_macro true / false / 缺省向后兼容
+  for (const flag of [true, false]) {
+    const doc = validateDirectorSpec(baseSpec({
+      shots: [{ shot_id: 'S001', duration_sec: 2, render_tier: 'webgpu_final', optics: { is_still_macro: flag } }],
+    }));
+    assert.equal(doc.shots[0].optics.is_still_macro, flag);
+    posSamples += 1;
+    wave1DopPosSamples += 1;
+  }
+  const legacyShot = validateDirectorSpec(baseSpec({
+    shots: [{ shot_id: 'S001', duration_sec: 2, render_tier: 'proxy_l1_animatic', optics: { focal_length_mm: 50, camera_move: 'dolly' } }],
+  }));
+  assert.equal(legacyShot.shots[0].optics.is_still_macro, undefined);
+  posSamples += 1;
+  wave1DopPosSamples += 1;
+});
+
+test('Wave 1B DOP Optics L2 负测：非法枚举、类型错配、顶层误放与未知字段一律 fail-closed 拒收', () => {
+  const assertDopFail = (spec, expectedPath) => {
+    assertFail(() => validateDirectorSpec(spec), 'DIRECTORSPEC_SCHEMA_INVALID', expectedPath);
+    wave1DopNegSamples += 1;
+  };
+  const withOptics = optics => baseSpec({ shots: [{ shot_id: 'S001', duration_sec: 2, render_tier: 'webgpu_final', optics }] });
+
+  // 1) 非法 camera_move_id（短前缀、拼写错误、大小写错误、空串、非字符串）
+  for (const badMove of ['CM01', 'T01', 'CM01_STEADICAM_FOLLOWS', 'cm01_steadicam_follow', 'T17_UNKNOWN', '', 123]) {
+    assertDopFail(withOptics({ camera_move_id: badMove }), '/shots/0/optics/camera_move_id');
+  }
+
+  // 2) 非法 anti_glitch_profile
+  for (const badProfile of ['unknown_profile', 'macro', 'CLEANROOM_ROBOTICS', '', null]) {
+    assertDopFail(withOptics({ anti_glitch_profile: badProfile }), '/shots/0/optics/anti_glitch_profile');
+  }
+
+  // 3) 非法 cut_style
+  for (const badCut of ['jump_cut', 'crossfade', 'HARD_BEAT', '', 42]) {
+    assertDopFail(withOptics({ cut_style: badCut }), '/shots/0/optics/cut_style');
+  }
+
+  // 4) is_still_macro 非 boolean
+  for (const badBool of ['true', 'false', 1, 0, null]) {
+    assertDopFail(withOptics({ is_still_macro: badBool }), '/shots/0/optics/is_still_macro');
+  }
+
+  // 5) 越界 focal_length_mm
+  for (const badFocal of [0, -14, 1201, '50']) {
+    assertDopFail(withOptics({ focal_length_mm: badFocal }), '/shots/0/optics/focal_length_mm');
+  }
+
+  // 6) 误把 DOP 字段放到 shot 顶层（触发 shot.additionalProperties: false）
+  for (const misplaced of [
+    { anti_glitch_profile: 'macro_still' },
+    { cut_style: 'hard_beat' },
+    { camera_move_id: 'CM01_STEADICAM_FOLLOW' },
+    { is_still_macro: true },
+  ]) {
+    assertDopFail(baseSpec({ shots: [{ shot_id: 'S001', duration_sec: 2, render_tier: 'webgpu_final', ...misplaced }] }), '/shots/0');
+  }
+
+  // 7) optics 下未知字段（触发 optics.additionalProperties: false）
+  assertDopFail(withOptics({ focal_length_mm: 50, unknown_dop_field: 'x' }), '/shots/0/optics');
+});
+
+test('PR-E0 + Wave 1B 样本分母守卫：正负样本均 > 0 并打印真实分母', (t) => {
+  assert.ok(posSamples >= 65, `正样本分母不足：${posSamples}`);
+  assert.ok(negSamples >= 55, `负样本分母不足：${negSamples}`);
+  assert.ok(wave1DopPosSamples >= 59, `Wave 1B DOP 正样本分母不足：${wave1DopPosSamples}`);
+  assert.ok(wave1DopNegSamples >= 30, `Wave 1B DOP 负样本分母不足：${wave1DopNegSamples}`);
+  t.diagnostic(`director_spec_schema_pos_samples=${posSamples} director_spec_schema_neg_samples=${negSamples} wave1_dop_optics_pos_samples=${wave1DopPosSamples} wave1_dop_optics_neg_samples=${wave1DopNegSamples}`);
 });
