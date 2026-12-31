@@ -266,6 +266,84 @@ function isBindingAt(toks, k) {
   return inParamList(toks, k) || inDestructure(toks, k);
 }
 
+// P1-C：update 体内页面时间名只有被所属 update 形参或更内层形参 / 块级局部声明遮蔽时才豁免。
+const CTRL_HEAD = new Set(['if', 'while', 'switch', 'for', 'with', 'catch', 'else', 'do', 'try', 'finally', 'return', 'typeof', 'void', 'delete', 'await', 'new', 'throw', 'yield', 'in', 'of', 'instanceof', 'case']);
+const sameLine = (clean, a, b) => !/[\r\n]/.test(clean.slice(a, b));
+// 形参表括号：箭头 / catch / 函数与方法简写；方法简写要求 `)` 与 `{` 同行，防把 `foo(a, t)\n{` 的 ASI 块误判成形参表
+function paramParenKind(toks, clean, o, c) {
+  const after = toks[c + 1], before = toks[o - 1];
+  if (after?.k === 'p' && after.v === '=>') return 'arrow';
+  if (before?.k === 'id' && before.v === 'catch') return 'catch';
+  if (after?.k !== 'p' || after.v !== '{' || before?.k !== 'id' || CTRL_HEAD.has(before.v)) return null;
+  if (before.v === 'function' || toks[o - 2]?.v === 'function' || toks[o - 3]?.v === 'function') return 'fn';
+  return sameLine(clean, toks[c].e, after.s) ? 'fn' : null;
+}
+// 形参名（解构段跳过，按未遮蔽 Fail-Closed）；复用 splitArgs 的顶层逗号切分
+const paramNames = (toks, o, c) => splitArgs(toks, o, c).map(([a, b]) => { const p = toks[a]?.v === '...' ? a + 1 : a; return toks[p]?.k === 'id' && (b - p === 1 || toks[p + 1]?.v === '=') ? toks[p].v : null; }).filter(Boolean);
+const stmtPos = (toks, k) => { let p = toks[k - 1]; if (p?.k === 'id' && p.v === 'async') p = toks[k - 2]; return !p || (p.k === 'p' && ';{}'.includes(p.v)) || (p.k === 'id' && (p.v === 'export' || p.v === 'default')); };
+function isBindToken(toks, clean, k) {   // 该 token 本身是形参 / 声明绑定名，不是读取
+  const prev = toks[k - 1], next = toks[k + 1], pv = prev?.k === 'p' ? prev.v : null;
+  if (next?.k === 'p' && next.v === '=>') return true;
+  if (prev?.k === 'id' && ['const', 'let', 'var', 'function', 'class', 'catch'].includes(prev.v)) return true;
+  if (pv !== '(' && pv !== ',' && pv !== '...') return false;
+  const o = backParen(toks, k, j => { const p = toks[j - 1]; return p?.k === 'p' && ['(', ',', '[', ':'].includes(p.v); }), c = o < 0 ? -1 : scanBalanced(toks, o);
+  return c >= k && paramParenKind(toks, clean, o, c) && (pv === '...' || (next?.k === 'p' && [',', ')', '=', '}'].includes(next.v)));
+}
+// 声明关键字 const/let/var 之后的顶层声明名（到分号为止）是否含 name 且位于 occ 之前或就是 occ
+function declHas(toks, j, occ, name) {
+  let d = 0, first = true;
+  for (let p = j + 1; p <= occ; p++) {
+    const tp = toks[p];
+    if (tp.k === 'p') {
+      if (tp.v in BRACKET_PAIR) d++;
+      else if (tp.v === ')' || tp.v === ']' || tp.v === '}') { if (!d) return false; d--; }
+      else if (!d && tp.v === ';') return false;
+      else if (!d && tp.v === ',') first = true;
+      continue;
+    }
+    if (d || !first) continue;
+    first = false;
+    const q = tp.v === '...' ? p + 1 : p;
+    if (toks[q]?.k === 'id' && toks[q].v === name) return true;
+  }
+  return false;
+}
+function isShadowedInUpdate(toks, clean, def, occ, name) {
+  if (def.paramNames.includes(name)) return true;
+  const open = def.openTok;
+  for (let j = open + 1; j < occ; j++) {   // 更内层形参（块体箭头 / 函数 / 方法 / catch）
+    const t = toks[j];
+    if (t.k === 'id' && t.v === name && toks[j + 1]?.v === '=>') {
+      const b0 = j + 2, bEnd = scanBalanced(toks, b0);
+      if (bEnd > 0 && occ >= b0 && occ < bEnd) return true;
+    }
+    if (t.k !== 'p' || t.v !== '(') continue;
+    const c = scanBalanced(toks, j), kind = c < 0 ? null : paramParenKind(toks, clean, j, c);
+    if (!kind || !paramNames(toks, j, c).includes(name)) continue;
+    const b0 = kind === 'arrow' ? c + 2 : c + 1, bEnd = scanBalanced(toks, b0);
+    if (bEnd > 0 && occ >= b0 && occ < bEnd) return true;
+  }
+  const blocks = [open];   // occ 的祖先块链（含 update 函数体）
+  for (let j = open + 1; j < occ; j++) if (toks[j].k === 'p') {
+    if (toks[j].v === '{' || toks[j].v === '${') blocks.push(j);
+    else if (toks[j].v === '}' && blocks.length > 1) blocks.pop();
+  }
+  for (const b of blocks) {
+    let depth = 0;
+    for (let j = b + 1; j < occ; j++) {
+      const t = toks[j];
+      if (t.k === 'p') { if (t.v in BRACKET_PAIR) depth++; else if (t.v === ')' || t.v === ']' || t.v === '}') depth--; continue; }
+      if (depth) continue;
+      if ((t.v === 'const' || t.v === 'let' || t.v === 'var') && declHas(toks, j, occ, name)) return true;
+      if ((t.v === 'function' || t.v === 'class') && stmtPos(toks, j)) {
+        const q = toks[j + 1]?.v === '*' ? j + 2 : j + 1;
+        if (toks[q]?.k === 'id' && toks[q].v === name) return true;
+      }
+    }
+  }
+  return false;
+}
+
 const SHADER_TIME_RE = /\buTime\.value\s*=\s*[$_]?t(?![\w$])/g;
 
 // collectShotSources 把入口文件与一层 import 分开传；入口或 import 里出现这个内部边界标记就拒证，不许伪造边界
@@ -274,8 +352,8 @@ export const SHOT_SOURCE_FILE_MARK = '/* shot-source-file */';
 /**
  * 镜头时钟证明（只加条件不放宽，入参是 { entry, imports } 或单字符串整段当入口）：uTime 绑 t 的赋值都在某个 update 函数体内；
  * 入口只调一次 pageTiming 并绑成 timing，只有一处 `const { … } = timing.at(<纯标识符>)` 解构且键只能是 shot / localFrame / clockT / local（可重命名，不许 rest / 计算键 / 默认值 / 未知键）；
- * timing 只许读 fps / width / height、那一处解构里调 at、或作单向只写 sink 的值（Object.assign(window, { …, TIMELINE: timing, … }) 或 window.TIMELINE = timing），入口与 import 里不许读 TIMELINE（含字符串 / 模板键）；
- * localFrame / clockT 解构外不得出现在绑定位置；页面时间名（timing.at 的入参）只能交给 timing.at 或当函数形参；update 只以「接收者.update(…, clockT, …)」出现，其他实参不含页面时间名。词法管不到的：Date.now() 这类同值别的时间源；import 里的 update 调用不算调用点。
+ * timing 只许读 fps / width / height、那一处解构里调 at、或作单向只写 sink 的值（Object.assign(window, { …, TIMELINE: timing, … }) 或 window.TIMELINE = timing，且必须是返回值未被消费的独立表达式语句），入口与 import 里不许读 TIMELINE（含字符串 / 模板键；window[...] 动态键无法静态证明非 TIMELINE 时拒证）；
+ * localFrame / clockT 解构外不得出现在绑定位置；页面时间名（timing.at 的入参）只能交给 timing.at 或当函数形参；update 只以「接收者.update(…, clockT, …)」出现，其他实参不含页面时间名；update 体内引用页面时间名须被所属 update 形参或更内层形参 / 块级局部声明遮蔽。词法管不到的：Date.now() 这类同值别的时间源；import 里的 update 调用不算调用点。
  */
 const proofMemo = new Map();
 export function proveShotLocalClock(input) {
@@ -303,7 +381,7 @@ function proveUncached(input) {
     if (params.some(p => !IDENT_RE.test(p))) return fail('unparsed-update');
     const openTok = fullToks.findIndex(t => t.k === 'p' && t.s === d.end - 1 && t.v === '{'), closeTok = openTok < 0 ? -1 : scanBalanced(fullToks, openTok);
     if (closeTok < 0) return fail('unbalanced-source');
-    defs.push({ ...d, clocks: (params.length === 1 ? params : [params[1], ...(GLOBAL_TIME_PARAM_RE.test(params[0]) ? [params[0]] : [])]).filter(p => params.length > 1 || GLOBAL_TIME_PARAM_RE.test(p)), body: [fullToks[openTok].s, fullToks[closeTok].e] });
+    defs.push({ ...d, paramNames: params, openTok, closeTok, clocks: (params.length === 1 ? params : [params[1], ...(GLOBAL_TIME_PARAM_RE.test(params[0]) ? [params[0]] : [])]).filter(p => params.length > 1 || GLOBAL_TIME_PARAM_RE.test(p)), body: [fullToks[openTok].s, fullToks[closeTok].e] });
   }
   if (!defs.length) return fail('unparsed-update');
   for (const m of fullClean.matchAll(SHADER_TIME_RE)) {
@@ -340,18 +418,26 @@ function proveUncached(input) {
     else return fail('timing.at() destructure may only bind shot, localFrame, clockT, local');
   }
   if (keys.some(x => !KEYS.includes(x)) || !keys.includes('localFrame') || !keys.includes('clockT')) return fail('timing.at() destructure does not bind localFrame and clockT (allowed keys: shot, localFrame, clockT, local)');
-  // 单向只写 sink：Object.assign(window, { …, TIMELINE: timing, … }) 或 window.TIMELINE = timing；别处的 TIMELINE 一律算读
+  // 单向只写 sink：Object.assign(window, { …, TIMELINE: timing, … }) 或 window.TIMELINE = timing；
+  // 表达式结果必须未被任何方式消费（独立表达式语句），否则赋值返回值可被赋值 / 传参 / 返回 / 成员访问继续使用。别处的 TIMELINE 一律算读。
   const sinkTiming = new Set(), sinkKey = new Set();
+  const stmtStart = k => { const p = toks[k - 1]; return !p || (p.k === 'p' && ';{}'.includes(p.v)); };
+  const stmtEnd = k => { const n = toks[k + 1]; return !n || (n.k === 'p' && ';}'.includes(n.v)); };
+  const CONSUMED = 'TIMELINE export must be a standalone statement whose value is unused';
   for (let k = 0; k < toks.length; k++) {
     if (toks[k].k !== 'id') continue;
-    if (toks[k].v === 'window' && toks[k + 1]?.v === '.' && toks[k + 2]?.k === 'id' && toks[k + 2].v === 'TIMELINE' && toks[k + 3]?.v === '=' && toks[k + 4]?.k === 'id' && toks[k + 4].v === 'timing') { sinkKey.add(k + 2); sinkTiming.add(k + 4); }
+    if (toks[k].v === 'window' && toks[k + 1]?.v === '.' && toks[k + 2]?.k === 'id' && toks[k + 2].v === 'TIMELINE' && toks[k + 3]?.v === '=' && toks[k + 4]?.k === 'id' && toks[k + 4].v === 'timing') {
+      if (!stmtStart(k) || !stmtEnd(k + 4)) return fail(CONSUMED);
+      sinkKey.add(k + 2); sinkTiming.add(k + 4);
+    }
     if (toks[k].v !== 'Object' || toks[k + 1]?.v !== '.' || toks[k + 2]?.v !== 'assign' || toks[k + 3]?.v !== '(') continue;
     const close = scanBalanced(toks, k + 3), args = close < 0 ? [] : splitArgs(toks, k + 3, close);
     if (args.length < 2 || args[0][1] - args[0][0] !== 1 || toks[args[0][0]].v !== 'window') continue;
+    const hits = [];
     for (let m = 1; m < args.length; m++) {
       const [s, e] = args[m];
       if (e - s < 2 || toks[s].v !== '{' || scanBalanced(toks, s) !== e - 1) continue;
-      const take = (a, b) => { if (b - a === 3 && toks[a].v === 'TIMELINE' && toks[a + 1].v === ':' && toks[a + 2].v === 'timing') { sinkKey.add(a); sinkTiming.add(a + 2); } };
+      const take = (a, b) => { if (b - a === 3 && toks[a].v === 'TIMELINE' && toks[a + 1].v === ':' && toks[a + 2].v === 'timing') hits.push([a, a + 2]); };
       let depth = 0, ks = s + 1;
       for (let j = s + 1; j < e - 1; j++) {
         const tj = toks[j];
@@ -362,13 +448,23 @@ function proveUncached(input) {
       }
       take(ks, e - 1);
     }
+    if (!hits.length) continue;
+    if (close < 0 || !stmtStart(k) || !stmtEnd(close)) return fail(CONSUMED);
+    for (const [a, b] of hits) { sinkKey.add(a); sinkTiming.add(b); }
   }
-  const tlName = t => (t.k === 'id' && t.v === 'TIMELINE') || (t.k === 'str' && t.v.slice(1, -1) === 'TIMELINE') || (t.k === 'tpl' && t.v === '`TIMELINE`');
-for (let k = 0; k < toks.length; k++) {
-    if (toks[k].k === 'id' && toks[k].v === 'TIMELINE' && !sinkKey.has(k)) return fail('TIMELINE is read; only a write-only window.TIMELINE export is allowed');
-    if (toks[k].k !== 'id' && tlName(toks[k])) return fail('TIMELINE is read via a string key');
+  // 模板键：扫描器把无插值模板文本产出为 tpl 文本 token、结束反引号另为一个 tpl token；window[...] 动态键无法静态证明非 TIMELINE 即拒证
+  const tlName = t => (t.k === 'id' && t.v === 'TIMELINE') || (t.k === 'str' && t.v.slice(1, -1) === 'TIMELINE') || (t.k === 'tpl' && t.v === 'TIMELINE');
+  const winKey = (all, k) => {
+    if (all[k].k !== 'id' || all[k].v !== 'window' || all[k + 1]?.v !== '[') return false;
+    const c = scanBalanced(all, k + 1), key = c < 0 ? null : all.slice(k + 2, c);
+    return !key || !((key.length === 1 && key[0].k === 'str') || (key.length === 2 && key[0].k === 'tpl' && key[1].k === 'tpl' && key[1].v === '`'));
+  };
+  for (let k = 0; k < fullToks.length; k++) {
+    const t = fullToks[k], imported = t.s >= entrySrc.length;
+    if (t.k === 'id' && t.v === 'TIMELINE' && (imported || !sinkKey.has(k))) return fail(imported ? 'TIMELINE is read in an imported module' : 'TIMELINE is read; only a write-only window.TIMELINE export is allowed');
+    if (t.k !== 'id' && tlName(t)) return fail(imported ? 'TIMELINE is read in an imported module' : 'TIMELINE is read via a string key');
+    if (winKey(fullToks, k)) return fail(imported ? 'window[...] computed key cannot be proven not TIMELINE in an imported module' : 'window[...] computed key cannot be proven not TIMELINE');
   }
-  if (fullToks.some(t => t.s >= entrySrc.length && tlName(t))) return fail('TIMELINE is read in an imported module');
   // timing：绑定处、唯一解构调用、单向 sink 之外只许读 fps / width / height；localFrame / clockT 解构外不得被重新绑定
   for (let k = 0; k < toks.length; k++) {
     const t = toks[k];
@@ -398,7 +494,16 @@ for (let k = 0; k < toks.length; k++) {
   if (!callSites) return fail('no update() call site');
   const paramLists = [...page.matchAll(/\bfunction\s+[\w$]+\s*(\([^()]*\))|(\([^()]*\)|[A-Za-z_$][\w$]*)\s*=>/g)].map(m => { const a = m.index + m[0].indexOf(m[1] ?? m[2]); return [a + (m[1] ? 1 : 0), a + (m[1] ?? m[2]).length]; });
   for (const m of page.matchAll(new RegExp(`(?<![\\w$.])(${[...roots].map(escapeRe).join('|')})(?![\\w$])`, 'g'))) {
-    if (defs.some(d => m.index > d.body[0] && m.index < d.body[1])) continue;   // update 函数体里读的是它的时钟形参，由 uTime / 时钟实参规则管
+    const owner = defs.find(d => m.index > d.body[0] && m.index < d.body[1]);
+    if (owner) {   // update 体内：只有确实被所属 update 形参或更内层形参 / 块级局部声明遮蔽时才豁免
+      const kTok = fullToks.findIndex(t => t.s === m.index), tok = kTok < 0 ? null : fullToks[kTok];
+      if (!tok || tok.k !== 'id' || tok.v !== m[1]) continue;   // 字面量 / 模板文本里的同名不是标识符引用
+      const prev = fullToks[kTok - 1], next = fullToks[kTok + 1];
+      if (prev?.k === 'p' && (prev.v === '{' || prev.v === ',') && next?.k === 'p' && next.v === ':') continue;   // 对象键
+      if (isBindToken(fullToks, fullClean, kTok)) continue;
+      if (isShadowedInUpdate(fullToks, fullClean, owner, kTok, m[1])) continue;
+      return fail(`page time '${m[1]}' is read inside update() without a shadowing binding`);
+    }
     const list = paramLists.find(([a, b]) => m.index >= a && m.index < b), before = page.slice(0, m.index), after = page.slice(m.index + m[1].length);
     const ok = (/^\s*:/.test(after) && /[{,]\s*$/.test(before)) || (list ? !page.slice(list[0], m.index).includes('=') : atCalls.some(c => m.index > c.index && m.index < c.index + c[0].length));
     if (!ok) return fail(`page time '${m[1]}' escapes timing.at() and parameter lists`);
