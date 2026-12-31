@@ -1,7 +1,9 @@
 {
+  "ok": true,
   "experiment": "E1-incremental-compilation-and-four-weight-benchmark",
-  "generatedAt": "2026-12-31T08:57:40.177Z",
-  "gitHead": "abf24f5070e02341df8a10cd9e02ba2a74befee5",
+  "generatedAt": "2026-12-31T10:09:52.185Z",
+  "gitHead": "e6258a48b44fed5438dc699a8199e99b01c6cabe",
+  "gitDirty": false,
   "host": {
     "platform": "linux",
     "arch": "x64",
@@ -13,17 +15,19 @@
     "roundsPerEdit": 5,
     "filmsCount": 4,
     "editsCount": 30,
-    "measurementNote": "依赖分析、保守失效计划、局部文字叠加层首次可审延迟与无损帧 SHA-256 逐位一致为本机 CPU 真实实测；GPU 秒与交付成本基于各片真实帧数与显式校准单帧算力系数计算（明示口径，不冒充 5090 真机渲染计时）。"
+    "localTextBufferSpec": "64x36 RGBA 合成帧缓冲基准（CPU 叠加层像素重合成 + SHA-256 校验，不含 1080p 真实浏览器光栅与编码）",
+    "ci95Note": "两尾 95% 置信区间（t=2.776, df=4），时间下界按非负物理域截断于 0 ms。",
+    "measurementNote": "依赖分析、保守失效计划、局部文字叠加层首次可审延迟（64×36 RGBA 合成帧缓冲基准）与无损帧 SHA-256 逐位一致为本机 CPU 真实实测；GPU 秒与交付成本基于各片真实帧数与显式校准单帧算力系数计算（明示口径，不冒充 5090 真机渲染计时）。"
   },
   "correctness": {
     "totalBitExactChecks": 240,
     "totalBitExactMatches": 240,
     "totalHardConstraintDiffs": 0,
     "groupCSilentDirtyHits": 0,
-    "legacyUnsafeSilentDirtyHits": 60,
-    "localTextOverlayP95Ms": 4.4271,
+    "legacyUnsafeSilentDirtyHits": 62,
+    "localTextOverlayP95Ms": 6.2487,
     "localTextSamples": 50,
-    "cacheMaintenanceOverheadPctOfSavedCompute": 0.000802
+    "cacheMaintenanceOverheadPctOfSavedCompute": 0.00099
   },
   "fourWeights": {
     "perFilmEqual": {
@@ -59,8 +63,8 @@
     },
     "perEditEvent": {
       "denominator": "30 edits",
-      "mean_C_vs_A": 173.776,
-      "mean_C_vs_B": 172.476,
+      "mean_C_vs_A": 173.515,
+      "mean_C_vs_B": 172.217,
       "median_C_vs_A": 8.05,
       "median_C_vs_B": 8.01
     },
@@ -68,7 +72,7 @@
       "denominator": "7201.34s baseline GPU-sec",
       "sumGpuA": 7201.34,
       "sumGpuB": 7148.84,
-      "sumGpuC": 2121.79,
+      "sumGpuC": 2121.8,
       "C_vs_A": 3.394,
       "C_vs_B": 3.369
     },
@@ -82,6 +86,7 @@
     }
   },
   "gates": {
+    "nonEmptySample": true,
     "hardConstraintDiffsZero": true,
     "bitExactLossless": true,
     "zeroSilentDirtyHitsC": true,
@@ -90,10 +95,13 @@
     "speedupVsB_ge_3x_eventMean": true,
     "speedupVsB_ge_3x_gpuWeighted": true,
     "localTextP95_le_2s": true,
+    "stopLoss_emptySample": false,
     "stopLoss_anyDirtyHit": false,
     "stopLoss_vsB_lt_1_5x_gpuWeighted": false,
     "stopLoss_maintOverhead_gt_30pct": false
   },
+  "stopLossTriggered": false,
+  "stopLossReasons": [],
   "overallVerdict": "PARTIAL_PASS_NEEDS_LOCAL_CLOCK_MIGRATION",
   "edits": [
     {
@@ -121,37 +129,37 @@
       },
       "timing": {
         "analysisMs": {
-          "median": 1.9075,
-          "p95": 10.249,
+          "median": 6.1168,
+          "p95": 11.7847,
           "ci95": {
-            "mean": 4.0486,
-            "lo": -0.4486,
-            "hi": 8.5459
+            "mean": 6.0056,
+            "lo": 1.4555,
+            "hi": 10.5556
           }
         },
         "overlayFirstReviewMs": {
-          "median": 2.0033,
-          "p95": 10.5592,
+          "median": 6.2487,
+          "p95": 12.0983,
           "ci95": {
-            "mean": 4.1685,
-            "lo": -0.4621,
-            "hi": 8.7991
+            "mean": 6.1468,
+            "lo": 1.4758,
+            "hi": 10.8179
           }
         }
       },
       "gpuSec": {
         "A": 355.0304,
         "B": 353.2804,
-        "C": 0.5399
+        "C": 0.5441
       },
       "costUsd": {
         "A": 0.213018,
         "B": 0.211968,
-        "C": 0.000324
+        "C": 0.000326
       },
       "speedup": {
-        "C_vs_A": 657.576,
-        "C_vs_B": 654.335
+        "C_vs_A": 652.489,
+        "C_vs_B": 649.273
       }
     },
     {
@@ -179,28 +187,28 @@
       },
       "timing": {
         "analysisMs": {
-          "median": 2.1486,
-          "p95": 2.1848,
+          "median": 2.5178,
+          "p95": 4.7654,
           "ci95": {
-            "mean": 2.0683,
-            "lo": 1.8605,
-            "hi": 2.2761
+            "mean": 2.9708,
+            "lo": 1.7203,
+            "hi": 4.2213
           }
         },
         "overlayFirstReviewMs": {
-          "median": 2.1839,
-          "p95": 2.2276,
+          "median": 2.5693,
+          "p95": 4.8443,
           "ci95": {
-            "mean": 2.1106,
-            "lo": 1.8993,
-            "hi": 2.322
+            "mean": 3.0253,
+            "lo": 1.7572,
+            "hi": 4.2933
           }
         }
       },
       "gpuSec": {
         "A": 355.0304,
         "B": 353.2804,
-        "C": 0.5977
+        "C": 0.5981
       },
       "costUsd": {
         "A": 0.213018,
@@ -208,8 +216,8 @@
         "C": 0.000359
       },
       "speedup": {
-        "C_vs_A": 593.946,
-        "C_vs_B": 591.018
+        "C_vs_A": 593.579,
+        "C_vs_B": 590.654
       }
     },
     {
@@ -237,28 +245,28 @@
       },
       "timing": {
         "analysisMs": {
-          "median": 2.0707,
-          "p95": 2.916,
+          "median": 2.5201,
+          "p95": 2.6961,
           "ci95": {
-            "mean": 2.3462,
-            "lo": 1.7458,
-            "hi": 2.9465
+            "mean": 2.5056,
+            "lo": 2.3313,
+            "hi": 2.6799
           }
         },
         "overlayFirstReviewMs": {
-          "median": 2.1117,
-          "p95": 2.9552,
+          "median": 2.556,
+          "p95": 2.7316,
           "ci95": {
-            "mean": 2.3835,
-            "lo": 1.7731,
-            "hi": 2.9938
+            "mean": 2.5375,
+            "lo": 2.3581,
+            "hi": 2.7169
           }
         }
       },
       "gpuSec": {
         "A": 355.0304,
         "B": 353.2804,
-        "C": 0.5977
+        "C": 0.5981
       },
       "costUsd": {
         "A": 0.213018,
@@ -266,8 +274,8 @@
         "C": 0.000359
       },
       "speedup": {
-        "C_vs_A": 594.023,
-        "C_vs_B": 591.095
+        "C_vs_A": 593.577,
+        "C_vs_B": 590.651
       }
     },
     {
@@ -295,28 +303,28 @@
       },
       "timing": {
         "analysisMs": {
-          "median": 1.8785,
-          "p95": 3.0924,
+          "median": 2.2042,
+          "p95": 2.5468,
           "ci95": {
-            "mean": 2.0719,
-            "lo": 1.3491,
-            "hi": 2.7947
+            "mean": 2.2486,
+            "lo": 1.9918,
+            "hi": 2.5054
           }
         },
         "overlayFirstReviewMs": {
-          "median": 1.9013,
-          "p95": 3.126,
+          "median": 2.2282,
+          "p95": 2.5801,
           "ci95": {
-            "mean": 2.0962,
-            "lo": 1.3662,
-            "hi": 2.8261
+            "mean": 2.274,
+            "lo": 2.011,
+            "hi": 2.5369
           }
         }
       },
       "gpuSec": {
         "A": 355.0304,
         "B": 353.2804,
-        "C": 0.5399
+        "C": 0.5402
       },
       "costUsd": {
         "A": 0.213018,
@@ -324,8 +332,8 @@
         "C": 0.000324
       },
       "speedup": {
-        "C_vs_A": 657.612,
-        "C_vs_B": 654.37
+        "C_vs_A": 657.215,
+        "C_vs_B": 653.976
       }
     },
     {
@@ -353,28 +361,28 @@
       },
       "timing": {
         "analysisMs": {
-          "median": 2.1617,
-          "p95": 2.4835,
+          "median": 2.0275,
+          "p95": 2.0391,
           "ci95": {
-            "mean": 2.0835,
-            "lo": 1.6986,
-            "hi": 2.4683
+            "mean": 2.0133,
+            "lo": 1.974,
+            "hi": 2.0526
           }
         },
         "overlayFirstReviewMs": {
-          "median": 2.2127,
-          "p95": 2.5263,
+          "median": 2.0742,
+          "p95": 2.0934,
           "ci95": {
-            "mean": 2.1366,
-            "lo": 1.7569,
-            "hi": 2.5163
+            "mean": 2.0568,
+            "lo": 2.0116,
+            "hi": 2.102
           }
         }
       },
       "gpuSec": {
         "A": 351.056,
         "B": 349.306,
-        "C": 0.6362
+        "C": 0.636
       },
       "costUsd": {
         "A": 0.210634,
@@ -382,8 +390,8 @@
         "C": 0.000382
       },
       "speedup": {
-        "C_vs_A": 551.835,
-        "C_vs_B": 549.084
+        "C_vs_A": 551.951,
+        "C_vs_B": 549.199
       }
     },
     {
@@ -411,28 +419,28 @@
       },
       "timing": {
         "analysisMs": {
-          "median": 1.8128,
-          "p95": 2.1494,
+          "median": 2.087,
+          "p95": 2.4016,
           "ci95": {
-            "mean": 1.8371,
-            "lo": 1.5981,
-            "hi": 2.0761
+            "mean": 2.1614,
+            "lo": 1.955,
+            "hi": 2.3679
           }
         },
         "overlayFirstReviewMs": {
-          "median": 1.8339,
-          "p95": 2.1784,
+          "median": 2.1118,
+          "p95": 2.4359,
           "ci95": {
-            "mean": 1.8585,
-            "lo": 1.6138,
-            "hi": 2.1032
+            "mean": 2.1876,
+            "lo": 1.976,
+            "hi": 2.3991
           }
         }
       },
       "gpuSec": {
         "A": 351.056,
         "B": 349.306,
-        "C": 0.4822
+        "C": 0.4825
       },
       "costUsd": {
         "A": 0.210634,
@@ -440,8 +448,8 @@
         "C": 0.000289
       },
       "speedup": {
-        "C_vs_A": 728.01,
-        "C_vs_B": 724.381
+        "C_vs_A": 727.597,
+        "C_vs_B": 723.97
       }
     },
     {
@@ -469,28 +477,28 @@
       },
       "timing": {
         "analysisMs": {
-          "median": 1.8133,
-          "p95": 2.0269,
+          "median": 2.0193,
+          "p95": 2.2384,
           "ci95": {
-            "mean": 1.8536,
-            "lo": 1.6775,
-            "hi": 2.0296
+            "mean": 2.0341,
+            "lo": 1.852,
+            "hi": 2.2162
           }
         },
         "overlayFirstReviewMs": {
-          "median": 1.8323,
-          "p95": 2.0515,
+          "median": 2.0394,
+          "p95": 2.2599,
           "ci95": {
-            "mean": 1.8741,
-            "lo": 1.6945,
-            "hi": 2.0536
+            "mean": 2.0554,
+            "lo": 1.8715,
+            "hi": 2.2393
           }
         }
       },
       "gpuSec": {
         "A": 351.056,
         "B": 349.306,
-        "C": 0.5206
+        "C": 0.5208
       },
       "costUsd": {
         "A": 0.210634,
@@ -498,8 +506,8 @@
         "C": 0.000312
       },
       "speedup": {
-        "C_vs_A": 674.312,
-        "C_vs_B": 670.951
+        "C_vs_A": 674.046,
+        "C_vs_B": 670.686
       }
     },
     {
@@ -527,37 +535,37 @@
       },
       "timing": {
         "analysisMs": {
-          "median": 1.7977,
-          "p95": 1.9537,
+          "median": 2.8561,
+          "p95": 3.8545,
           "ci95": {
-            "mean": 1.7854,
-            "lo": 1.6482,
-            "hi": 1.9227
+            "mean": 2.9696,
+            "lo": 2.2944,
+            "hi": 3.6449
           }
         },
         "overlayFirstReviewMs": {
-          "median": 1.8169,
-          "p95": 1.9777,
+          "median": 2.8805,
+          "p95": 3.9458,
           "ci95": {
-            "mean": 1.8051,
-            "lo": 1.6651,
-            "hi": 1.9451
+            "mean": 3.0369,
+            "lo": 2.3589,
+            "hi": 3.7149
           }
         }
       },
       "gpuSec": {
         "A": 351.056,
         "B": 349.306,
-        "C": 0.5974
+        "C": 0.5985
       },
       "costUsd": {
         "A": 0.210634,
         "B": 0.209584,
-        "C": 0.000358
+        "C": 0.000359
       },
       "speedup": {
-        "C_vs_A": 587.642,
-        "C_vs_B": 584.713
+        "C_vs_A": 586.603,
+        "C_vs_B": 583.679
       }
     },
     {
@@ -585,37 +593,37 @@
       },
       "timing": {
         "analysisMs": {
-          "median": 0.9175,
-          "p95": 7.9042,
+          "median": 0.4561,
+          "p95": 5.4582,
           "ci95": {
-            "mean": 2.1778,
-            "lo": -1.8025,
-            "hi": 6.1581
+            "mean": 1.4518,
+            "lo": 0,
+            "hi": 4.2324
           }
         },
         "overlayFirstReviewMs": {
-          "median": 0.9639,
-          "p95": 7.9792,
+          "median": 0.4983,
+          "p95": 5.5282,
           "ci95": {
-            "mean": 2.2331,
-            "lo": -1.7615,
-            "hi": 6.2277
+            "mean": 1.496,
+            "lo": 0,
+            "hi": 4.2946
           }
         }
       },
       "gpuSec": {
         "A": 17.72,
         "B": 15.97,
-        "C": 0.3109
+        "C": 0.3105
       },
       "costUsd": {
         "A": 0.010632,
         "B": 0.009582,
-        "C": 0.000187
+        "C": 0.000186
       },
       "speedup": {
-        "C_vs_A": 56.993,
-        "C_vs_B": 51.364
+        "C_vs_A": 57.077,
+        "C_vs_B": 51.44
       }
     },
     {
@@ -643,21 +651,21 @@
       },
       "timing": {
         "analysisMs": {
-          "median": 0.0901,
-          "p95": 0.3295,
+          "median": 0.0627,
+          "p95": 0.111,
           "ci95": {
-            "mean": 0.1424,
-            "lo": 0.0093,
-            "hi": 0.2755
+            "mean": 0.0721,
+            "lo": 0.0449,
+            "hi": 0.0993
           }
         },
         "overlayFirstReviewMs": {
-          "median": 0.1149,
-          "p95": 0.3622,
+          "median": 0.0847,
+          "p95": 0.1398,
           "ci95": {
-            "mean": 0.1686,
-            "lo": 0.0303,
-            "hi": 0.3069
+            "mean": 0.0958,
+            "lo": 0.0648,
+            "hi": 0.1267
           }
         }
       },
@@ -672,8 +680,8 @@
         "C": 0.00018
       },
       "speedup": {
-        "C_vs_A": 23.596,
-        "C_vs_B": 17.772
+        "C_vs_A": 23.598,
+        "C_vs_B": 17.774
       }
     },
     {
@@ -701,12 +709,12 @@
       },
       "timing": {
         "analysisMs": {
-          "median": 1.9304,
-          "p95": 2.3638,
+          "median": 2.1018,
+          "p95": 2.5465,
           "ci95": {
-            "mean": 2.0024,
-            "lo": 1.7088,
-            "hi": 2.296
+            "mean": 2.2191,
+            "lo": 1.8611,
+            "hi": 2.5772
           }
         },
         "overlayFirstReviewMs": null
@@ -714,7 +722,7 @@
       "gpuSec": {
         "A": 355.0304,
         "B": 353.2804,
-        "C": 32.9399
+        "C": 32.9401
       },
       "costUsd": {
         "A": 0.213018,
@@ -751,12 +759,12 @@
       },
       "timing": {
         "analysisMs": {
-          "median": 1.8403,
-          "p95": 1.9399,
+          "median": 2.1019,
+          "p95": 2.2808,
           "ci95": {
-            "mean": 1.8163,
-            "lo": 1.6839,
-            "hi": 1.9487
+            "mean": 2.0718,
+            "lo": 1.86,
+            "hi": 2.2837
           }
         },
         "overlayFirstReviewMs": null
@@ -764,12 +772,12 @@
       "gpuSec": {
         "A": 351.056,
         "B": 349.306,
-        "C": 23.5222
+        "C": 23.5225
       },
       "costUsd": {
         "A": 0.210634,
         "B": 0.209584,
-        "C": 0.014113
+        "C": 0.014114
       },
       "speedup": {
         "C_vs_A": 14.924,
@@ -801,12 +809,12 @@
       },
       "timing": {
         "analysisMs": {
-          "median": 0.5394,
-          "p95": 0.7038,
+          "median": 0.4184,
+          "p95": 0.7035,
           "ci95": {
-            "mean": 0.5838,
-            "lo": 0.4863,
-            "hi": 0.6813
+            "mean": 0.4938,
+            "lo": 0.3354,
+            "hi": 0.6523
           }
         },
         "overlayFirstReviewMs": null
@@ -814,7 +822,7 @@
       "gpuSec": {
         "A": 17.72,
         "B": 15.97,
-        "C": 3.3945
+        "C": 3.3944
       },
       "costUsd": {
         "A": 0.010632,
@@ -851,12 +859,12 @@
       },
       "timing": {
         "analysisMs": {
-          "median": 0.0786,
-          "p95": 0.1058,
+          "median": 0.0756,
+          "p95": 0.0907,
           "ci95": {
-            "mean": 0.0836,
-            "lo": 0.0678,
-            "hi": 0.0994
+            "mean": 0.0741,
+            "lo": 0.0595,
+            "hi": 0.0886
           }
         },
         "overlayFirstReviewMs": null
@@ -901,12 +909,12 @@
       },
       "timing": {
         "analysisMs": {
-          "median": 1.6702,
-          "p95": 1.8441,
+          "median": 1.97,
+          "p95": 2.1709,
           "ci95": {
-            "mean": 1.6893,
-            "lo": 1.5501,
-            "hi": 1.8286
+            "mean": 1.9885,
+            "lo": 1.848,
+            "hi": 2.1289
           }
         },
         "overlayFirstReviewMs": null
@@ -914,12 +922,12 @@
       "gpuSec": {
         "A": 355.0304,
         "B": 353.2804,
-        "C": 39.4773
+        "C": 39.4776
       },
       "costUsd": {
         "A": 0.213018,
         "B": 0.211968,
-        "C": 0.023686
+        "C": 0.023687
       },
       "speedup": {
         "C_vs_A": 8.993,
@@ -951,12 +959,12 @@
       },
       "timing": {
         "analysisMs": {
-          "median": 1.8565,
-          "p95": 2.1771,
+          "median": 1.9493,
+          "p95": 2.1479,
           "ci95": {
-            "mean": 1.881,
-            "lo": 1.5353,
-            "hi": 2.2267
+            "mean": 1.969,
+            "lo": 1.8368,
+            "hi": 2.1013
           }
         },
         "overlayFirstReviewMs": null
@@ -1001,12 +1009,12 @@
       },
       "timing": {
         "analysisMs": {
-          "median": 1.7285,
-          "p95": 2.7485,
+          "median": 2.1196,
+          "p95": 2.3054,
           "ci95": {
-            "mean": 2.0183,
-            "lo": 1.4342,
-            "hi": 2.6024
+            "mean": 2.0814,
+            "lo": 1.8361,
+            "hi": 2.3267
           }
         },
         "overlayFirstReviewMs": null
@@ -1014,7 +1022,7 @@
       "gpuSec": {
         "A": 351.056,
         "B": 349.306,
-        "C": 48.7317
+        "C": 48.7321
       },
       "costUsd": {
         "A": 0.210634,
@@ -1051,12 +1059,12 @@
       },
       "timing": {
         "analysisMs": {
-          "median": 0.0748,
-          "p95": 0.1035,
+          "median": 0.0602,
+          "p95": 0.0899,
           "ci95": {
-            "mean": 0.0808,
-            "lo": 0.065,
-            "hi": 0.0966
+            "mean": 0.0661,
+            "lo": 0.0494,
+            "hi": 0.0827
           }
         },
         "overlayFirstReviewMs": null
@@ -1101,12 +1109,12 @@
       },
       "timing": {
         "analysisMs": {
-          "median": 1.6286,
-          "p95": 2.0458,
+          "median": 2.0482,
+          "p95": 2.102,
           "ci95": {
-            "mean": 1.7429,
-            "lo": 1.5047,
-            "hi": 1.9811
+            "mean": 2.0116,
+            "lo": 1.911,
+            "hi": 2.1121
           }
         },
         "overlayFirstReviewMs": null
@@ -1114,7 +1122,7 @@
       "gpuSec": {
         "A": 355.0304,
         "B": 353.2804,
-        "C": 353.282
+        "C": 353.2824
       },
       "costUsd": {
         "A": 0.213018,
@@ -1151,12 +1159,12 @@
       },
       "timing": {
         "analysisMs": {
-          "median": 1.7304,
-          "p95": 1.9622,
+          "median": 1.9396,
+          "p95": 2.2385,
           "ci95": {
-            "mean": 1.7866,
-            "lo": 1.6291,
-            "hi": 1.9441
+            "mean": 1.9957,
+            "lo": 1.8051,
+            "hi": 2.1864
           }
         },
         "overlayFirstReviewMs": null
@@ -1164,7 +1172,7 @@
       "gpuSec": {
         "A": 351.056,
         "B": 349.306,
-        "C": 349.3077
+        "C": 349.3079
       },
       "costUsd": {
         "A": 0.210634,
@@ -1201,12 +1209,12 @@
       },
       "timing": {
         "analysisMs": {
-          "median": 0.5176,
-          "p95": 0.6242,
+          "median": 0.4098,
+          "p95": 0.6182,
           "ci95": {
-            "mean": 0.5408,
-            "lo": 0.4824,
-            "hi": 0.5991
+            "mean": 0.4661,
+            "lo": 0.3499,
+            "hi": 0.5824
           }
         },
         "overlayFirstReviewMs": null
@@ -1214,7 +1222,7 @@
       "gpuSec": {
         "A": 17.72,
         "B": 15.97,
-        "C": 15.9705
+        "C": 15.9704
       },
       "costUsd": {
         "A": 0.010632,
@@ -1251,12 +1259,12 @@
       },
       "timing": {
         "analysisMs": {
-          "median": 1.9612,
-          "p95": 2.0316,
+          "median": 2.7147,
+          "p95": 3.655,
           "ci95": {
-            "mean": 1.891,
-            "lo": 1.7052,
-            "hi": 2.0767
+            "mean": 2.7114,
+            "lo": 1.9795,
+            "hi": 3.4433
           }
         },
         "overlayFirstReviewMs": null
@@ -1264,12 +1272,12 @@
       "gpuSec": {
         "A": 355.5752,
         "B": 353.8252,
-        "C": 353.8272
+        "C": 353.8279
       },
       "costUsd": {
         "A": 0.213345,
         "B": 0.212295,
-        "C": 0.212296
+        "C": 0.212297
       },
       "speedup": {
         "C_vs_A": 1.005,
@@ -1301,12 +1309,12 @@
       },
       "timing": {
         "analysisMs": {
-          "median": 1.8771,
-          "p95": 2.109,
+          "median": 2.1249,
+          "p95": 2.6498,
           "ci95": {
-            "mean": 1.8639,
-            "lo": 1.6524,
-            "hi": 2.0754
+            "mean": 2.1513,
+            "lo": 1.7843,
+            "hi": 2.5183
           }
         },
         "overlayFirstReviewMs": null
@@ -1314,12 +1322,12 @@
       "gpuSec": {
         "A": 351.5408,
         "B": 349.7908,
-        "C": 39.5207
+        "C": 39.5209
       },
       "costUsd": {
         "A": 0.210924,
         "B": 0.209874,
-        "C": 0.023712
+        "C": 0.023713
       },
       "speedup": {
         "C_vs_A": 8.895,
@@ -1351,12 +1359,12 @@
       },
       "timing": {
         "analysisMs": {
-          "median": 0.5347,
-          "p95": 1.1373,
+          "median": 0.4148,
+          "p95": 0.5749,
           "ci95": {
-            "mean": 0.6607,
-            "lo": 0.3292,
-            "hi": 0.9922
+            "mean": 0.4477,
+            "lo": 0.3584,
+            "hi": 0.5369
           }
         },
         "overlayFirstReviewMs": null
@@ -1364,12 +1372,12 @@
       "gpuSec": {
         "A": 18.506,
         "B": 16.756,
-        "C": 5.7525
+        "C": 5.7524
       },
       "costUsd": {
         "A": 0.011104,
         "B": 0.010054,
-        "C": 0.003452
+        "C": 0.003451
       },
       "speedup": {
         "C_vs_A": 3.217,
@@ -1396,17 +1404,17 @@
       },
       "correctness": {
         "groupCSilentDirtyHits": 0,
-        "legacyUnsafeSilentDirtyHits": 0,
+        "legacyUnsafeSilentDirtyHits": 1,
         "bitExact": true
       },
       "timing": {
         "analysisMs": {
-          "median": 1.7075,
-          "p95": 2.0183,
+          "median": 2.1122,
+          "p95": 2.3002,
           "ci95": {
-            "mean": 1.7407,
-            "lo": 1.5219,
-            "hi": 1.9595
+            "mean": 2.1188,
+            "lo": 1.95,
+            "hi": 2.2876
           }
         },
         "overlayFirstReviewMs": null
@@ -1414,7 +1422,7 @@
       "gpuSec": {
         "A": 355.0304,
         "B": 353.2804,
-        "C": 72.1653
+        "C": 72.1657
       },
       "costUsd": {
         "A": 0.213018,
@@ -1446,17 +1454,17 @@
       },
       "correctness": {
         "groupCSilentDirtyHits": 0,
-        "legacyUnsafeSilentDirtyHits": 0,
+        "legacyUnsafeSilentDirtyHits": 1,
         "bitExact": true
       },
       "timing": {
         "analysisMs": {
-          "median": 0.5514,
-          "p95": 0.9868,
+          "median": 0.4449,
+          "p95": 0.5275,
           "ci95": {
-            "mean": 0.6355,
-            "lo": 0.3907,
-            "hi": 0.8802
+            "mean": 0.4606,
+            "lo": 0.4035,
+            "hi": 0.5178
           }
         },
         "overlayFirstReviewMs": null
@@ -1464,7 +1472,7 @@
       "gpuSec": {
         "A": 17.72,
         "B": 15.97,
-        "C": 11.2546
+        "C": 11.2544
       },
       "costUsd": {
         "A": 0.010632,
@@ -1501,12 +1509,12 @@
       },
       "timing": {
         "analysisMs": {
-          "median": 1.6038,
-          "p95": 1.8551,
+          "median": 1.957,
+          "p95": 2.2702,
           "ci95": {
-            "mean": 1.6658,
-            "lo": 1.5282,
-            "hi": 1.8034
+            "mean": 2.0456,
+            "lo": 1.8482,
+            "hi": 2.2429
           }
         },
         "overlayFirstReviewMs": null
@@ -1514,7 +1522,7 @@
       "gpuSec": {
         "A": 355.0304,
         "B": 353.2804,
-        "C": 353.282
+        "C": 353.2824
       },
       "costUsd": {
         "A": 0.213018,
@@ -1551,12 +1559,12 @@
       },
       "timing": {
         "analysisMs": {
-          "median": 0.5248,
-          "p95": 0.7981,
+          "median": 0.4178,
+          "p95": 0.607,
           "ci95": {
-            "mean": 0.5977,
-            "lo": 0.4475,
-            "hi": 0.7478
+            "mean": 0.4684,
+            "lo": 0.3652,
+            "hi": 0.5716
           }
         },
         "overlayFirstReviewMs": null
@@ -1564,7 +1572,7 @@
       "gpuSec": {
         "A": 17.72,
         "B": 15.97,
-        "C": 15.9705
+        "C": 15.9704
       },
       "costUsd": {
         "A": 0.010632,
@@ -1601,12 +1609,12 @@
       },
       "timing": {
         "analysisMs": {
-          "median": 1.7261,
-          "p95": 2.0502,
+          "median": 1.9843,
+          "p95": 2.2139,
           "ci95": {
-            "mean": 1.8165,
-            "lo": 1.6229,
-            "hi": 2.01
+            "mean": 2.0248,
+            "lo": 1.8652,
+            "hi": 2.1843
           }
         },
         "overlayFirstReviewMs": null
@@ -1614,7 +1622,7 @@
       "gpuSec": {
         "A": 351.056,
         "B": 349.306,
-        "C": 349.3077
+        "C": 349.308
       },
       "costUsd": {
         "A": 0.210634,
@@ -1651,12 +1659,12 @@
       },
       "timing": {
         "analysisMs": {
-          "median": 0.0762,
-          "p95": 0.0988,
+          "median": 0.0622,
+          "p95": 0.0832,
           "ci95": {
-            "mean": 0.0809,
-            "lo": 0.0684,
-            "hi": 0.0934
+            "mean": 0.0673,
+            "lo": 0.0556,
+            "hi": 0.079
           }
         },
         "overlayFirstReviewMs": null
