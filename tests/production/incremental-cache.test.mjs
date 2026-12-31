@@ -5,6 +5,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
+import { sha256Hex } from '../../engine/core/hash.js';
 import {
   auditShotSourceClock,
   filmIncrementalDigest,
@@ -212,4 +214,81 @@ test('正测 8：局部文字/价格/字幕修改在 overlayIsolated=true 时仅
   assert.deepEqual(plan.overlayOnlyShots, ['S1']);
   assert.deepEqual(plan.fullRebuildShots, ['S2']);
   assert.equal(filmIncrementalDigest(film).length, 2);
+});
+
+test('负测 9：前序声明写错（镜头 id 不存在、类型不对）按依赖全部前序镜头算，不因看不懂的声明漏掉级联失效', () => {
+  const film = minimalFilm({
+    output: { ...minimalFilm().output, frameCount: 144 },
+    shots: [
+      { id: 'S1', in: 0, out: 48 },
+      { id: 'S2', in: 48, out: 96, dependencies: { priorState: ['S1'] } },
+      { id: 'S3', in: 96, out: 144, dependencies: { priorState: ['S9'] } },
+    ],
+  });
+  assert.deepEqual(resolveShotDependencies(film, 'S2').priorShots, ['S1']);
+  assert.deepEqual(resolveShotDependencies(film, 'S3').priorShots, ['S1', 'S2'], '镜头 id 不存在时退回依赖全部前序镜头');
+  assert.deepEqual(resolveShotDependencies(film, 'S1').priorShots, []);
+  for (const bad of ['true', 1, {}]) {
+    film.shots[1].dependencies.priorState = bad;
+    assert.deepEqual(resolveShotDependencies(film, 'S2').priorShots, ['S1'], `priorState 写成 ${JSON.stringify(bad)}`);
+  }
+  film.shots[1].dependencies.priorState = false;
+  assert.deepEqual(resolveShotDependencies(film, 'S2').priorShots, [], '显式写 false 才是不依赖');
+  const mutated = structuredClone(film);
+  mutated.shots[0].note = '画面变了';
+  assert.notEqual(shotSignature(mutated, 'S3'), shotSignature(film, 'S3'), 'S3 写错的 priorState 仍要跟着 S1 失效');
+});
+
+test('正测 10：顺序镜头链的签名是线性的——每镜只带前序的定长摘要，体积随镜头数线性增长（嵌完整签名会逐镜翻倍、算不完）', { timeout: 60_000 }, () => {
+  const chain = n => minimalFilm({
+    output: { ...minimalFilm().output, frameCount: 10 * n },
+    shots: Array.from({ length: n }, (_, i) => ({ id: `S${i + 1}`, in: 10 * i, out: 10 * (i + 1), evaluation: 'sequential', note: '粒子承接上一镜的结束状态'.repeat(4), prices: { sku: `¥${1000 + i}` }, dependencies: { overlayIsolated: true } })),
+  });
+  const digestText = n => JSON.stringify(filmIncrementalDigest(chain(n)));
+  const n20 = digestText(20).length, n60 = digestText(60).length;
+  // 每镜一条定长记录（id + 三个 64 位十六进制摘要）；修前 12 镜约 10.6 MB、逐镜翻倍
+  assert.ok(n20 < 20 * 300, `20 镜的整片摘要 ${n20} 字节，超出线性上限`);
+  assert.ok(Math.abs(n60 / n20 - 3) < 0.3, `镜头数 ×3 摘要应 ×3，实际 ${(n60 / n20).toFixed(2)}`);
+  const last = shotLayerSignatures(chain(20), 'S20');
+  assert.ok(last.baseRaw.length < 20 * 150, `第 20 镜的签名原文 ${last.baseRaw.length} 字节，前序应只剩定长摘要`);
+  assert.match(last.baseRaw, /"priorDigests":\[\["S1","[0-9a-f]{64}"\],\["S2","[0-9a-f]{64}"\]/);
+  // 修前的实现在这里逐镜翻倍，200 镜算不完，由上面的 timeout 判红
+  assert.equal(filmIncrementalDigest(chain(200)).length, 200);
+  // 耗时线性的确定性证据（不读墙钟）：一次整片摘要里每个镜头的签名只构建一次。把 note 换成计数 getter，修前第 1 镜会被重建约 2^19 次
+  const counted = chain(20);
+  let reads = 0;
+  for (const s of counted.shots) Object.defineProperty(s, 'note', { enumerable: true, get() { reads++; return '粒子初态'; } });
+  assert.equal(filmIncrementalDigest(counted).length, 20);
+  assert.ok(reads <= 20 * 8, `20 镜的整片摘要读了 ${reads} 次镜头字段，每个镜头应只构建一次`);
+
+  // 线性化不丢传递性：改第 1 镜的画面，后面每一镜的 base 都失效
+  const before = filmIncrementalDigest(chain(20));
+  const edited = chain(20);
+  edited.shots[0].note = '粒子初态变了';
+  const after = filmIncrementalDigest(edited);
+  assert.notEqual(after[0].base, before[0].base);
+  assert.deepEqual(after.filter((s, i) => s.base !== before[i].base).map(s => s.id), Array.from({ length: 20 }, (_, i) => `S${i + 1}`));
+  // 只改中间一镜的叠加层：它自己只换 overlay，后面依赖它的镜头 base 不动
+  const overlayEdit = chain(20);
+  overlayEdit.shots[9].prices.sku = '¥1799';
+  const overlayAfter = filmIncrementalDigest(overlayEdit);
+  assert.notEqual(overlayAfter[9].overlay, before[9].overlay);
+  assert.equal(overlayAfter[9].base, before[9].base);
+  assert.deepEqual(overlayAfter.filter((s, i) => i !== 9 && s.base !== before[i].base), []);
+});
+
+test('正测 11：缓存签名用的浏览器安全 SHA-256（engine/core/hash.js）与 node:crypto 逐位相同：FIPS 180-4 向量、UTF-8、跨块边界与长文本', () => {
+  const ref = s => createHash('sha256').update(s).digest('hex');
+  assert.equal(sha256Hex(''), 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855');
+  assert.equal(sha256Hex('abc'), 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
+  assert.equal(sha256Hex('abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq'), '248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1');
+  // 55 / 56 / 63 / 64 / 65 / 119 / 120：填充与第二个块开始的边界
+  const samples = ['北冥引擎 · 镜头缓存签名 😀', '\ud800 孤代理', ...[1, 55, 56, 63, 64, 65, 119, 120, 1000, 100_000].map(n => `北冥${n}`.repeat(Math.ceil(n / 4)).slice(0, n))];
+  for (const s of samples) assert.equal(sha256Hex(s), ref(s), `长度 ${s.length}`);
+  // 分层签名确实由它算出
+  const film = minimalFilm({ shots: [{ id: 'S1', in: 0, out: 48, prices: { sku: '¥1999' }, dependencies: { clock: 'local', randomStream: 'local', overlayIsolated: true } }] });
+  const sig = shotLayerSignatures(film, 'S1');
+  assert.equal(sig.base, ref(sig.baseRaw));
+  assert.equal(sig.overlay, ref(sig.overlayRaw));
+  assert.equal(sig.composite, ref(`${sig.base}|${sig.overlay}|1920x1080@24`));
 });

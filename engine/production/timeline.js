@@ -19,9 +19,10 @@
 //   retimeShot(film, id, { out | length }, { mode: 'ripple' | 'roll' })
 //                                             改一个镜头的出点：ripple 后续镜头、事件、刻意画面（qa.intentional）、豁免帧段、海报帧、角色起点整体顺延，总帧数随之变；
 //                                             roll 只挪本镜与下一镜之间的切点，总帧数不变。返回新对象，不改入参
-//   timingSignature / eventsSignature / shotSignature(film, id)
-//                                             稳定的 JSON 文本：前两个给闸门判断"认可之后切点 / 事件改没改"，
-//                                             shotSignature 与镜头在片中的位置无关（只含长度、本镜字段、局部帧事件），给镜头级缓存键
+//   timingSignature / eventsSignature    稳定的 JSON 文本：给闸门判断"认可之后切点 / 事件改没改"
+//   shotSignature(film, id, context)     镜头的依赖感知签名（JSON 文本），给镜头级缓存键。默认 Fail-Closed：镜头在片中的位置、
+//                                         全局事件帧、前序镜头的摘要都算进去；只有显式声明 dependencies.clock === 'local'（且无前序耦合、
+//                                         源码没读全局时间 t）的镜头才与位置无关。规则与分层摘要（shotLayerSignatures 等）在 incremental.js
 // 节拍（与 engine/core/tempo.js 同一公式，存储一律用帧）
 //   beatGrid(timeline, { fps, frameCount })   三种写法统一成拍点帧表：
 //                                               { sections: [{ id, start, bpm, meter }] }  按 BPM 分段（start 为整数帧）

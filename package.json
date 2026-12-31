@@ -332,6 +332,7 @@
     "engine/audio/voice/texts.mjs",
     "engine/core/clock.js",
     "engine/core/guard.js",
+    "engine/core/hash.js",
     "engine/core/math.js",
     "engine/core/noise.js",
     "engine/core/stroke.js",
