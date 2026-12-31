@@ -1088,7 +1088,8 @@ test('负测 23（Codex #5112639645，必红）：render / update / import 内�
   }
   // 对照：render 之外的播放器/导出读取（未流入 render/update）与配对时长差 shot.out - shot.in 照常放行
   const safePage = withEntry(
-    e => `${e}\nObject.assign(window, { DUR: film.output.frameCount / timing.fps });\nfunction onScrub() { const totalFrames = film.output?.frameCount ?? 0; return totalFrames; }`,
+    e => e.replace('const timing = pageTiming(film);', 'const timing = pageTiming(film);\nconst shotSpec = new Map(film.shots.map(s => [s.id, s]));')
+      + '\nObject.assign(window, { DUR: film.output.frameCount / timing.fps });\nfunction onScrub() { const totalFrames = film.output?.frameCount ?? 0; return totalFrames; }',
     'activeAct.update(progress, clockT, pointer)',
     '',
     '',
@@ -1118,4 +1119,71 @@ test('负测 24（Codex #5112639637，必红）：timing.at(t) 解构 local 一�
   const plan = planIncrementalInvalidation(proofFilm(), rippled, ctx, ctx);
   assert.deepEqual(plan.reusedShots, [], '解构 local 后 S2 随位置出现浮点舍入漂移，不得复用');
   assert.deepEqual(plan.fullRebuildShots, ['S1', 'S2']);
+});
+
+// 负测 25（Codex #5112859603，必红）：safe-span 豁免仅限已证 current-shot 绑定，绝不放行 film.shots[0] 或未证明/遮蔽查找
+test('负测 25（Codex #5112859603，必红）：intro = film.shots[0] 等非 current-shot / 遮蔽重绑的一律 fail-closed 拒证，ripple 后 S2 整镜重渲', () => {
+  const withMap = (decl, call, prog) => withEntry(
+    e => e.replace('const timing = pageTiming(film);', `const timing = pageTiming(film);\n${decl}`),
+    call, '', '', prog,
+  );
+  const lies = [
+    ['const intro = film.shots[0]', proofPage('activeAct.update(localFrame / (intro.out - intro.in), clockT)', '', '', 'const intro = film.shots[0];')],
+    ['const shot = film.shots[0]', proofPage('activeAct.update(localFrame / (shot.out - shot.in), clockT)', '', '', 'const shot = film.shots[0];')],
+    ['未声明 shotSpec.get(id)', proofPage('activeAct.update(localFrame / (shot.out - shot.in), clockT)', '', '', 'const shot = shotSpec.get(id) ?? film.shots[0];')],
+    ['shotSpec.get 常量 ID "S1"', withMap('const shotSpec = new Map(film.shots.map(s => [s.id, s]));', 'activeAct.update(localFrame / (shot.out - shot.in), clockT)', "const shot = shotSpec.get('S1') ?? film.shots[0];")],
+    ['假 map 对象 { get: () => film.shots[0] }', withMap('const shotSpec = { get: () => film.shots[0] };', 'activeAct.update(localFrame / (shot.out - shot.in), clockT)', 'const shot = shotSpec.get(id) ?? film.shots[0];')],
+    ['render 内遮蔽 id 绑定', withMap('const shotSpec = new Map(film.shots.map(s => [s.id, s]));', 'activeAct.update(localFrame / (shot.out - shot.in), clockT)', 'const shot = shotSpec.get(id) ?? film.shots[0]; if (false) { const id = "S1"; }')],
+    ['shotSpec.set 篡改', withMap('const shotSpec = new Map(film.shots.map(s => [s.id, s]));\nshotSpec.set("S2", film.shots[0]);', 'activeAct.update(localFrame / (shot.out - shot.in), clockT)', 'const shot = shotSpec.get(id) ?? film.shots[0];')],
+  ];
+  const rippled = retimeShot(proofFilm(), 'S1', { out: 60 }, { mode: 'ripple' }).film;
+  for (const [name, source] of lies) {
+    const proof = proveShotLocalClock(source);
+    assert.equal(proof.proven, false, `${name}：证明必须不成立`);
+    assert.equal(resolveShotDependencies(proofFilm(), 'S2', { shotSources: { S2: source } }).clock, 'global', name);
+    const plan = planIncrementalInvalidation(proofFilm(), rippled, { shotSources: { S2: source } }, { shotSources: { S2: source } });
+    assert.deepEqual(plan.reusedShots, [], `${name}：ripple 后不得复用`);
+    assert.deepEqual(plan.fullRebuildShots, ['S1', 'S2'], `${name}：S2 必须整镜重渲`);
+  }
+  const byFind = proofPage('activeAct.update(localFrame / (shot.out - shot.in), clockT)', '', '', 'const shot = film.shots.find(s => s.id === id) ?? film.shots[0];');
+  assert.equal(proveShotLocalClock(byFind).proven, true, JSON.stringify(proveShotLocalClock(byFind)));
+});
+
+// 负测 26（Codex #5112859607，必红）：safe-span 正向运算符边界，拒绝一元/左结合破坏减法
+test('负测 26（Codex #5112859607，必红）：-shot.out - shot.in 及 x - shot.out - shot.in 等一元/左结合写法一律拒证，对照 (shot.out - shot.in) 仍放行', () => {
+  const mk = expr => withEntry(
+    e => e.replace('const timing = pageTiming(film);', 'const timing = pageTiming(film);\nconst shotSpec = new Map(film.shots.map(s => [s.id, s]));'),
+    `activeAct.update(${expr}, clockT)`,
+    '',
+    '',
+    'const x = 1;\n  const shot = shotSpec.get(id) ?? film.shots[0];',
+  );
+  const lies = [
+    ['一元负号 -shot.out - shot.in', '-shot.out - shot.in'],
+    ['左结合减法 x - shot.out - shot.in', 'x - shot.out - shot.in'],
+    ['一元加号 +shot.out - shot.in', '+shot.out - shot.in'],
+    ['按位取反 ~shot.out - shot.in', '~shot.out - shot.in'],
+    ['逻辑非 !shot.out - shot.in', '!shot.out - shot.in'],
+    ['前置自增 ++shot.out - shot.in', '++shot.out - shot.in'],
+    ['前置自减 --shot.out - shot.in', '--shot.out - shot.in'],
+    ['typeof shot.out - shot.in', 'typeof shot.out - shot.in'],
+    ['void shot.out - shot.in', 'void shot.out - shot.in'],
+    ['右结合高优先级 shot.out - shot.in * 2', 'shot.out - shot.in * 2'],
+  ];
+  const rippled = retimeShot(proofFilm(), 'S1', { out: 60 }, { mode: 'ripple' }).film;
+  for (const [name, expr] of lies) {
+    const source = mk(expr);
+    const proof = proveShotLocalClock(source);
+    assert.equal(proof.proven, false, `${name}：证明必须不成立`);
+    assert.equal(resolveShotDependencies(proofFilm(), 'S2', { shotSources: { S2: source } }).clock, 'global', name);
+    const plan = planIncrementalInvalidation(proofFilm(), rippled, { shotSources: { S2: source } }, { shotSources: { S2: source } });
+    assert.deepEqual(plan.reusedShots, [], `${name}：ripple 后不得复用`);
+    assert.deepEqual(plan.fullRebuildShots, ['S1', 'S2'], `${name}：S2 必须整镜重渲`);
+  }
+  for (const [name, expr] of [['括起差值 (shot.out - shot.in)', '(shot.out - shot.in)'], ['clamp 参数内', 'clamp(localFrame / Math.max(1, shot.out - shot.in), 0, 1)']]) {
+    const source = mk(expr);
+    assert.equal(proveShotLocalClock(source).proven, true, `${name}：${JSON.stringify(proveShotLocalClock(source))}`);
+    assert.equal(resolveShotDependencies(proofFilm(), 'S2', { shotSources: { S2: source } }).clock, 'local', name);
+    assert.deepEqual(planIncrementalInvalidation(proofFilm(), rippled, { shotSources: { S2: source } }, { shotSources: { S2: source } }).reusedShots, ['S2'], name);
+  }
 });

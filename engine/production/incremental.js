@@ -261,8 +261,11 @@ function isShadowedInUpdate(toks, cm, clean, def, occ, name) {
   return false;
 }
 
-const TAINT_PROPS = new Set(['frameCount', 'totalFrames', 'durationSec', 'totalDuration']);
-const BOUND_PROPS = new Set(['in', 'out']), SAFE_SHOT_PROPS = new Set(['dur', 'durationFrames', 'duration', 'id', 'name', 'clockOriginFrame']), MUL_PREC_OPS = new Set(['*', '/', '%', '**', '.', '?.', '[']);
+const TAINT_PROPS = new Set(['frameCount', 'totalFrames', 'durationSec', 'totalDuration']), BOUND_PROPS = new Set(['in', 'out']), SAFE_SHOT_PROPS = new Set(['dur', 'durationFrames', 'duration', 'id', 'name', 'clockOriginFrame']);
+const SPAN_BIN = ['<', '<=', '>', '>=', '==', '!=', '===', '!==', '<<', '>>', '>>>', '&', '^', '|', '&&', '||', '??'];
+const SAFE_SPAN_L = new Set(['(', ',', ':', '=', '?', '[', ';', '{', '=>', '${', ...SPAN_BIN, ...ASSIGN_OPS]), SAFE_SPAN_L_KW = new Set(['return', 'case', 'throw', 'yield']), SAFE_SPAN_R = new Set([')', ']', '}', ',', ';', ':', '?', '+', '-', ...SPAN_BIN]);
+const isPropTok = (list, i) => ['.', '?.'].includes(list[i - 1]?.v) || (['{', ','].includes(list[i - 1]?.v) && list[i + 1]?.v === ':');
+const isRootShots = (t, i, r) => r.has(t[i]?.v) && ['.', '?.'].includes(t[i + 1]?.v) && t[i + 2]?.v === 'shots' && t[i + 3]?.v === '.';
 
 function stmtEndAt(list, from, stopComma) {
   for (let k = from, d = 0; k < list.length; k++) {
@@ -291,30 +294,51 @@ function enclosingRenderSpan(toks, close, page, destOpen) {
   }
   return [0, toks.length - 1];
 }
-// 放行 render 内 `const shot = shotSpec.get(id) ?? film.shots[0]` 且只读安全字段或配对 `shot.out - shot.in`
-function findSafeShotSpans(toks, cm, rOpen, rClose) {
-  const safe = new Set();
-  for (let k = rOpen + 1; k < rClose; k++) {
-    if (toks[k].k !== 'id' || toks[k].v !== 'const' || toks[k + 1]?.k !== 'id' || toks[k + 2]?.v !== '=') continue;
+// 放行 render 内已证 current-shot 绑定（`shotSpec.get(id) ?? film.shots[0]` / `film.shots.find(...)` / `{ shot } = timing.at(t)`）的纯配对时长差 `shot.out - shot.in`
+function isSafeCurrentShotRhs(toks, cm, a, b, safeMaps, shotIdName, roots) {
+  const fb = b - 7, end = fb > a && ['??', '||'].includes(toks[fb]?.v) && roots.has(toks[fb + 1]?.v) && ['.', '?.'].includes(toks[fb + 2]?.v) && toks[fb + 3]?.v === 'shots' && toks[fb + 4]?.v === '[' && toks[fb + 5]?.v === '0' && toks[fb + 6]?.v === ']' ? fb : b;
+  if (end - a === 6 && safeMaps.has(toks[a]?.v) && toks[a + 1]?.v === '.' && toks[a + 2]?.v === 'get' && toks[a + 3]?.v === '(' && toks[a + 4]?.v === shotIdName && toks[a + 5]?.v === ')') return true;
+  if (end - a < 12 || !isRootShots(toks, a, roots) || toks[a + 4]?.v !== 'find' || toks[a + 5]?.v !== '(' || cm[a + 5] !== end - 1) return false;
+  const x = toks[a + 6]?.v === '(' && toks[a + 8]?.v === ')' ? a + 7 : a + 6, ar = toks[a + 6]?.v === '(' ? a + 9 : a + 7, p = toks[x]?.k === 'id' ? toks[x].v : null;
+  if (!p || toks[ar]?.v !== '=>' || ar + 6 !== end - 1) return false;
+  const s = ar + 1, eq = ['===', '=='];
+  return (toks[s]?.v === p && toks[s + 1]?.v === '.' && toks[s + 2]?.v === 'id' && eq.includes(toks[s + 3]?.v) && toks[s + 4]?.v === shotIdName)
+    || (toks[s]?.v === shotIdName && eq.includes(toks[s + 1]?.v) && toks[s + 2]?.v === p && toks[s + 3]?.v === '.' && toks[s + 4]?.v === 'id');
+}
+function findSafeShotSpans(toks, cm, rOpen, rClose, inScope, destOpen, destClose, shotIdName, roots) {
+  const safe = new Set(), isSpanTok = (pv, nv) => (!pv || (pv.k === 'p' ? SAFE_SPAN_L.has(pv.v) : SAFE_SPAN_L_KW.has(pv.v))) && (!nv || (nv.k === 'p' && SAFE_SPAN_R.has(nv.v)));
+  const spanEnd = (j, nm) => { const r1 = readKeyAt(toks, j + 1), r2 = r1?.key === 'out' && toks[r1.end + 1]?.v === '-' && toks[r1.end + 2]?.k === 'id' && toks[r1.end + 2].v === nm ? readKeyAt(toks, r1.end + 3) : null; return r2?.key === 'in' && isSpanTok(toks[j - 1], toks[r2.end + 1]) ? r2.end : -1; };
+  if (!shotIdName) return safe;
+  for (let j = rOpen + 1; j < rClose; j++) if ((j < destOpen || j > destClose) && toks[j].k === 'id' && toks[j].v === shotIdName && isBindingAt(toks, cm, j)) return safe;
+  const safeMaps = new Set();
+  for (let k = 0; k < rClose; k++) {
+    if (!inScope[k] || toks[k].k !== 'id' || toks[k].v !== 'const' || toks[k + 1]?.k !== 'id' || toks[k + 2]?.v !== '=' || toks[k + 3]?.v !== 'new' || toks[k + 4]?.v !== 'Map' || toks[k + 5]?.v !== '(') continue;
+    const mc = cm[k + 5], s0 = k + 6;
+    if (mc < 0 || !isRootShots(toks, s0, roots) || toks[s0 + 4]?.v !== 'map' || toks[s0 + 5]?.v !== '(' || cm[s0 + 5] !== mc - 1) continue;
+    const m = toks[k + 1].v, a = s0 + 6, b = cm[s0 + 5], x = toks[a]?.v === '(' && toks[a + 2]?.v === ')' ? a + 1 : a, ar = toks[a]?.v === '(' ? a + 3 : a + 1;
+    if (toks[x]?.k !== 'id' || ar + 8 !== b || toks[ar]?.v !== '=>' || toks[ar + 1]?.v !== '[' || toks[ar + 2]?.v !== toks[x].v || toks[ar + 3]?.v !== '.' || toks[ar + 4]?.v !== 'id' || toks[ar + 5]?.v !== ',' || toks[ar + 6]?.v !== toks[x].v || toks[ar + 7]?.v !== ']') continue;
+    let clean = true;
+    for (let j = 0; j < toks.length && clean; j++) if (j !== k + 1 && toks[j].k === 'id' && toks[j].v === m && !isPropTok(toks, j) && (isBindingAt(toks, cm, j) || toks[j + 1]?.v !== '.' || toks[j + 2]?.v !== 'get' || toks[j + 3]?.v !== '(' || toks[j + 4]?.v !== shotIdName || toks[j + 5]?.v !== ')')) clean = false;
+    if (clean) safeMaps.add(m);
+  }
+  for (let k = rOpen + 1, rd = 0; k < rClose; k++) {
+    const tk = toks[k];
+    if (tk.k === 'p') { if (tk.v in BRACKET_PAIR) rd++; else if (tk.v === ')' || tk.v === ']' || tk.v === '}') rd--; continue; }
+    if (rd || tk.k !== 'id' || tk.v !== 'const' || toks[k + 1]?.k !== 'id' || toks[k + 2]?.v !== '=') continue;
     const v = toks[k + 1].v, end = Math.min(rClose, stmtEndAt(toks, k + 3, false)), pairs = [];
-    let bad = false, hasShots = false, ok = true;
-    for (let p = k + 3; p < end; p++) {
-      const rk = readKeyAt(toks, p), a = rk && toks[rk.end + 1];
-      if (rk && (TAINT_PROPS.has(rk.key) || BOUND_PROPS.has(rk.key) || rk.key === 'output')) bad = true;
-      if (rk?.key === 'shots') { hasShots = true; if (!(a?.v === '[' && toks[rk.end + 2]?.v === '0' && toks[rk.end + 3]?.v === ']') && !(a?.v === '.' && toks[rk.end + 2]?.v === 'find' && toks[rk.end + 3]?.v === '(')) bad = true; }
-    }
-    if (bad || (!hasShots && !toks.slice(k + 3, end).some(t => t.k === 'id' && t.v === 'shotSpec'))) continue;
+    if (!isSafeCurrentShotRhs(toks, cm, k + 3, end, safeMaps, shotIdName, roots)) continue;
+    let ok = true;
     for (let j = rOpen + 1; j < rClose && ok; j++) {
-      const pv = toks[j - 1];
-      if ((j >= k && j <= end) || toks[j].k !== 'id' || toks[j].v !== v || (pv?.k === 'p' && ['.', '?.'].includes(pv.v)) || (pv?.k === 'p' && ['{', ','].includes(pv.v) && toks[j + 1]?.v === ':')) continue;
+      if ((j >= k && j <= end) || toks[j].k !== 'id' || toks[j].v !== v || isPropTok(toks, j)) continue;
       if (isBindingAt(toks, cm, j)) { ok = false; break; }
-      const r1 = readKeyAt(toks, j + 1), r2 = r1?.key === 'out' && toks[r1.end + 1]?.v === '-' && toks[r1.end + 2]?.k === 'id' && toks[r1.end + 2].v === v ? readKeyAt(toks, r1.end + 3) : null;
+      const r1 = readKeyAt(toks, j + 1), se = spanEnd(j, v);
       if (r1 && SAFE_SHOT_PROPS.has(r1.key)) j = r1.end;
-      else if (r2?.key === 'in' && !MUL_PREC_OPS.has(pv?.v) && !MUL_PREC_OPS.has(toks[r2.end + 1]?.v)) { for (let m = j; m <= r2.end; m++) pairs.push(m); j = r2.end; }
+      else if (se >= 0) { for (let m = j; m <= se; m++) pairs.push(m); j = se; }
       else ok = false;
     }
     if (ok) { for (let m = k + 3; m <= end; m++) safe.add(m); for (const m of pairs) safe.add(m); }
   }
+  for (let j = rOpen + 1; j < rClose; j++) if ((j < destOpen || j > destClose) && toks[j].k === 'id' && toks[j].v === shotIdName && !['.', '?.'].includes(toks[j - 1]?.v)) { const se = spanEnd(j, shotIdName); if (se >= 0) { for (let m = j; m <= se; m++) safe.add(m); j = se; } }
   return safe;
 }
 function scanDestruct(list, open, close) {
@@ -332,7 +356,7 @@ function exprTaint(list, cm, a, b, safe, tainted, roots) {
     const rk = readKeyAt(list, k), t = list[k], pv = list[k - 1], nx = list[k + 1];
     if (rk && (TAINT_PROPS.has(rk.key) || rk.key === 'shots' || BOUND_PROPS.has(rk.key))) return rk.key;
     if (rk?.key === 'output' && pv?.k === 'id' && (roots.has(pv.v) || tainted.has(pv.v))) return 'film.output';
-    if (t.k !== 'id' || (pv?.k === 'p' && ['.', '?.'].includes(pv.v)) || (pv?.k === 'p' && ['{', ','].includes(pv.v) && nx?.v === ':') || isBindingAt(list, cm, k)) continue;
+    if (t.k !== 'id' || isPropTok(list, k) || isBindingAt(list, cm, k)) continue;
     if (tainted.has(t.v)) return t.v;
     if (roots.has(t.v)) { const nRk = nx ? readKeyAt(list, k + 1) : null; if ((!nRk && !['[', '.', '?.'].includes(nx?.v)) || (nx?.v === '[' && !nRk)) return t.v; }
   }
@@ -363,9 +387,10 @@ function propagateTaint(list, cm, scopeOk, safe, destOpen, roots) {
   }
   return tainted;
 }
-function checkFilmTimingTaint(toks, cm, fullToks, entryLen, page, destOpen, callArgRanges, roots) {
-  const [rOpen, rClose] = enclosingRenderSpan(toks, cm, page, destOpen), safe = findSafeShotSpans(toks, cm, rOpen, rClose), inScope = new Uint8Array(toks.length), st = [];
+function checkFilmTimingTaint(toks, cm, fullToks, entryLen, page, destOpen, destClose, shotIdName, callArgRanges, roots) {
+  const [rOpen, rClose] = enclosingRenderSpan(toks, cm, page, destOpen), inScope = new Uint8Array(toks.length), st = [];
   for (let k = 0; k < toks.length; k++) { const v = toks[k].k === 'p' ? toks[k].v : null; if (v === '{' || v === '${') st.push(k <= rOpen && cm[k] >= rClose); inScope[k] = (k >= rOpen && k <= rClose) || st.every(Boolean) ? 1 : 0; if (v === '}' && st.length) st.pop(); }
+  const safe = findSafeShotSpans(toks, cm, rOpen, rClose, inScope, destOpen, destClose, shotIdName, roots);
   const tainted = propagateTaint(toks, cm, k => inScope[k], safe, destOpen, roots);
   const scanArea = (list, cMap, a, b, tm) => {
     for (let k = a; k < b; k++) if (list[k].v === '{' && cMap[k] >= 0 && (['const', 'let', 'var'].includes(list[k - 1]?.v) || list[cMap[k] + 1]?.v === '=')) { const hit = scanDestruct(list, k, cMap[k]).keys.find(x => TAINT_PROPS.has(x) || x === 'shots' || BOUND_PROPS.has(x)); if (hit) return hit; }
@@ -438,9 +463,10 @@ function proveUncached(input) {
   if (dest.atClose < 0) return fail('unbalanced-source');
   if (atArg.length !== 1 || atArg[0].k !== 'id') return fail('timing.at() argument is not a plain identifier');
   const keys = [];
+  let shotIdName = null;
   for (const [a, b] of splitArgs(toks, dest.open, dest.close)) {
-    if (b - a === 1 && toks[a].k === 'id') keys.push(toks[a].v);
-    else if (b - a === 3 && toks[a].k === 'id' && toks[a + 1].v === ':' && toks[a + 2].k === 'id') keys.push(toks[a].v);
+    if (b - a === 1 && toks[a].k === 'id') { keys.push(toks[a].v); if (toks[a].v === 'shot') shotIdName = toks[a].v; }
+    else if (b - a === 3 && toks[a].k === 'id' && toks[a + 1].v === ':' && toks[a + 2].k === 'id') { keys.push(toks[a].v); if (toks[a].v === 'shot') shotIdName = toks[a + 2].v; }
     else return fail('timing.at() destructure may only bind shot, localFrame, clockT');
   }
   if (keys.some(x => !KEYS.includes(x)) || !keys.includes('localFrame') || !keys.includes('clockT')) return fail('timing.at() destructure does not bind localFrame and clockT (allowed keys: shot, localFrame, clockT)');
@@ -498,7 +524,7 @@ function proveUncached(input) {
   }
   const filmRoots = new Set(['film']), ptArgs = splitArgs(toks, timingBinds[0] + 3, cm[timingBinds[0] + 3]);
   if (ptArgs.length === 1 && ptArgs[0][1] - ptArgs[0][0] === 1 && toks[ptArgs[0][0]].k === 'id') filmRoots.add(toks[ptArgs[0][0]].v);
-  const taint = checkFilmTimingTaint(toks, cm, fullToks, entrySrc.length, page, dest.open, callArgRanges, filmRoots);
+  const taint = checkFilmTimingTaint(toks, cm, fullToks, entrySrc.length, page, dest.open, dest.close, shotIdName, callArgRanges, filmRoots);
   return taint ? fail(taint) : { proven: true, reasons: [] };
 }
 
@@ -801,42 +827,19 @@ export function filmIncrementalDigest(film, context = {}) {
 
 /** 对比改稿前后两版 film，输出分层失效计划（整镜重渲 / 仅叠加层重合成 / 完全复用）。 */
 export function planIncrementalInvalidation(beforeFilm, afterFilm, beforeCtx = {}, afterCtx = beforeCtx) {
-  const beforeSigner = createSigner(beforeFilm, beforeCtx);
-  const afterSigner = createSigner(afterFilm, afterCtx);
+  const beforeSigner = createSigner(beforeFilm, beforeCtx), afterSigner = createSigner(afterFilm, afterCtx);
   const beforeMap = new Map((beforeFilm?.shots ?? []).map(s => [s.id, layerSignatures(beforeSigner, s.id)]));
-  const reusedShots = [];
-  const overlayOnlyShots = [];
-  const fullRebuildShots = [];
-  const details = [];
-
+  const reusedShots = [], overlayOnlyShots = [], fullRebuildShots = [], details = [];
   for (const s of afterFilm?.shots ?? []) {
-    const prev = beforeMap.get(s.id);
-    const next = layerSignatures(afterSigner, s.id);
-    let action = 'full-rebuild';
-    let reason = 'new-shot';
+    const prev = beforeMap.get(s.id), next = layerSignatures(afterSigner, s.id);
+    let action = 'full-rebuild', reason = 'new-shot';
     if (prev) {
-      if (prev.composite === next.composite) {
-        action = 'reuse';
-        reason = 'unchanged';
-      } else if (next.deps.overlayIsolated && prev.base === next.base && prev.overlay !== next.overlay) {
-        action = 'overlay-only';
-        reason = 'overlay-changed';
-      } else {
-        action = 'full-rebuild';
-        reason = prev.deps.clock === 'global' || next.deps.clock === 'global' ? 'base-or-global-clock-changed' : 'base-changed';
-      }
+      if (prev.composite === next.composite) { action = 'reuse'; reason = 'unchanged'; }
+      else if (next.deps.overlayIsolated && prev.base === next.base && prev.overlay !== next.overlay) { action = 'overlay-only'; reason = 'overlay-changed'; }
+      else { action = 'full-rebuild'; reason = prev.deps.clock === 'global' || next.deps.clock === 'global' ? 'base-or-global-clock-changed' : 'base-changed'; }
     }
-    if (action === 'reuse') reusedShots.push(s.id);
-    else if (action === 'overlay-only') overlayOnlyShots.push(s.id);
-    else fullRebuildShots.push(s.id);
+    (action === 'reuse' ? reusedShots : action === 'overlay-only' ? overlayOnlyShots : fullRebuildShots).push(s.id);
     details.push({ id: s.id, frames: s.out - s.in, action, reason, clock: next.deps.clock, overlayIsolated: next.deps.overlayIsolated });
   }
-
-  return {
-    reusedShots,
-    overlayOnlyShots,
-    fullRebuildShots,
-    invalidatedShots: [...overlayOnlyShots, ...fullRebuildShots],
-    details,
-  };
+  return { reusedShots, overlayOnlyShots, fullRebuildShots, invalidatedShots: [...overlayOnlyShots, ...fullRebuildShots], details };
 }
