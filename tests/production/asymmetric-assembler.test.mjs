@@ -4,10 +4,10 @@ import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import {
-  mkdirSync, mkdtempSync, readdirSync, symlinkSync, writeFileSync,
+  mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fsRetryRm } from '../../core/foundation/atomic-fs.mjs';
 import {
   AsymmetricAssemblerError,
@@ -15,13 +15,14 @@ import {
   assembleAsymmetricAV,
   detectSpliceDiscontinuity,
   hashVideoElementaryStream,
+  publishFileAtomic,
   verifyLoudness,
 } from '../../engine/production/asymmetric-assembler.mjs';
 
 function makeClosedGopSegment(outPath, {
   duration = 1, width = 320, height = 180, fps = 24, freq = 440, videoSrc = 'testsrc2',
   colorSpace = 'bt709', colorTrc = 'bt709', colorPrimaries = 'bt709',
-  audioDuration = duration, openGop = false, bframes = 2,
+  audioDuration = duration, openGop = false, bframes = 2, timescale = null,
 } = {}) {
   const x264 = openGop ? 'open-gop=1:b-pyramid=normal' : 'open-gop=0';
   execFileSync('ffmpeg', [
@@ -32,6 +33,7 @@ function makeClosedGopSegment(outPath, {
     '-g', String(fps), '-keyint_min', String(fps), '-sc_threshold', '0',
     '-bf', String(bframes), '-x264-params', x264,
     '-colorspace', colorSpace, '-color_trc', colorTrc, '-color_primaries', colorPrimaries,
+    ...(timescale ? ['-video_track_timescale', String(timescale)] : []),
     '-ac', '2', '-ar', '48000', '-c:a', 'aac', '-b:a', '192k',
     outPath,
   ], { stdio: 'pipe' });
@@ -63,8 +65,8 @@ function listE2TempDirs() {
 describe('E2 Asymmetric A/V Media Compiler', () => {
   let root;
   let seg1, seg2, seg3;
-  let segOpenGop, segMidCut, segWrongRes, segWrongColor, segShortAudio;
-  let hotAudio, quietAudio, corruptFile;
+  let segOpenGop, segMidCut, segWrongRes, segWrongColor, segWrongTimeBase, segShortAudio;
+  let hotAudio, quietAudio, longAudio, corruptFile;
   let totalRealSamplesTested = 0;
 
   before(() => {
@@ -76,9 +78,11 @@ describe('E2 Asymmetric A/V Media Compiler', () => {
     segMidCut = join(root, 'seg-midcut.mp4');
     segWrongRes = join(root, 'seg-wrong-res.mp4');
     segWrongColor = join(root, 'seg-wrong-color.mp4');
+    segWrongTimeBase = join(root, 'seg-wrong-tb.mp4');
     segShortAudio = join(root, 'seg-short-audio.mp4');
     hotAudio = join(root, 'hot-clipping.wav');
     quietAudio = join(root, 'quiet.wav');
+    longAudio = join(root, 'long-180s.m4a');
     corruptFile = join(root, 'corrupt.mp4');
 
     makeClosedGopSegment(seg1, { duration: 1, freq: 330, videoSrc: 'testsrc2' });
@@ -93,6 +97,7 @@ describe('E2 Asymmetric A/V Media Compiler', () => {
 
     makeClosedGopSegment(segWrongRes, { duration: 1, width: 640, height: 360, freq: 440 });
     makeClosedGopSegment(segWrongColor, { duration: 1, colorSpace: 'bt470bg', colorTrc: 'gamma28', colorPrimaries: 'bt470bg', freq: 440 });
+    makeClosedGopSegment(segWrongTimeBase, { duration: 1, timescale: 24000, freq: 440 });
     makeClosedGopSegment(segShortAudio, { duration: 1, audioDuration: 0.5, freq: 440 });
 
     // Loudness negative samples: clipping hot (-1 LUFS / ~0 dBTP) and too quiet (-30 LUFS).
@@ -103,6 +108,11 @@ describe('E2 Asymmetric A/V Media Compiler', () => {
     execFileSync('ffmpeg', [
       '-y', '-loglevel', 'error', '-f', 'lavfi', '-i', 'sine=frequency=1000:sample_rate=48000:duration=2',
       '-af', 'volume=-20dB', '-ac', '2', '-c:a', 'pcm_f32le', quietAudio,
+    ], { stdio: 'pipe' });
+    // 180s audio -> 180 * 48000 * 2 * 4 = 69.12 MiB decoded Float32 PCM (> 64 MiB maxBuffer).
+    execFileSync('ffmpeg', [
+      '-y', '-loglevel', 'error', '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=180',
+      '-ac', '2', '-c:a', 'aac', '-b:a', '64k', longAudio,
     ], { stdio: 'pipe' });
     writeFileSync(corruptFile, Buffer.from('not-a-valid-mp4-stream-001122334455'));
   });
@@ -129,7 +139,11 @@ describe('E2 Asymmetric A/V Media Compiler', () => {
       () => assembleAsymmetricAV({ segments: [seg1, segWrongColor], outputPath: join(root, 'bad-clr.mp4'), baseDir: root }),
       err => err instanceof AsymmetricAssemblerError && err.code === 'E2_VIDEO_PARAM_MISMATCH',
     );
-    totalRealSamplesTested += 4;
+    await assert.rejects(
+      () => assembleAsymmetricAV({ segments: [seg1, segWrongTimeBase], outputPath: join(root, 'bad-tb.mp4'), baseDir: root }),
+      err => err instanceof AsymmetricAssemblerError && err.code === 'E2_VIDEO_PARAM_MISMATCH' && err.details?.key === 'time_base',
+    );
+    totalRealSamplesTested += 5;
   });
 
   it('2. Rejects audio frame-boundary misalignment and splice step-pulse discontinuity', async () => {
@@ -262,6 +276,8 @@ describe('E2 Asymmetric A/V Media Compiler', () => {
     assert.ok(Math.abs(resAac.audioVerification.loudness.integratedLufs - (-14.0)) <= 1.0);
     assert.ok(resAac.audioVerification.loudness.truePeakDbtp <= -1.5);
     assert.equal(resAac.audioVerification.spliceCheck.ok, true);
+    assert.equal(resAac.audioVerification.totalSamples, 144000);
+    assert.deepEqual(resAac.audioVerification.segmentStarts, [0, 48000, 96000]);
 
     // Opus (.mkv)
     const outOpus = join(root, 'assembled-opus.mkv');
@@ -342,6 +358,104 @@ describe('E2 Asymmetric A/V Media Compiler', () => {
     );
     const leaked = listE2TempDirs().filter(d => !beforeTmp.has(d));
     assert.deepEqual(leaked, []);
+    totalRealSamplesTested += 1;
+  });
+
+  it('7. Preserves exact timeline positions across 101 segments (0-sample cumulative drift)', () => {
+    const segFrames = 48000;
+    const count = 101;
+    const segs = Array.from({ length: count }, (_, idx) => {
+      const buf = new Float32Array(segFrames * 2);
+      const freq = 330 + (idx % 5) * 55;
+      for (let f = 0; f < segFrames; f++) {
+        const v = 0.5 * Math.sin(2 * Math.PI * freq * f / 48000);
+        buf[f * 2] = v;
+        buf[f * 2 + 1] = v;
+      }
+      return buf;
+    });
+    const res = applyRaisedCosineCrossfade(segs, { sampleRate: 48000, channels: 2, crossfadeMs: 3 });
+    assert.equal(res.totalSamples, count * segFrames);
+    assert.equal(res.segmentStarts.length, count);
+    for (let i = 0; i < count; i++) assert.equal(res.segmentStarts[i], i * segFrames);
+    const halfFade = Math.floor(res.fadeSamples / 2);
+    const lastStart = res.segmentStarts[count - 1];
+    const lastSeg = segs[count - 1];
+    for (let f = halfFade; f < segFrames - 96; f += 500) {
+      assert.equal(res.pcm[(lastStart + f) * 2], lastSeg[f * 2]);
+    }
+    const check = detectSpliceDiscontinuity(res.pcm, res.spliceOffsets, { channels: 2, windowSamples: res.fadeSamples, threshold: 0.25 });
+    assert.equal(check.ok, true);
+    assert.equal(check.spliceCount, count - 1);
+  });
+
+  it('8. Streams >64 MiB decoded PCM without maxBuffer error and publishes cross-FS atomically', async () => {
+    const beforeTmp = new Set(listE2TempDirs());
+    const outLong = join(root, 'assembled-long-180s.mp4');
+    const resLong = await assembleAsymmetricAV({
+      segments: [{ path: seg1, audioPath: longAudio, expectedAudioSamples: 180 * 48000 }],
+      outputPath: outLong,
+      baseDir: root,
+      audioCodec: 'aac',
+      maxAlignDriftSamples: 4096,
+    });
+    assert.equal(resLong.ok, true);
+    assert.equal(resLong.audioVerification.totalSamples, 180 * 48000);
+    assert.equal(resLong.videoVerification.allBitExact, true);
+    assert.deepEqual(listE2TempDirs().filter(d => !beforeTmp.has(d)), []);
+
+    // Atomic cross-filesystem publish (EXDEV) & fail-closed on non-EXDEV errors
+    const pubDir = join(root, 'pub');
+    mkdirSync(pubDir, { recursive: true });
+    const srcFile = join(root, 'pub-src.bin');
+    const destFile = join(pubDir, 'target.mp4');
+    writeFileSync(srcFile, 'new-video-payload');
+    writeFileSync(destFile, 'existing-intact-payload');
+
+    let copyDest = null;
+    let renamedStage = null;
+    let calls = 0;
+    await publishFileAtomic(srcFile, destFile, {
+      async renameFn(src, dst) {
+        calls++;
+        if (calls === 1) throw Object.assign(new Error('EXDEV'), { code: 'EXDEV' });
+        renamedStage = src;
+        writeFileSync(dst, readFileSync(src));
+      },
+      async copyFn(src, dst) {
+        copyDest = dst;
+        writeFileSync(dst, readFileSync(src));
+      },
+    });
+    assert.notEqual(copyDest, destFile);
+    assert.equal(dirname(copyDest), dirname(destFile));
+    assert.equal(renamedStage, copyDest);
+    assert.equal(readFileSync(destFile, 'utf8'), 'new-video-payload');
+
+    // Non-EXDEV error must rethrow directly without calling copyFn
+    let copyCalled = false;
+    await assert.rejects(
+      () => publishFileAtomic(srcFile, destFile, {
+        async renameFn() { throw Object.assign(new Error('EACCES'), { code: 'EACCES' }); },
+        async copyFn() { copyCalled = true; },
+      }),
+      err => err.code === 'EACCES',
+    );
+    assert.equal(copyCalled, false);
+
+    // Failed EXDEV stage cleans up stageTemp and preserves existing destFile
+    writeFileSync(destFile, 'preserved-payload');
+    let cleanedTemp = null;
+    await assert.rejects(
+      () => publishFileAtomic(srcFile, destFile, {
+        async renameFn() { throw Object.assign(new Error('EXDEV'), { code: 'EXDEV' }); },
+        async copyFn() { throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' }); },
+        async rmFn(p) { cleanedTemp = p; },
+      }),
+      err => err.code === 'ENOSPC',
+    );
+    assert.ok(cleanedTemp && dirname(cleanedTemp) === dirname(destFile));
+    assert.equal(readFileSync(destFile, 'utf8'), 'preserved-payload');
     totalRealSamplesTested += 1;
   });
 });
