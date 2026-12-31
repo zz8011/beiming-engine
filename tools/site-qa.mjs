@@ -11,6 +11,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
 import { isMain } from '../core/foundation/cli.mjs';
+import { killProcessTree } from '../core/foundation/proc.mjs';
 import { resolvePython, pythonEnv } from './env/py.mjs';
 import { BUILD_MARKER_FILE, BUILD_MARKER_ID, checkHtmlLinks, isSameOrDescendant, scanSiteOutput, validateShowcaseManifest } from './build-pages.mjs';
 
@@ -55,30 +56,104 @@ export function allocateEphemeralPort() {
   });
 }
 
-function stopChild(child, timeoutMs = 2000) {
-  if (!child || child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
+// Runs Python's ThreadingHTTPServer with a stdin-EOF watcher so srv.stop() closes
+// the listening socket cleanly even behind Windows venv/py launcher child processes.
+const PY_HTTP_SERVER = [
+  'import functools, http.server, sys, threading',
+  'http.server.SimpleHTTPRequestHandler.protocol_version = "HTTP/1.0"',
+  'class Server(http.server.ThreadingHTTPServer):',
+  '    daemon_threads = True',
+  '    block_on_close = False',
+  // Winsock2 下 SO_REUSEADDR 能与同用户的监听器双绑，端口被占时就报不出 WSAEADDRINUSE
+  '    allow_reuse_address = sys.platform != "win32"',
+  'handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=sys.argv[2])',
+  "with Server(('127.0.0.1', int(sys.argv[1])), handler) as httpd:",
+  '    def watch():',
+  '        try:',
+  '            if sys.stdin is not None:',
+  '                (sys.stdin.buffer if hasattr(sys.stdin, "buffer") else sys.stdin).read(1)',
+  '        except Exception:',
+  '            pass',
+  '        httpd.shutdown()',
+  '    threading.Thread(target=watch, daemon=True).start()',
+  '    print(f"READY {httpd.server_address[1]}", flush=True)',
+  '    httpd.serve_forever(0.05)',
+].join('\n');
+
+function trackClosed(child) {
   return new Promise((resolve) => {
-    let done = false;
-    let killTimer;
-    let hardTimer;
-    const finish = () => {
-      if (done) return;
-      done = true;
-      clearTimeout(killTimer);
-      clearTimeout(hardTimer);
-      resolve();
-    };
-    child.once('exit', finish);
-    child.once('close', finish);
-    try { child.kill('SIGTERM'); } catch { finish(); return; }
-    killTimer = setTimeout(() => {
-      if (done) return;
-      try { child.kill('SIGKILL'); } catch { finish(); }
-    }, timeoutMs);
-    killTimer.unref();
-    hardTimer = setTimeout(finish, timeoutMs + 1000);
-    hardTimer.unref();
+    if (!child) { resolve(); return; }
+    child.once('close', () => resolve());
+    child.once('error', () => resolve());
   });
+}
+
+function waitClosed(closedPromise, ms) {
+  if (ms <= 0) return Promise.resolve(false);
+  let timer;
+  return Promise.race([
+    closedPromise.then(() => true),
+    new Promise((resolve) => { timer = setTimeout(() => resolve(false), ms); timer.unref?.(); }),
+  ]).finally(() => clearTimeout(timer));
+}
+
+async function killWin32Tree(child, timeoutMs = 2000) {
+  if (!child?.pid) return;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const res = await new Promise((resolve) => {
+      const killer = spawn('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+      const timer = setTimeout(() => { try { killer.kill('SIGKILL'); } catch { /* ignore */ } resolve({ code: null }); }, Math.max(timeoutMs, 15000));
+      timer.unref?.();
+      killer.once('error', () => { clearTimeout(timer); resolve({ code: null }); });
+      killer.once('exit', (code) => { clearTimeout(timer); resolve({ code }); });
+    });
+    if (res.code === 0 || res.code === 128) break;
+    if (child.exitCode !== null || child.signalCode !== null) break;
+    await new Promise((r) => setTimeout(r, 40));
+  }
+  if (child.exitCode === null && child.signalCode === null) {
+    try { child.kill('SIGKILL'); } catch { /* already exited */ }
+  }
+}
+
+// POSIX：killProcessTree 只对以 child.pid 为号的进程组发信号，非 detached 子进程不在这样的组里，
+// 组杀会因 ESRCH 被当作「已退出」而漏杀，所以之后总要对子进程本身补发一次。
+async function killTree(child, graceful, graceMs) {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  try { await killProcessTree(child.pid, { graceful, graceMs }); } catch { /* 组杀失败，退到只杀直接子进程 */ }
+  try { child.kill(graceful ? 'SIGTERM' : 'SIGKILL'); } catch { /* already exited */ }
+}
+
+export async function stopChild(child, { closedPromise = null, timeoutMs = 2000, graceMs = 1000 } = {}) {
+  if (!child) return;
+  if (!closedPromise) {
+    // 事后才挂的 close 监听等不到已触发的事件：子进程已退出就直接返回，免得干等到超时
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    closedPromise = trackClosed(child);
+  }
+  if (child.exitCode === null && child.signalCode === null && child.stdin && !child.stdin.destroyed) {
+    try { child.stdin.end(); } catch { /* ignore */ }
+    await waitClosed(closedPromise, Math.min(graceMs, timeoutMs));
+  }
+  if (child.exitCode === null && child.signalCode === null) {
+    if (process.platform === 'win32') {
+      await killWin32Tree(child, timeoutMs);
+    } else if (child.pid) {
+      await killTree(child, true, timeoutMs);
+    } else {
+      try { child.kill('SIGKILL'); } catch { /* already exited */ }
+    }
+  }
+  if (!(await waitClosed(closedPromise, timeoutMs))) {
+    if (child.pid) {
+      if (process.platform === 'win32') await killWin32Tree(child, timeoutMs);
+      else await killTree(child, false, 500);
+    }
+    for (const s of [child.stdin, child.stdout, child.stderr]) {
+      try { s?.destroy(); } catch { /* ignore */ }
+    }
+    await waitClosed(closedPromise, 500);
+  }
 }
 
 export async function startServer(dir, port, kind) {
@@ -86,17 +161,44 @@ export async function startServer(dir, port, kind) {
     const py = await resolvePython({ root: ROOT });
     if (!py.ok) throw new Error(py.error || 'Python unavailable');
     const actualPort = port > 0 ? port : await allocateEphemeralPort();
-    const child = spawn(py.cmd, [...py.args, '-m', 'http.server', String(actualPort), '--bind', '127.0.0.1', '--directory', dir], { cwd: ROOT, env: pythonEnv(process.env, { root: ROOT }), stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(py.cmd, [...py.args, '-c', PY_HTTP_SERVER, String(actualPort), dir], {
+      cwd: ROOT,
+      env: pythonEnv(process.env, { root: ROOT }),
+      stdio: ['pipe', 'pipe', 'pipe'],
+      detached: process.platform !== 'win32',
+      windowsHide: true,
+    });
+    const closedPromise = trackClosed(child);
+    let stopPromise = null;
+    const stop = () => (stopPromise ??= stopChild(child, { closedPromise }));
     let log = '';
-    child.stdout.on('data', (d) => { log += d; });
+    let ready = false;
+    let spawnErr = null;
+    child.stdin.on('error', () => { /* child exited before stdin closed */ });
+    child.once('error', (err) => { spawnErr = err; log += `${err.message}\n`; });
+    child.stdout.on('data', (d) => {
+      log += d;
+      if (!ready && /^READY \d+/m.test(log)) ready = true;
+    });
     child.stderr.on('data', (d) => { log += d; });
     const deadline = Date.now() + 8000;
     while (Date.now() < deadline) {
-      if (child.exitCode !== null) return { stop: () => Promise.resolve(), log, exitedEarly: true, port: actualPort };
-      try { const r = await fetch(`http://127.0.0.1:${actualPort}/`); if (r.ok || r.status === 404) return { stop: () => stopChild(child), log, child, port: actualPort }; } catch { /* retry */ }
-      await new Promise((r) => setTimeout(r, 120));
+      if (spawnErr || child.exitCode !== null || child.signalCode !== null) {
+        await waitClosed(closedPromise, 500);
+        return { stop, log, exitedEarly: true, port: actualPort };
+      }
+      if (ready) {
+        try {
+          const r = await fetch(`http://127.0.0.1:${actualPort}/`, { signal: AbortSignal.timeout(1500) });
+          await r.body?.cancel?.();
+          if ((r.ok || r.status === 404) && child.exitCode === null && child.signalCode === null) {
+            return { stop, log, child, port: actualPort };
+          }
+        } catch { /* retry */ }
+      }
+      await new Promise((r) => setTimeout(r, 60));
     }
-    await stopChild(child);
+    await stop();
     throw new Error(`Python http.server failed to start:\n${log}`);
   }
   const realRoot = fs.realpathSync(dir);
