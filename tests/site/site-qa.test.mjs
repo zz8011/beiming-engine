@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 // Regression tests for tools/site-qa.mjs (S1 static audit, --build, and fail-closed checks).
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
@@ -12,7 +12,8 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { fsRetryRm } from '../../core/foundation/atomic-fs.mjs';
 import { BUILD_MARKER_FILE, BUILD_MARKER_ID } from '../../tools/build-pages.mjs';
-import { allocateEphemeralPort, runStaticAudit, startServer } from '../../tools/site-qa.mjs';
+import { allocateEphemeralPort, runStaticAudit, startServer, stopChild } from '../../tools/site-qa.mjs';
+import { pythonEnv, resolvePython } from '../../tools/env/py.mjs';
 import { cleanMarkdownText, decodeHtmlEntities, formatAigcDisclosure, renderMarkdownSafe, resolveSafeDocHref, sanitizeExcerpt } from '../../site/js/app.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -204,7 +205,36 @@ test('R3 P1-1b: --server python normal exit cleanly terminates child process and
   assert.equal(r.status, 200);
   await srv.stop();
   assert.notEqual(srv.child.exitCode === null && srv.child.signalCode === null, true, 'python child must have exited');
+  assert.equal(srv.child.exitCode, 0, 'stdin-EOF shutdown must exit cleanly, not by signal');
+  assert.equal(srv.child.signalCode, null, 'python child must not be killed by a signal');
   await assertPortBindable(port);
+});
+
+test('BE-PR425-P2-2: stopChild without closedPromise returns at once for an already exited child', { timeout: 10000 }, async () => {
+  const child = spawn(process.execPath, ['-e', 'process.exit(0)'], { stdio: ['pipe', 'pipe', 'pipe'] });
+  await new Promise((resolve) => child.once('exit', resolve));
+  // 远超用例自身 10s 上限：没有立即返回就会被测试超时判失败
+  await stopChild(child, { timeoutMs: 60000, graceMs: 60000 });
+});
+
+test('BE-PR425-P2-2: stopChild still kills a non-detached child that ignores stdin/SIGTERM (group kill reports ESRCH)', { timeout: 15000 }, async (t) => {
+  const py = await resolvePython({ root: ROOT });
+  assert.equal(py.ok, true, py.error || 'Python unavailable');
+  const child = spawn(py.cmd, [...py.args, '-c', 'import signal, sys, time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\nprint("READY", flush=True)\ntime.sleep(60)'], {
+    cwd: ROOT,
+    env: pythonEnv(process.env, { root: ROOT }),
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  assert.equal(child.pid > 0, true);
+  t.after(() => { try { child.kill('SIGKILL'); } catch { /* already exited */ } });
+  await new Promise((resolve, reject) => {
+    // watchdog: 子进程不打 READY 就永远等不到，用墙钟兜底让用例失败而不是挂死
+    const timer = setTimeout(() => reject(new Error('child did not become ready')), 8000);
+    child.stdout.on('data', (d) => { if (/READY/.test(String(d))) { clearTimeout(timer); resolve(); } });
+    child.once('exit', (code) => { clearTimeout(timer); reject(new Error(`child exited early (${code})`)); });
+  });
+  await stopChild(child, { timeoutMs: 300, graceMs: 100 });
+  assert.notEqual(child.exitCode === null && child.signalCode === null, true, 'non-detached child must have been killed');
 });
 
 test('BE-PR416-P2-8: CLI normal exit with --server python --s1-only serves site, exits 0, and leaves zero orphan server', async (t) => {
@@ -224,6 +254,105 @@ test('BE-PR416-P2-8: CLI normal exit with --server python --s1-only serves site,
   const report = JSON.parse(fs.readFileSync(path.join(qaOut, 'report.json'), 'utf8'));
   assert.equal(report.ok, true);
   assert.ok(report.results.some((r) => r.name.includes('/data/docs.json') && r.pass));
+  await assertPortBindable(port);
+});
+
+test('negative fail-closed: live server holding port triggers EADDRINUSE and causes site-qa --server python to fail closed', async (t) => {
+  const base = makeTmp(t, 'bm-site-qa-busy-');
+  const siteDir = path.join(base, 'site');
+  const qaOut = path.join(base, 'qa-out');
+  const buildRes = spawnSync(process.execPath, [path.join(ROOT, 'tools/build-pages.mjs'), '--out', siteDir], { cwd: ROOT, encoding: 'utf8' });
+  assert.equal(buildRes.status, 0);
+
+  // Start a real live HTTP server occupying the port so both port-release check and --server python fail closed.
+  const occupant = http.createServer((_, res) => { res.writeHead(200); res.end('occupant'); });
+  await new Promise((resolve) => occupant.listen(0, '127.0.0.1', resolve));
+  // keep-alive 连接会拖住 close，先掐连接再关监听
+  const closeOccupant = () => new Promise((resolve) => { occupant.closeAllConnections?.(); occupant.close(() => resolve()); });
+  t.after(closeOccupant);
+  const busyPort = occupant.address().port;
+
+  let checkedSamples = 0;
+  await assert.rejects(
+    async () => {
+      checkedSamples += 1;
+      await assertPortBindable(busyPort);
+    },
+    /still busy \(orphan server\): EADDRINUSE/,
+  );
+  assert.equal(checkedSamples, 1, 'orphan-port negative check must execute >= 1 real sample');
+
+  // spawnSync 会卡住事件循环，占端口的 occupant 就无法应答；异步 spawn 才是「活的占用者」
+  const res = await new Promise((resolve, reject) => {
+    const child = spawn(
+      process.execPath,
+      [SITE_QA, '--dir', siteDir, '--out', qaOut, '--server', 'python', '--port', String(busyPort), '--s1-only'],
+      { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'] },
+    );
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (d) => { stdout += d; });
+    child.stderr.on('data', (d) => { stderr += d; });
+    // watchdog: site-qa 卡死不退时兜底，让用例失败而不是挂满 CI
+    const timer = setTimeout(() => { child.kill('SIGKILL'); reject(new Error(`site-qa timed out:\n${stdout}\n${stderr}`)); }, 30000);
+    child.once('error', (err) => { clearTimeout(timer); reject(err); });
+    child.once('close', (code, signal) => { clearTimeout(timer); resolve({ status: code, signal, stdout, stderr }); });
+  });
+  await closeOccupant();
+  assert.equal(res.signal, null, `site-qa must exit by itself, not by signal:\n${res.stdout}\n${res.stderr}`);
+  assert.equal(res.status, 1, `site-qa must fail closed when target port is already held by another live server:\n${res.stdout}\n${res.stderr}`);
+  const report = JSON.parse(fs.readFileSync(path.join(qaOut, 'report.json'), 'utf8'));
+  assert.equal(report.status, 'failed');
+  assert.equal(report.ok, false);
+  assert.equal(report.results.find((r) => r.name === 'local server started')?.pass, false);
+});
+
+test('stopChild force-kills launcher + grandchild process tree ignoring stdin/SIGTERM and releases listening port', async (t) => {
+  const py = await resolvePython({ root: ROOT });
+  assert.equal(py.ok, true, py.error || 'Python unavailable');
+  const port = await allocateEphemeralPort();
+
+  const grandchildCode = [
+    'import http.server, signal, sys',
+    'if hasattr(signal, "SIGTERM"): signal.signal(signal.SIGTERM, signal.SIG_IGN)',
+    "with http.server.HTTPServer(('127.0.0.1', int(sys.argv[1])), http.server.SimpleHTTPRequestHandler) as s:",
+    '    print("READY", flush=True)',
+    '    s.serve_forever()',
+  ].join('\n');
+  const launcherCode = [
+    'import signal, subprocess, sys',
+    'if hasattr(signal, "SIGTERM"): signal.signal(signal.SIGTERM, signal.SIG_IGN)',
+    'p = subprocess.Popen([sys.executable, "-c", sys.argv[1], sys.argv[2]], stdin=subprocess.DEVNULL)',
+    'p.wait()',
+  ].join('\n');
+
+  const child = spawn(py.cmd, [...py.args, '-c', launcherCode, grandchildCode, String(port)], {
+    cwd: ROOT,
+    env: pythonEnv(process.env, { root: ROOT }),
+    stdio: ['pipe', 'pipe', 'pipe'],
+    detached: process.platform !== 'win32',
+    windowsHide: true,
+  });
+  const closedPromise = new Promise((resolve) => {
+    child.once('close', resolve);
+    child.once('error', resolve);
+  });
+  t.after(() => stopChild(child, { closedPromise, graceMs: 50, timeoutMs: 500 }));
+
+  let out = '';
+  await new Promise((resolve, reject) => {
+    // watchdog: cap wait for real Python grandchild HTTP server stdout READY signal
+    const timer = setTimeout(() => reject(new Error(`grandchild server did not become ready:\n${out}`)), 8000);
+    child.stdout.on('data', (d) => {
+      out += d;
+      if (/READY/.test(out)) { clearTimeout(timer); resolve(); }
+    });
+    child.stderr.on('data', (d) => { out += d; });
+    child.once('exit', (code) => { clearTimeout(timer); reject(new Error(`launcher exited early (${code}):\n${out}`)); });
+  });
+
+  await stopChild(child, { closedPromise, graceMs: 80, timeoutMs: 400 });
+  assert.notEqual(child.exitCode === null && child.signalCode === null, true, 'launcher process tree must have exited');
   await assertPortBindable(port);
 });
 
