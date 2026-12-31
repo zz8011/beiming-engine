@@ -1,0 +1,1 @@
+- 扩展 `core/kernel/director-spec.schema.json` 的 `$defs.optics` 可选字段，新增 `camera_move_id`（32 项枚举）、`anti_glitch_profile`（6 项枚举）、`is_still_macro`（boolean）与 `cut_style`（8 项枚举）并保持 `focal_length_mm` 超集兼容 9 档电影定焦；补充跨仓黄金夹具 `core/kernel/fixtures/positive_wave1_dop_optics.json` 与正负向契约单测，对既有 DirectorSpec v2 夹具与作品画面无影响。
