@@ -8,6 +8,7 @@ import {
   PATHTRACE_DENOISES, PATHTRACE_OVERLAYS, PATHTRACE_PRESETS, TRANSITIONS, validateFilm,
 } from '../../engine/production/film.js';
 import { BUILTIN_ROUTES } from '../../engine/production/routes.js';
+import { CLOCK_DOMAINS, DEPENDENCY_FIELDS } from '../../engine/production/incremental.js';
 import { REPO, minimalFilm, runFilm, tempFilm } from './helpers.mjs';
 
 const schema = JSON.parse(readFileSync(join(REPO, 'engine', 'production', 'film.schema.json'), 'utf8'));
@@ -73,6 +74,55 @@ test('取值表相同：路线、后端、评估方式、转场、事件域、�
     const f = minimalFilm(); delete f[k];
     assert.ok(validateFilm(f, { checkFiles: false }).diagnostics.some(d => d.level === 'error'), `删掉 ${k} 应当报错`);
   }
+});
+
+test('增量缓存的依赖声明：shots[].dependencies（七项）与片级 / 镜头的 seed、globalParams 登记在白名单与 schema 中，写错类型判错', () => {
+  const S = P.shots.items.properties;
+  for (const k of ['dependencies', 'overlay', 'subtitles', 'prices', 'seed']) {
+    assert.ok(FILM_FIELDS.shot.includes(k), `FILM_FIELDS.shot 应包含 ${k}`);
+    assert.ok(Object.hasOwn(S, k), `schema shots.items.properties 应包含 ${k}`);
+  }
+  for (const k of ['globalParams', 'seed']) {
+    assert.ok(FILM_FIELDS.top.includes(k), `FILM_FIELDS.top 应包含 ${k}`);
+    assert.ok(Object.hasOwn(P, k), `schema 顶层应包含 ${k}`);
+  }
+  assert.deepEqual(keys(S.dependencies.properties), [...DEPENDENCY_FIELDS].sort());
+  assert.deepEqual(S.dependencies.properties.clock.enum, CLOCK_DOMAINS);
+
+  // 按文档写的合法声明：0 错误
+  const full = { clock: 'local', priorState: ['S1'], sharedAssets: ['model:hero@v1'], randomStream: { seed: 3 }, audio: ['hit'], globalParams: ['exposure'], overlayIsolated: true };
+  const ok = minimalFilm({ seed: 42, globalParams: { exposure: 1 }, shots: [{ id: 'S1', in: 0, out: 48, seed: 7, prices: { sku: '¥1999' } }, { id: 'S2', in: 48, out: 96, seed: 8, dependencies: full }] });
+  assert.deepEqual(validateFilm(ok, { checkFiles: false }).diagnostics.filter(d => d.level === 'error'), []);
+
+  // 写错类型、引用不存在的镜头：判错（看不懂的声明若放行，写的人以为自己声明了只依赖局部）
+  const dep = 'shots[1].dependencies';
+  const withDep = dependencies => {
+    const f = structuredClone(ok);
+    f.shots[1].dependencies = { ...full, ...dependencies };
+    return validateFilm(f, { checkFiles: false }).diagnostics;
+  };
+  for (const [label, dependencies, where] of [
+    ['clock 拼错', { clock: 'lokal' }, `${dep}.clock`],
+    ['overlayIsolated 是字符串', { overlayIsolated: 'true' }, `${dep}.overlayIsolated`],
+    ['priorState 是字符串', { priorState: 'true' }, `${dep}.priorState`],
+    ['priorState 数组里有数字', { priorState: ['S1', 1] }, `${dep}.priorState`],
+    ['priorState 引用不存在的镜头', { priorState: ['S9'] }, `${dep}.priorState`],
+    ['sharedAssets 是字符串', { sharedAssets: 'model:hero@v1' }, `${dep}.sharedAssets`],
+    ['randomStream 是数字', { randomStream: 42 }, `${dep}.randomStream`],
+    ['randomStream.seed 不是整数', { randomStream: { seed: '3' } }, `${dep}.randomStream`],
+    ['audio 是数字', { audio: 0 }, `${dep}.audio`],
+    ['globalParams 是字符串', { globalParams: 'exposure' }, `${dep}.globalParams`],
+  ]) {
+    assert.ok(withDep(dependencies).some(d => d.level === 'error' && d.code === 'shot-dependencies-invalid' && d.path === where), `${label}: ${JSON.stringify(withDep(dependencies))}`);
+  }
+  const invalid = (patch, code, where) => {
+    const f = minimalFilm(patch);
+    assert.ok(validateFilm(f, { checkFiles: false }).diagnostics.some(d => d.level === 'error' && d.code === code && d.path === where), `${where}: ${JSON.stringify(patch)}`);
+  };
+  invalid({ seed: '42' }, 'seed-invalid', 'seed');
+  invalid({ seed: 1.5 }, 'seed-invalid', 'seed');
+  invalid({ globalParams: [] }, 'global-params-invalid', 'globalParams');
+  invalid({ shots: [{ id: 'S1', in: 0, out: 48, seed: '7' }, { id: 'S2', in: 48, out: 96 }] }, 'shot-field-invalid', 'shots[0].seed');
 });
 
 test('audio.erb：enabled 登记在契约里（打开 ERB 拟音过严格校验），写错类型判错', () => {
@@ -158,5 +208,47 @@ test('audio.telemetry / telemetryScale / dialogue / qa 与 aigc.tools 登记在�
     mutate(f);
     const r = validateFilm(f, { checkFiles: false });
     assert.ok(r.diagnostics.some(d => d.code === 'unknown-field' && d.path === path), `${path}: ${JSON.stringify(r.diagnostics)}`);
+  }
+});
+
+test('shots[].dependencies 拒绝依赖环（自环与多节点环）、randomStream 未知键与字符串数组空项（P1-2 & P2-1）', () => {
+  // 1) 自环 A -> A
+  const selfLoop = minimalFilm({
+    shots: [{ id: 'A', in: 0, out: 96, dependencies: { priorState: ['A'] } }],
+  });
+  const rSelf = validateFilm(selfLoop, { checkFiles: false });
+  assert.ok(rSelf.diagnostics.some(d => d.level === 'error' && d.code === 'shot-dependencies-cycle'), JSON.stringify(rSelf.diagnostics));
+
+  // 2) 3 节点环 S1 -> S2 -> S3 -> S1
+  const triCycle = minimalFilm({
+    output: { ...minimalFilm().output, frameCount: 144 },
+    shots: [
+      { id: 'S1', in: 0, out: 48, dependencies: { priorState: ['S2'] } },
+      { id: 'S2', in: 48, out: 96, dependencies: { priorState: ['S3'] } },
+      { id: 'S3', in: 96, out: 144, dependencies: { priorState: ['S1'] } },
+    ],
+  });
+  const rTri = validateFilm(triCycle, { checkFiles: false });
+  assert.ok(rTri.diagnostics.some(d => d.level === 'error' && d.code === 'shot-dependencies-cycle'), JSON.stringify(rTri.diagnostics));
+
+  // 3) randomStream 对象未知键必须报 unknown-field（与 schema additionalProperties: false 对齐）
+  const badRand = minimalFilm({
+    shots: [{ id: 'S1', in: 0, out: 96, dependencies: { randomStream: { seed: 42, extra: 1 } } }],
+  });
+  const rRand = validateFilm(badRand, { checkFiles: false });
+  assert.ok(rRand.diagnostics.some(d => d.code === 'unknown-field' && d.path === 'shots[0].dependencies.randomStream.extra'), JSON.stringify(rRand.diagnostics));
+
+  // 4) 字符串数组项空字符串必须被拒，且 schema 含 minLength: 1
+  const depProps = P.shots.items.properties.dependencies.properties;
+  assert.equal(depProps.priorState.oneOf[1].items.minLength, 1);
+  assert.equal(depProps.sharedAssets.items.minLength, 1);
+  assert.equal(depProps.audio.oneOf[1].items.minLength, 1);
+  assert.equal(depProps.globalParams.oneOf[1].items.minLength, 1);
+  for (const field of ['priorState', 'sharedAssets', 'audio', 'globalParams']) {
+    const badEmpty = minimalFilm({
+      shots: [{ id: 'S1', in: 0, out: 96, dependencies: { [field]: [''] } }],
+    });
+    const rEmpty = validateFilm(badEmpty, { checkFiles: false });
+    assert.ok(rEmpty.diagnostics.some(d => d.level === 'error' && d.code === 'shot-dependencies-invalid' && d.path === `shots[0].dependencies.${field}`), `${field}: ${JSON.stringify(rEmpty.diagnostics)}`);
   }
 });

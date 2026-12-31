@@ -58,6 +58,13 @@
       "module": "main.js",
       "evaluation": "absolute",
       "lookPreset": "beiming-original@v1/wide",
+      "dependencies": {
+        "clock": "global",
+        "randomStream": "global",
+        "audio": true,
+        "globalParams": true,
+        "overlayIsolated": true
+      },
       "note": "单枚算力核爆散为 30,000 枚 GPU 驱动动态微体素（full 档实装 30,000 实例，降档平滑过渡至 15k/8k/3k），纯顶点着色器零掉帧形变「数字山海 → 全球网络球 → 精密矩阵地形」。点击舞台或下方按钮实时触发朱红电磁脉冲。",
       "in": 3024,
       "out": 3888

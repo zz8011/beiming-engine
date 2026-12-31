@@ -3,7 +3,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { isBuiltin } from 'node:module';
+import { dirname, join, relative, resolve } from 'node:path';
 import { qaExpectations, retime, validateFilm } from '../../engine/production/film.js';
 import {
   TimelineError, beatAt, beatGrid, beatOf, cutList, eventsSignature, frameOfBeat, frameToSeconds, globalFrame, legacyEvents, legacyTimeline,
@@ -77,9 +78,14 @@ test('只改镜头 B 的 out（120 → 132）：总长、切点、事件、QA �
   // 给旧消费者的导出也跟着变（声音表的 t）
   assert.equal(legacyTimeline(after).dur, 10.5);
   assert.equal(legacyEvents(after).ev.find(x => x.id === 'hud.scan').t, 143 / 24);
-  // 只平移不改内容的镜头 C：位置无关签名不变（ripple 不让它重渲）；镜头 B 变了
-  assert.equal(shotSignature(after, 'C'), shotSignature(before, 'C'));
+  // 保守失效（Fail-Closed）：未显式声明纯局部时钟的镜头 C 平移后签名必须变化；显式声明 clock=local + randomStream=local 时才允许平移复用
+  assert.notEqual(shotSignature(after, 'C'), shotSignature(before, 'C'));
   assert.notEqual(shotSignature(after, 'B'), shotSignature(before, 'B'));
+  const localRaw = structuredClone(raw);
+  localRaw.shots[2].dependencies = { clock: 'local', randomStream: 'local' };
+  const localBefore = validateFilm(localRaw, { checkFiles: false }).film;
+  const localAfter = retime(localRaw, 'B', { out: 132 }).normalized;
+  assert.equal(shotSignature(localAfter, 'C'), shotSignature(localBefore, 'C'));
   // 镜头 C 的鲲按镜头 C 的设计帧一拍三（films/beiming-10s/src/shotC.js 的 f = fg - FSHIFT）：时钟起点跟着镜头平移
   assert.equal(after.shots[2].actorClockOrigin.kun, 12);
   assert.equal(after.shots[1].actorClockOrigin.girl, 72);
@@ -130,8 +136,12 @@ test('刻意画面与豁免帧段（qa 段）也跟着镜头走：ripple 平移�
   assert.deepEqual(short.film.qa.intentional[1], { kind: 'black', from: 90, to: 92, reason: '片尾黑场' });
   assert.deepEqual(short.film.qa.waivers[0].frames, [84, 92]);
   assert.throws(() => retime(film, 'S2', { out: 88 }), err => err.code === 'retime-conflict' && /qa\.intentional\[1\]/.test(err.message) && !/qa\.waivers/.test(err.message));
-  // 位置无关签名：只平移的 S2 签名不变（刻意画面按镜头局部帧记）
-  assert.equal(shotSignature(r.normalized, 'S2'), shotSignature(validateFilm(film, { checkFiles: false }).film, 'S2'));
+  // 保守失效（Fail-Closed）：未显式声明 clock=local 的 S2 平移后签名必须变化；显式声明后才保持位置无关
+  assert.notEqual(shotSignature(r.normalized, 'S2'), shotSignature(validateFilm(film, { checkFiles: false }).film, 'S2'));
+  const localQaFilm = structuredClone(film);
+  localQaFilm.shots[1].dependencies = { clock: 'local', randomStream: 'local' };
+  const localQaAfter = retime(localQaFilm, 'S1', { out: 60 }).normalized;
+  assert.equal(shotSignature(localQaAfter, 'S2'), shotSignature(validateFilm(localQaFilm, { checkFiles: false }).film, 'S2'));
 });
 
 test('roll 换了归属的那几帧：贴切点的刻意画面与豁免跟着切点走，整段让给另一镜或被碰到的拒绝；校验器核对写了 shot 的刻意画面在那一镜里', () => {
@@ -266,4 +276,22 @@ test('pageTiming：页面从 film.json 读出 DUR、镜头起止秒、事件秒�
   const v1 = pageTiming({ route: 'c', title: 'x', dur: 3, fps: 24, size: [1920, 1080] });
   assert.deepEqual([v1.version, v1.frameCount, v1.shots.length, v1.events.length], [1, 72, 1, 0]);
   assert.throws(() => pageTiming({ schemaVersion: 2, output: { fps: 24, frameCount: 96 }, shots: [{ id: 'S1', in: 0, out: 40 }] }), e => e.code === 'shots-coverage');
+});
+
+test('timeline.js 是页面直接 import 的模块：它和它静态 import 到的每个模块都不碰 Node 内置模块（node:crypto 会让浏览器端整张模块图解析失败）', () => {
+  const seen = [];
+  const walk = file => {
+    if (seen.includes(file)) return;
+    seen.push(file);
+    const code = readFileSync(file, 'utf8');
+    const where = relative(REPO, file);
+    assert.doesNotMatch(code, /\b(?:import\s*\(|require\s*\(|createRequire\b)/, `${where} 用了动态加载，静态检查看不到它引进什么`);
+    for (const m of code.matchAll(/^\s*(?:import|export)\s+(?:[\s\S]*?\sfrom\s*)?['"]([^'"]+)['"]/gm)) {
+      assert.ok(!isBuiltin(m[1]), `${where} 引入了 Node 内置模块 ${m[1]}`);
+      if (m[1].startsWith('.')) walk(resolve(dirname(file), m[1]));
+    }
+  };
+  walk(join(REPO, 'engine', 'production', 'timeline.js'));
+  // 闭包里确实走到了依赖分析与摘要这两个模块（它们各自单独改成碰 Node 内置模块时，上面照样拦）
+  for (const rel of ['engine/core/tempo.js', 'engine/production/incremental.js', 'engine/core/hash.js']) assert.ok(seen.includes(join(REPO, ...rel.split('/'))), `闭包里应有 ${rel}`);
 });

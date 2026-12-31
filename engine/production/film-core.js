@@ -33,6 +33,7 @@ import { REPO_ROOT, formatJson, readJsonFile, sha256Text, writeJsonAtomic } from
 import { isAgentName, isPlaceholderQuote } from './vocab.js';
 import { validateSteps } from './route-registry.mjs';
 import { createTempo } from '../core/tempo.js';
+import { CLOCK_DOMAINS, DEPENDENCY_FIELDS } from './incremental.js';
 import {
   FRAME_EPS, SHOT_ID, TimelineError, beatGrid, checkShots, frameOfBeat, offGrid, retimeShot, secondsToFrame, stableStringify, timingOf,
 } from './timeline.js';
@@ -66,11 +67,11 @@ export const AIGC_MARK = AIGC_KINDS.visual;
 
 const FIELDS = {
   top: ['schemaVersion', '$comment', 'id', 'title', 'flow', 'route', 'backend', 'entry', 'output', 'shots', 'events', 'drive', 'timeline', 'tempo', 'cues',
-    'audio', 'deliveries', 'style', 'assets', 'credits', 'aigc', 'gates', 'native', 'pathtrace', 'cuecheck', 'qa', 'posterFrame', 'docs', 'methodRefs', 'mirror', 'next', 'notes'],
+    'audio', 'deliveries', 'style', 'assets', 'credits', 'aigc', 'gates', 'native', 'pathtrace', 'cuecheck', 'qa', 'posterFrame', 'docs', 'methodRefs', 'mirror', 'next', 'notes', 'globalParams', 'seed'],
   compat: ['dur', 'fps', 'size'],
   output: ['profile', 'width', 'height', 'fps', 'frameCount'],
   shot: ['id', 'in', 'out', 'name', 'purpose', 'module', 'backend', 'evaluation', 'lookPreset', 'transition', 'tracks', 'actorClockOrigin',
-    'framing', 'angle', 'camera', 'sound', 'desc', 'note'],
+    'dependencies', 'overlay', 'subtitles', 'prices', 'seed', 'framing', 'angle', 'camera', 'sound', 'desc', 'note'],
   event: ['id', 'frame', 'shot', 'end', 'audio', 'visual', 'domain', 'sync', 'beat', 'source', 'desc', 'note'],
   timeline: ['sections', 'beats', 'bars', 'meter', 'start', 'id', 'note'],
   tempo: ['id', 't0', 't1', 'bpm', 'meter', 'note'],
@@ -155,6 +156,7 @@ function timeHint(key, path) {
 
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isStr = v => typeof v === 'string' && v.trim().length > 0;
+const isStrList = v => Array.isArray(v) && v.every(isStr);
 const posInt = v => Number.isInteger(v) && v > 0;
 const nonNegInt = v => Number.isInteger(v) && v >= 0;
 const finite = v => typeof v === 'number' && Number.isFinite(v);
@@ -411,6 +413,8 @@ export function validateFilm(input, opts = {}) {
     }
   };
   known(f, [...FIELDS.top, 'holds', ...ROUTE_EXTENSION_FIELDS.top], '$', { compat: FIELDS.compat });
+  if (f.seed !== undefined && !Number.isInteger(f.seed)) err('seed-invalid', 'seed', `seed 必须是整数，收到 ${JSON.stringify(f.seed)}`);
+  if (f.globalParams !== undefined && !isObj(f.globalParams)) err('global-params-invalid', 'globalParams', 'globalParams 必须是对象');
   if (f.fonts !== undefined && (!Array.isArray(f.fonts) || f.fonts.some(item => !isObj(item) || !isStr(item.family) || !isStr(item.source)))) {
     err('fonts-invalid', 'fonts', 'fonts 必须是 [{ family, source, ... }] 数组');
   }
@@ -553,12 +557,40 @@ export function validateFilm(input, opts = {}) {
     if (s.module !== undefined) checkPath(s.module, `${p}.module`);
     if (s.backend !== undefined && route && Array.isArray(route.backends) && !route.backends.includes(s.backend)) err('backend-invalid', `${p}.backend`, `镜头后端只能是 ${route.backends.join(' / ')}`);
     if (s.evaluation !== undefined && !EVALUATIONS.includes(s.evaluation)) err('shot-evaluation-invalid', `${p}.evaluation`, `evaluation 只能是 ${EVALUATIONS.join(' / ')}（docs/routes/contracts.md §5）`);
+    if (s.dependencies !== undefined) {
+      const d = s.dependencies;
+      if (!isObj(d)) err('shot-dependencies-invalid', `${p}.dependencies`, 'dependencies 必须是对象');
+      else {
+        known(d, DEPENDENCY_FIELDS, `${p}.dependencies`);
+        if (d.clock !== undefined && !CLOCK_DOMAINS.includes(d.clock)) err('shot-dependencies-invalid', `${p}.dependencies.clock`, `clock 只能是 ${CLOCK_DOMAINS.join(' / ')}`);
+        if (d.overlayIsolated !== undefined && typeof d.overlayIsolated !== 'boolean') err('shot-dependencies-invalid', `${p}.dependencies.overlayIsolated`, 'overlayIsolated 必须是布尔值');
+        // 其余五项写错类型也判错：依赖解析把看不懂的声明一律按保守处理，写的人却以为自己声明了只依赖局部
+        if (d.priorState !== undefined && !(typeof d.priorState === 'boolean' || isStrList(d.priorState))) err('shot-dependencies-invalid', `${p}.dependencies.priorState`, 'priorState 只能是布尔值或镜头 id 数组');
+        else if (Array.isArray(d.priorState)) {
+          const ids = shots.filter(x => isObj(x) && isStr(x.id)).map(x => x.id);
+          for (const pid of d.priorState) if (!ids.includes(pid)) err('shot-dependencies-invalid', `${p}.dependencies.priorState`, `priorState 引用了不存在的镜头 ${JSON.stringify(pid)}`, `可用镜头：${ids.join('、')}`);
+        }
+        if (d.sharedAssets !== undefined && !isStrList(d.sharedAssets)) err('shot-dependencies-invalid', `${p}.dependencies.sharedAssets`, 'sharedAssets 必须是资产 id 数组');
+        if (d.randomStream !== undefined) {
+          if (isObj(d.randomStream)) {
+            known(d.randomStream, ['seed'], `${p}.dependencies.randomStream`);
+            if (!Number.isInteger(d.randomStream.seed)) err('shot-dependencies-invalid', `${p}.dependencies.randomStream`, 'randomStream 只能是 local / global 或 { seed }（seed 为整数）');
+          } else if (!['local', 'global'].includes(d.randomStream)) {
+            err('shot-dependencies-invalid', `${p}.dependencies.randomStream`, 'randomStream 只能是 local / global 或 { seed }（seed 为整数）');
+          }
+        }
+        for (const k of ['audio', 'globalParams']) {
+          if (d[k] !== undefined && !(typeof d[k] === 'boolean' || isStrList(d[k]))) err('shot-dependencies-invalid', `${p}.dependencies.${k}`, `${k} 只能是布尔值或 id 数组`);
+        }
+      }
+    }
     if (s.transition !== undefined) {
       if (!TRANSITIONS.includes(s.transition)) err('shot-transition-invalid', `${p}.transition`, `transition（进入本镜的方式）只能是 ${TRANSITIONS.join(' / ')}`);
       else if (i === 0 && !['cut', 'fade'].includes(s.transition)) err('shot-transition-invalid', `${p}.transition`, '第一镜只能是 cut（直接开始）或 fade（从黑场淡入）');
     }
     const unwritten = input.flow === 1 && typeof s.purpose === 'string';   // 新片的说明空着不算格式错：看片流程会逐镜点名（brief.js）
     for (const k of ['name', 'purpose', 'lookPreset', 'framing', 'angle', 'desc', 'note']) if (s[k] !== undefined && !isStr(s[k]) && !(k === 'purpose' && unwritten)) err('shot-field-invalid', `${p}.${k}`, `${k} 必须是非空字符串`);
+    if (s.seed !== undefined && !Number.isInteger(s.seed)) err('shot-field-invalid', `${p}.seed`, `seed 必须是整数，收到 ${JSON.stringify(s.seed)}`);
     const tracks = s.tracks;
     const trackIds = new Set();
     if (tracks !== undefined) {
@@ -594,6 +626,52 @@ export function validateFilm(input, opts = {}) {
       }
     }
   });
+
+  // 检测 priorState 依赖环（含自环与任意长度环）
+  if (shots) {
+    const validIds = new Set(shots.filter(x => isObj(x) && isStr(x.id)).map(x => x.id));
+    const idxById = new Map();
+    shots.forEach((s, i) => { if (isObj(s) && isStr(s.id) && !idxById.has(s.id)) idxById.set(s.id, i); });
+    const adj = new Map();
+    shots.forEach((s, i) => {
+      if (!isObj(s) || !isStr(s.id)) return;
+      const d = isObj(s.dependencies) ? s.dependencies : null;
+      const edges = new Set();
+      if (d && Array.isArray(d.priorState)) {
+        for (const pid of d.priorState) if (validIds.has(pid)) edges.add(pid);
+      }
+      const seq = s.evaluation === 'sequential' || s.transition === 'continuous' || s.transition === 'dissolve';
+      if (seq || d?.priorState === true) {
+        for (let j = 0; j < i; j++) {
+          if (isObj(shots[j]) && isStr(shots[j].id)) edges.add(shots[j].id);
+        }
+      }
+      adj.set(s.id, [...edges]);
+    });
+    const state = new Map(); // 0=unvisited, 1=visiting, 2=done
+    const reported = new Set();
+    const stack = [];
+    const dfs = u => {
+      state.set(u, 1);
+      stack.push(u);
+      for (const v of adj.get(u) ?? []) {
+        const st = state.get(v) ?? 0;
+        if (st === 1) {
+          const start = stack.indexOf(v);
+          const cycle = [...stack.slice(start), v];
+          if (!reported.has(u)) {
+            reported.add(u);
+            err('shot-dependencies-cycle', `shots[${idxById.get(u)}].dependencies.priorState`, `priorState 存在依赖环：${cycle.join(' -> ')}`);
+          }
+        } else if (st === 0) {
+          dfs(v);
+        }
+      }
+      stack.pop();
+      state.set(u, 2);
+    };
+    for (const id of idxById.keys()) if ((state.get(id) ?? 0) === 0) dfs(id);
+  }
 
   // 10. 节拍
   let grid = null;

@@ -19,9 +19,10 @@
 //   retimeShot(film, id, { out | length }, { mode: 'ripple' | 'roll' })
 //                                             改一个镜头的出点：ripple 后续镜头、事件、刻意画面（qa.intentional）、豁免帧段、海报帧、角色起点整体顺延，总帧数随之变；
 //                                             roll 只挪本镜与下一镜之间的切点，总帧数不变。返回新对象，不改入参
-//   timingSignature / eventsSignature / shotSignature(film, id)
-//                                             稳定的 JSON 文本：前两个给闸门判断"认可之后切点 / 事件改没改"，
-//                                             shotSignature 与镜头在片中的位置无关（只含长度、本镜字段、局部帧事件），给镜头级缓存键
+//   timingSignature / eventsSignature    稳定的 JSON 文本：给闸门判断"认可之后切点 / 事件改没改"
+//   shotSignature(film, id, context)     镜头的依赖感知签名（JSON 文本），给镜头级缓存键。默认 Fail-Closed：镜头在片中的位置、
+//                                         全局事件帧、前序镜头的摘要都算进去；只有显式声明 dependencies.clock === 'local'（且无前序耦合、
+//                                         源码没读全局时间 t）的镜头才与位置无关。规则与分层摘要（shotLayerSignatures 等）在 incremental.js
 // 节拍（与 engine/core/tempo.js 同一公式，存储一律用帧）
 //   beatGrid(timeline, { fps, frameCount })   三种写法统一成拍点帧表：
 //                                               { sections: [{ id, start, bpm, meter }] }  按 BPM 分段（start 为整数帧）
@@ -39,6 +40,15 @@
 //
 // 出错一律抛 TimelineError（code、message、hint），不静默修正。
 import { createTempoFromFrames } from '../core/tempo.js';
+import {
+  auditShotSourceClock,
+  computeShotSignature,
+  filmIncrementalDigest,
+  planIncrementalInvalidation,
+  resolveShotDependencies,
+  shotLayerSignatures,
+} from './incremental.js';
+export { auditShotSourceClock, filmIncrementalDigest, planIncrementalInvalidation, resolveShotDependencies, shotLayerSignatures };
 
 /** 帧号比较的容差：1e-6 帧（24 fps 下约 42 纳秒），只用来吸收浮点乘法误差。 */
 export const FRAME_EPS = 1e-6;
@@ -451,19 +461,16 @@ export function eventsSignature(film) {
   return stableStringify(ev.map(e => [e.id, e.frame, e.shot, e.end ?? null, e.audio ?? null, e.beat ?? null]));
 }
 
-/** 与镜头位置无关的签名：只平移不改内容的镜头签名不变（ripple 前面的镜头不会让它重渲）。 */
-export function shotSignature(film, shotId) {
+/**
+ * 镜头依赖感知签名（默认 Fail-Closed）：
+ * 仅当镜头显式声明 dependencies.clock === 'local'（且无前序状态耦合与全局时间读取）时，签名才与全局位置无关；
+ * 未声明或依赖全局时间 t 的镜头，签名纳入 globalIn/globalOut 与全局事件帧，杜绝 ripple 后静默脏缓存命中。
+ */
+export function shotSignature(film, shotId, context = {}) {
   requireShots(film);
   const i = shotIndex(film, shotId);
   if (i < 0) throw new TimelineError('shot-unknown', `没有镜头 ${shotId}`);
-  const s = film.shots[i], o = film.output;
-  const { in: _in, out: _out, actorClockOrigin, ...fields } = s;
-  const origins = isObj(actorClockOrigin) ? Object.fromEntries(Object.entries(actorClockOrigin).map(([k, f]) => [k, f - s.in])) : undefined;
-  const events = (film.events ?? []).filter(e => e.shot === s.id).map(e => ({ ...e, frame: e.frame - s.in, end: e.end === undefined ? undefined : e.end - s.in }))
-    .sort((a, b) => a.frame - b.frame || String(a.id).localeCompare(String(b.id)));
-  const ranges = qaRanges(film).map(r => [r.label.replace(/\[\d+\].*$/, ''), ...r.get()]).filter(([, a, b]) => a < s.out && b > s.in)
-    .map(([list, a, b]) => [list, Math.max(a, s.in) - s.in, Math.min(b, s.out) - s.in]).sort((x, y) => x[1] - y[1] || x[2] - y[2] || x[0].localeCompare(y[0]));
-  return stableStringify({ fps: o.fps, width: o.width, height: o.height, length: s.out - s.in, shot: fields, originsLocal: origins, events, ranges });
+  return computeShotSignature(film, shotId, context);
 }
 
 // ───────────────────────── 节拍 ─────────────────────────
