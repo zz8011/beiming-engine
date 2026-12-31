@@ -14,9 +14,9 @@ import {
 
 const SR = 48000;
 const near = (actual, expected, tolerance = 1e-9) => assert.ok(Math.abs(actual - expected) <= tolerance, `expected ${expected} ±${tolerance}, got ${actual}`);
-const hasUnsharp = filters => filters.some(f => /\bunsharp\b/i.test(f));
+const hasUnsharp = filters => filters.some(f => /\bunsharp(?:_[a-z0-9]+)?\b/i.test(f));
 const rms = block => Math.sqrt(block.reduce((sum, v) => sum + v * v, 0) / block.length);
-const PLANNED = ['scale=1920:1080', 'unsharp=5:5:1.0:5:5:0.0', '[0:v]unsharp', 'vignette=angle=0.5'];
+const PLANNED = ['scale=1920:1080', 'unsharp=5:5:1.0:5:5:0.0', 'unsharp_opencl=5:5:1.0', 'vignette=angle=0.5'];
 const SHOT = (shot_id, duration_sec, optics, audio_beat_map) => ({
   shot_id, duration_sec, render_tier: 'proxy_l1_animatic', ...(optics ? { optics } : {}), ...(audio_beat_map ? { audio_beat_map } : {}),
 });
@@ -35,17 +35,29 @@ function expectFail(fn, code, path) {
   negSamples += 1;
 }
 
-test('① 微距防微抖调色：is_still_macro === true 产出 hqdn3d=1.2:1.0:3.0:2.5 且严格不含 unsharp；false / 缺省原样返回', () => {
+test('① 微距防微抖调色：is_still_macro === true 产出 hqdn3d=1.2:1.0:3.0:2.5 且严格不含 unsharp 家族；false / 缺省原样返回', () => {
   assert.equal(STILL_MACRO_DENOISE_FILTER, 'hqdn3d=1.2:1.0:3.0:2.5');
   const macro = stillMacroGradeFilters({ is_still_macro: true }, PLANNED);
   assert.deepEqual(macro, ['scale=1920:1080', 'vignette=angle=0.5', 'hqdn3d=1.2:1.0:3.0:2.5']);
-  assert.equal(hasUnsharp(macro), false, '微距档严格不含 unsharp');
+  assert.equal(hasUnsharp(macro), false, '微距档严格不含 unsharp 家族');
   assert.equal(macro.at(-1), 'hqdn3d=1.2:1.0:3.0:2.5', '降噪挂在链尾');
   assert.deepEqual(stillMacroGradeFilters({ is_still_macro: true }), ['hqdn3d=1.2:1.0:3.0:2.5']);
   posSamples += 4;
 
-  // 行为不变：false / 缺省 / 无 optics / 只有别的 cut_style，都拿到同一个数组，unsharp 照挂、不挂 hqdn3d
-  for (const optics of [{ is_still_macro: false }, {}, { is_still_macro: undefined }, undefined, null, { cut_style: 'silent_boom' }, 'is_still_macro']) {
+  // unsharp 家族整族都摘：裸 unsharp、_opencl / _vaapi 变体、无参数的 unsharp、带首尾空白的，非锐化的一项不少
+  assert.deepEqual(stillMacroGradeFilters({ is_still_macro: true }, [
+    'unsharp_opencl=5:5:1.0', 'scale=1920:1080', 'unsharp_vaapi=1:1:1.0', 'unsharp=5:5:1.0:5:5:0.0', ' unsharp ', 'vignette=angle=0.5',
+  ]), ['scale=1920:1080', 'vignette=angle=0.5', 'hqdn3d=1.2:1.0:3.0:2.5']);
+  posSamples += 1;
+
+  // 幂等：二次调用不重复追加 hqdn3d，已经挂着 hqdn3d 的数组也不再长
+  const once = stillMacroGradeFilters({ is_still_macro: true }, PLANNED);
+  assert.deepEqual(stillMacroGradeFilters({ is_still_macro: true }, once), once, '二次调用幂等');
+  assert.deepEqual(stillMacroGradeFilters({ is_still_macro: true }, [STILL_MACRO_DENOISE_FILTER]), [STILL_MACRO_DENOISE_FILTER]);
+  posSamples += 2;
+
+  // 行为不变：false / 缺省 / 无 optics / 只有别的 cut_style，都拿到同一个数组，锐化照挂、不挂 hqdn3d
+  for (const optics of [{ is_still_macro: false }, {}, { is_still_macro: undefined }, undefined, { cut_style: 'silent_boom' }]) {
     const out = stillMacroGradeFilters(optics, PLANNED);
     assert.equal(out, PLANNED);
     assert.equal(hasUnsharp(out), true);
@@ -56,10 +68,29 @@ test('① 微距防微抖调色：is_still_macro === true 产出 hqdn3d=1.2:1.0:
   expectFail(() => stillMacroGradeFilters({ is_still_macro: 'true' }, PLANNED), 'DIRECTORSPEC_INVALID_STILL_MACRO', '/optics/is_still_macro');
   expectFail(() => stillMacroGradeFilters({ is_still_macro: 1 }, []), 'DIRECTORSPEC_INVALID_STILL_MACRO', '/optics/is_still_macro');
   expectFail(() => stillMacroGradeFilters(undefined, 'scale=1'), 'DIRECTORSPEC_INVALID_GRADE_FILTERS', '/grade');
-  expectFail(() => stillMacroGradeFilters(undefined, ['scale=1', null]), 'DIRECTORSPEC_INVALID_GRADE_FILTERS', '/grade');
-  expectFail(() => stillMacroGradeFilters(undefined, ['']), 'DIRECTORSPEC_INVALID_GRADE_FILTERS', '/grade');
-  // 一项里塞了多段链：靠名字摘不干净，拒收而不是静默放行锐化
-  expectFail(() => stillMacroGradeFilters({ is_still_macro: true }, ['scale=1,unsharp=5:5,format=yuv420p']), 'DIRECTORSPEC_SHARPEN_NOT_REMOVABLE', '/grade');
+  expectFail(() => stillMacroGradeFilters(undefined, ['scale=1', null]), 'DIRECTORSPEC_INVALID_GRADE_FILTERS', '/grade/1');
+  expectFail(() => stillMacroGradeFilters(undefined, ['']), 'DIRECTORSPEC_INVALID_GRADE_FILTERS', '/grade/0');
+  // P2-1：纯空白串、对象项与稀疏空槽都拒收
+  expectFail(() => stillMacroGradeFilters(undefined, ['   ']), 'DIRECTORSPEC_INVALID_GRADE_FILTERS', '/grade/0');
+  expectFail(() => stillMacroGradeFilters(undefined, [{}, 'scale=1']), 'DIRECTORSPEC_INVALID_GRADE_FILTERS', '/grade/0');
+  const sparse = ['scale=1920:1080', 'vignette=angle=0.5'];
+  sparse.length = 3;
+  expectFail(() => stillMacroGradeFilters(undefined, sparse), 'DIRECTORSPEC_INVALID_GRADE_FILTERS', '/grade/2');
+  expectFail(() => stillMacroGradeFilters({ is_still_macro: true }, sparse), 'DIRECTORSPEC_INVALID_GRADE_FILTERS', '/grade/2');
+
+  // P1-1：多段链或带 pad 标签的锐化项摘不干净就拒收，绝不连带删丢邻项
+  expectFail(() => stillMacroGradeFilters({ is_still_macro: true }, ['unsharp=5:5:1.0,scale=1920:1080']), 'DIRECTORSPEC_SHARPEN_NOT_REMOVABLE', '/grade/0');
+  expectFail(() => stillMacroGradeFilters({ is_still_macro: true }, ['[0:v]unsharp=5:5:1.0[v1]', '[v1]vignette']), 'DIRECTORSPEC_SHARPEN_NOT_REMOVABLE', '/grade/0');
+  expectFail(() => stillMacroGradeFilters({ is_still_macro: true }, ['scale=1920:1080', 'unsharp_opencl=5:5:1.0,format=yuv420p']), 'DIRECTORSPEC_SHARPEN_NOT_REMOVABLE', '/grade/1');
+  expectFail(() => stillMacroGradeFilters({ is_still_macro: true }, ['scale=1,unsharp=5:5,format=yuv420p']), 'DIRECTORSPEC_SHARPEN_NOT_REMOVABLE', '/grade/0');
+  expectFail(() => stillMacroGradeFilters({ is_still_macro: true }, ['scale=1920:1080', 'format=rgb24', 'unsharp=5:5;format=yuv420p']), 'DIRECTORSPEC_SHARPEN_NOT_REMOVABLE', '/grade/2');
+  expectFail(() => stillMacroGradeFilters({ is_still_macro: true }, ['unsharp[v1]']), 'DIRECTORSPEC_SHARPEN_NOT_REMOVABLE', '/grade/0');
+
+  // P2-3：optics 不是普通对象或带 getter 一律拒收
+  for (const bad of [null, [], new Date(), 'is_still_macro', 5]) {
+    expectFail(() => stillMacroGradeFilters(bad, PLANNED), 'DIRECTORSPEC_INVALID_OPTIONS', '/optics');
+  }
+  expectFail(() => stillMacroGradeFilters({ get is_still_macro() { return true; } }, PLANNED), 'DIRECTORSPEC_INVALID_OPTIONS', '/optics/is_still_macro');
 });
 
 test('② silent_boom：窗口中段增益精确 0.10（-20 dB）、120 ms 斜坡线性且首尾无跳变、窗外逐样本不变', () => {
@@ -117,7 +148,12 @@ test('② silent_boom：窗口中段增益精确 0.10（-20 dB）、120 ms 斜�
 });
 
 test('② silent_boom 超短窗口（< 240 ms）：斜坡对称夹到半窗，不越界、不崩溃，中点增益仍是 0.10', () => {
-  for (const [label, ta, tb, span] of [['200 ms', 0.5, 0.7, 9600], ['100 ms', 1, 1.1, 4800], ['1 帧 @24fps（奇数个采样）', 2, 2 + 1 / 24, 2000], ['2 个采样', 3, 3 + 2 / SR, 2]]) {
+  for (const [label, ta, tb, span] of [
+    ['200 ms', 0.5, 0.7, 9600], ['100 ms', 1, 1.1, 4800],
+    ['1 帧 @24fps（2000 个采样，偶数）', 2, 2 + 1 / 24, 2000],
+    ['2001 个采样（奇数）', 2, 2 + 2001 / SR, 2001],
+    ['2 个采样', 3, 3 + 2 / SR, 2],
+  ]) {
     const env = silentBoomEnvelope({ ta, tb, sampleRate: SR });
     assert.deepEqual({ start: env.start, end: env.end, ramp: env.ramp }, { start: Math.round(ta * SR), end: Math.round(tb * SR), ramp: Math.floor(span / 2) }, label);
     const gains = Array.from({ length: span + 2 }, (_, k) => silentBoomGainAt(env, env.start - 1 + k));
@@ -139,6 +175,22 @@ test('② silent_boom 超短窗口（< 240 ms）：斜坡对称夹到半窗，�
   assert.equal(silentBoomEnvelope({ ta: 1, tb: 2, sampleRate: 44100 }).ramp, 5292);
   assert.equal(silentBoomEnvelope({ ta: 1, tb: 2, sampleRate: 96000 }).ramp, 11520);
   posSamples += 2;
+
+  // P1-2：斜坡至少 1 个采样，构造出的包络必须能被自己的消费端接受（含 1..5 Hz 极小采样率与奇数个采样）
+  for (const sampleRate of [1, 2, 3, 4, 5, 8, 44100, 48000, 96000]) {
+    for (const span of [2, 3, 4, 5, 7, 24, 101]) {
+      const e = silentBoomEnvelope({ ta: 0, tb: span / sampleRate, sampleRate });
+      assert.ok(e.ramp >= 1 && e.start + 2 * e.ramp <= e.end, `sampleRate=${sampleRate} span=${span}：斜坡不越界`);
+      assert.deepEqual([silentBoomGainAt(e, e.start), silentBoomGainAt(e, e.start + e.ramp), silentBoomGainAt(e, e.end)], [1, SILENT_BOOM.gain, 1], `sampleRate=${sampleRate} span=${span}`);
+      assert.equal(applySilentBoom(Float64Array.from({ length: span }, () => 0.5), e, e.start).length, span);
+      dspSamples += span + 3;
+    }
+    posSamples += 1;
+  }
+  const tiny = silentBoomEnvelope({ ta: 0, tb: 10, sampleRate: 4 });
+  assert.deepEqual({ ...tiny }, { sampleRate: 4, start: 0, end: 40, ramp: 1, gain: 0.1 });
+  assert.equal(silentBoomGainAt(tiny, 1), SILENT_BOOM.gain, '4 Hz 采样率下窗口第 1 个采样即中点的 0.10');
+  posSamples += 2;
 });
 
 test('③ j_cut：|t0 - jt| <= 0.65 且 t0 >= 0.45 时入点精确提前 0.35 s 且不低于 0.05 s，否则原位', () => {
@@ -152,7 +204,7 @@ test('③ j_cut：|t0 - jt| <= 0.65 且 t0 >= 0.45 时入点精确提前 0.35 s 
     assert.equal(out.applied, applied, `jt=${jt} t0=${t0}`);
     assert.equal(Object.isFrozen(out), true);
     if (applied) {
-      near(out.audioIn, t0 - J_CUT.prelapSec);
+      near(out.audioIn, t0 - J_CUT.leadSec);
       assert.ok(out.audioIn >= J_CUT.minAudioInSec, `jt=${jt} t0=${t0}：入点 ${out.audioIn} 低于 0.05`);
     } else {
       assert.equal(out.audioIn, t0, '不满足条件的对白保持原位');
@@ -179,7 +231,7 @@ test('③ j_cut：|t0 - jt| <= 0.65 且 t0 >= 0.45 时入点精确提前 0.35 s 
       assert.equal(out.applied, expectApplied, `jt=${jt} t0=${t0}`);
       if (out.applied) {
         appliedSeen += 1;
-        near(t0 - out.audioIn, J_CUT.prelapSec);
+        near(t0 - out.audioIn, J_CUT.leadSec);
         assert.ok(out.audioIn >= J_CUT.minAudioInSec);
       } else {
         assert.equal(out.audioIn, t0);
@@ -188,7 +240,27 @@ test('③ j_cut：|t0 - jt| <= 0.65 且 t0 >= 0.45 时入点精确提前 0.35 s 
     }
   }
   assert.ok(appliedSeen > 0, '扫描里要有命中的样本');
-  assert.deepEqual(J_CUT, { prelapSec: 0.35, maxOffsetSec: 0.65, minDialogueSec: 0.45, minAudioInSec: 0.05 });
+  assert.deepEqual(J_CUT, { leadSec: 0.35, maxOffsetSec: 0.65, minDialogueSec: 0.45, minAudioInSec: 0.05 });
+
+  // P2-2：自定义提前量让 0.05 s 下限真正可用；去掉夹紧的变异在下面任何一例上都会红
+  assert.deepEqual(jCutAudioIn({ jt: 0, t0: 0.45, leadSec: 0.45 }), { applied: true, audioIn: 0.05 });
+  assert.deepEqual(jCutAudioIn({ jt: 0, t0: 0.45, leadSec: 0.7 }), { applied: true, audioIn: 0.05 }, '提前量大于入点时也夹到 0.05');
+  assert.deepEqual(jCutAudioIn({ jt: 1, t0: 1.5, leadSec: 0.6 }), { applied: true, audioIn: 0.9 });
+  assert.deepEqual(jCutAudioIn({ jt: 2, t0: 3.2, leadSec: 0.45 }), { applied: false, audioIn: 3.2 }, '不命中时自定义提前量不生效');
+  assert.deepEqual(jCutAudioIn({ jt: 2, t0: 2.5, leadSec: undefined }), { applied: true, audioIn: 2.15 }, 'leadSec 缺省回到 0.35');
+  for (const leadSec of [NaN, -0.1, Infinity, '0.35', null]) {
+    expectFail(() => jCutAudioIn({ jt: 1, t0: 1.5, leadSec }), 'DIRECTORSPEC_INVALID_CUT_TIME', '/audio/leadSec');
+  }
+  for (const leadSec of [0, 0.1, 0.35, 0.45, 0.6, 0.8]) {
+    for (const t0 of [0.45, 0.5, 0.65, 1, 1.5, 1.65]) {
+      const out = jCutAudioIn({ jt: 1, t0, leadSec });
+      assert.equal(out.applied, true, `leadSec=${leadSec} t0=${t0}`);
+      near(out.audioIn, Math.max(t0 - leadSec, J_CUT.minAudioInSec));
+      assert.ok(out.audioIn >= J_CUT.minAudioInSec);
+      dspSamples += 1;
+    }
+  }
+  posSamples += 5;
 });
 
 test('④ fail-closed：负数 / NaN / 逆序 / 零长时间窗与非法采样率一律拒收', () => {
@@ -200,7 +272,7 @@ test('④ fail-closed：负数 / NaN / 逆序 / 零长时间窗与非法采样�
     expectFail(() => silentBoomEnvelope({ ta, tb, sampleRate: SR }), 'DIRECTORSPEC_INVALID_CUT_WINDOW', '/audio/tb');
     expectFail(() => shotDirectives({ cut_style: 'silent_boom' }, { cutAt: ta, endAt: tb }), 'DIRECTORSPEC_INVALID_CUT_WINDOW', '/audio/tb');
   }
-  expectFail(() => shotDirectives({ cut_style: 'silent_boom' }, null), 'DIRECTORSPEC_INVALID_CUT_TIME', '/audio/ta');
+  expectFail(() => shotDirectives({ cut_style: 'silent_boom' }, null), 'DIRECTORSPEC_INVALID_OPTIONS', '/audio');
   expectFail(() => shotDirectives({ cut_style: 'silent_boom' }, { cutAt: 1 }), 'DIRECTORSPEC_INVALID_CUT_TIME', '/audio/tb');
   expectFail(() => shotDirectives({ cut_style: 'silent_boom' }, { cutAt: NaN, endAt: 2 }), 'DIRECTORSPEC_INVALID_CUT_TIME', '/audio/ta');
   expectFail(() => shotDirectives({ cut_style: 'j_cut' }, { cutAt: 1, endAt: 2, dialogueAt: NaN }), 'DIRECTORSPEC_INVALID_CUT_TIME', '/audio/t0');
@@ -213,7 +285,10 @@ test('④ fail-closed：负数 / NaN / 逆序 / 零长时间窗与非法采样�
   expectFail(() => silentBoomEnvelope({ ta: 0, tb: 1e-9, sampleRate: SR }), 'DIRECTORSPEC_INVALID_CUT_WINDOW', '/audio/tb');
   expectFail(() => silentBoomEnvelope({ ta: 0, tb: 1, sampleRate: 1 }), 'DIRECTORSPEC_INVALID_CUT_WINDOW', '/audio/tb');
   expectFail(() => silentBoomEnvelope(undefined), 'DIRECTORSPEC_INVALID_SAMPLE_RATE', '/audio/sampleRate');
-  expectFail(() => silentBoomEnvelope(null), 'DIRECTORSPEC_INVALID_SAMPLE_RATE', '/audio/sampleRate');
+  expectFail(() => silentBoomEnvelope(null), 'DIRECTORSPEC_INVALID_OPTIONS', '/audio');
+  // P1-2：极大时间窗乘采样率溢出成 Infinity/NaN，越界安全整数一律拒收
+  expectFail(() => silentBoomEnvelope({ ta: 1e305, tb: 2e305, sampleRate: SR }), 'DIRECTORSPEC_INVALID_CUT_WINDOW', '/audio/tb');
+  expectFail(() => silentBoomEnvelope({ ta: 1e12, tb: 1e12 + 1, sampleRate: SR }), 'DIRECTORSPEC_INVALID_CUT_WINDOW', '/audio/tb');
   for (const sampleRate of [0, -48000, 48000.5, NaN, Infinity, '48000', undefined, null, 769001, 2 ** 53]) {
     expectFail(() => silentBoomEnvelope({ ta: 1, tb: 2, sampleRate }), 'DIRECTORSPEC_INVALID_SAMPLE_RATE', '/audio/sampleRate');
   }
@@ -224,7 +299,7 @@ test('④ fail-closed：负数 / NaN / 逆序 / 零长时间窗与非法采样�
 
   // 包络与缓冲区：手搓的、越界的、坏下标的都不收
   const env = silentBoomEnvelope({ ta: 1, tb: 2, sampleRate: SR });
-  for (const broken of [null, undefined, { ...env, ramp: 0 }, { ...env, ramp: 5760 * 2 + 1 }, { ...env, gain: 0.5 }, { ...env, end: NaN }, { ...env, sampleRate: 0 }]) {
+  for (const broken of [null, undefined, [], new Date(), { ...env, ramp: 0 }, { ...env, ramp: 5760 * 2 + 1 }, { ...env, gain: 0.5 }, { ...env, end: NaN }, { ...env, sampleRate: 0 }]) {
     expectFail(() => silentBoomGainAt(broken, env.start + 1), 'DIRECTORSPEC_INVALID_CUT_WINDOW', '/audio');
     expectFail(() => applySilentBoom(new Float32Array(4), broken), 'DIRECTORSPEC_INVALID_CUT_WINDOW', '/audio');
   }
@@ -239,6 +314,23 @@ test('④ fail-closed：负数 / NaN / 逆序 / 零长时间窗与非法采样�
   expectFail(() => applySilentBoom(Float64Array.from([1, Infinity]), env, env.start), 'DIRECTORSPEC_INVALID_AUDIO_BUFFER', '/audio/samples/1');
   // 窗口之外的非有限采样不在挖槽触及的范围内，不拒
   assert.equal(Number.isNaN(applySilentBoom(Float32Array.from([NaN]), env)[0]), true);
+  posSamples += 1;
+
+  // P2-3：选项对象与包络只收无 getter 的普通对象，读值只读一次（防「先验后变」的 TOCTOU）
+  for (const bad of [null, [], new Date(), 'audio', 5]) {
+    expectFail(() => silentBoomEnvelope(bad), 'DIRECTORSPEC_INVALID_OPTIONS', '/audio');
+    expectFail(() => jCutAudioIn(bad), 'DIRECTORSPEC_INVALID_OPTIONS', '/audio');
+    expectFail(() => shotDirectives({ cut_style: 'silent_boom' }, bad), 'DIRECTORSPEC_INVALID_OPTIONS', '/audio');
+    expectFail(() => shotDirectives(bad, { cutAt: 0, endAt: 1 }), 'DIRECTORSPEC_INVALID_OPTIONS', '/optics');
+  }
+  expectFail(() => silentBoomEnvelope({ get ta() { return 1; }, tb: 2, sampleRate: SR }), 'DIRECTORSPEC_INVALID_OPTIONS', '/audio/ta');
+  expectFail(() => jCutAudioIn({ get jt() { return 1; }, t0: 2 }), 'DIRECTORSPEC_INVALID_OPTIONS', '/audio/jt');
+  expectFail(() => shotDirectives({ cut_style: 'j_cut' }, { get cutAt() { return 2; }, endAt: 3, dialogueAt: 2.5 }), 'DIRECTORSPEC_INVALID_OPTIONS', '/audio/cutAt');
+  let looks = 0;
+  const sneaky = { sampleRate: SR, start: SR, end: 2 * SR, ramp: 5760, get gain() { looks += 1; return looks === 1 ? 0.1 : 0.9; } };
+  expectFail(() => silentBoomGainAt(sneaky, SR), 'DIRECTORSPEC_INVALID_CUT_WINDOW', '/audio/gain');
+  expectFail(() => applySilentBoom(new Float32Array(4), sneaky), 'DIRECTORSPEC_INVALID_CUT_WINDOW', '/audio/gain');
+  assert.equal(looks, 0, 'getter 一次都不该被读');
   posSamples += 1;
 });
 
@@ -328,8 +420,8 @@ test('Codex P2 回归：含 silent_boom 镜头但没有任何 beat/TTS/SFX ancho
 });
 
 test('样本分母守卫：正负样本与 DSP 实测采样都 > 0 并打印真实分母', (t) => {
-  assert.ok(posSamples >= 100, `正样本分母不足：${posSamples}`);
-  assert.ok(negSamples >= 70, `负样本分母不足：${negSamples}`);
-  assert.ok(dspSamples >= 250000, `DSP 实测采样分母不足：${dspSamples}`);
+  assert.ok(posSamples >= 135, `正样本分母不足：${posSamples}`);
+  assert.ok(negSamples >= 120, `负样本分母不足：${negSamples}`);
+  assert.ok(dspSamples >= 267000, `DSP 实测采样分母不足：${dspSamples}`);
   t.diagnostic(`optics_directives_pos_samples=${posSamples} optics_directives_neg_samples=${negSamples} optics_directives_dsp_samples=${dspSamples}`);
 });
