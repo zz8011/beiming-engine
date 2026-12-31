@@ -102,7 +102,7 @@ async function boot() {
 
   const preset = resolveLook(style, 'wide');
   const ctx2d = overlay.getContext('2d');
-  const model = createDeckModel({ shots: film.shots, events: film.events, fps: timing.fps, dur: timing.DUR });
+  const model = createDeckModel({ shots: film.shots, events: film.events, fps: timing.fps, dur: film.output.frameCount / timing.fps });
   const shotSpec = new Map(film.shots.map(s => [s.id, s]));
   const copy = new Map(film.texts.map(x => [x.id, x]));
 
@@ -432,7 +432,7 @@ async function boot() {
       e.stopPropagation();
       unlockAudioOnGesture();
       const u = clamp(e.clientX / Math.max(1, window.innerWidth), 0, 1);
-      const totalFrames = film.output?.frameCount ?? Math.round(timing.dur * timing.fps);
+      const totalFrames = film.output?.frameCount ?? 0;
       model.seekFrame(Math.round(u * totalFrames));
     });
     document.body.appendChild(scrubHit);
@@ -758,7 +758,7 @@ async function boot() {
   Object.assign(window, {
     render,
     TIMELINE: timing,
-    DUR: timing.DUR,
+    DUR: film.output.frameCount / timing.fps,
     FPS: timing.fps,
     TEXTS: textT => { render(textT); return rows; },
   });
@@ -801,7 +801,7 @@ async function boot() {
       },
 
       async measureH4({ tier = 'full', warmup = 24, frames = 120, formation = 0 } = {}) {
-        const a05Start = timing.shots.find(s => s.id === 'A05').t0 + 4.0;
+        const a05Start = film.shots.find(s => s.id === 'A05').in / timing.fps + 4.0;
         for (let i = 0; i < warmup; i++) {
           render(a05Start + i / 60, { tier, formation, pointer: [0.5 + Math.sin(i * 0.1) * 0.2, 0.5] });
           await new Promise(r => requestAnimationFrame(r));
@@ -911,7 +911,7 @@ async function boot() {
       },
 
       async measureH5bSwitchLatency({ trials = 24, tier = 'full' } = {}) {
-        const a07t = timing.shots.find(s => s.id === 'A07').t0 + 4.0;
+        const a07t = film.shots.find(s => s.id === 'A07').in / timing.fps + 4.0;
         const coldFirstMs = [];
         for (let s = 0; s < 4; s++) {
           const t0 = performance.now(); // determinism-ok: bench timing only

@@ -25,19 +25,81 @@ const escapeRe = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const GLOBAL_TIME_PARAM_RE = /^[$_]?(?:t|tg|time|globalTime|globalT)$/i;
 const IDENT_RE = /^[A-Za-z_$][\w$]*$/;
 
-/**
- * 形参是否在函数体里被读取。按「前面不是标识符字符或 `.`」判，不枚举前导符号：`1 < t`、`; t && …`、换行后的 t、typeof / await / in / of、
- * 三元分支、case 标签这些都是读取；只有属性访问（obj.t、obj?.t）、对象键（`{ t: 1 }`）与赋值目标（`t = 1`）不算。
- */
-function paramIsRead(body, name) {
-  const esc = escapeRe(name);
-  const tail = m => body.slice(m.index + name.length, m.index + name.length + 3);
-  const keyOrTarget = m => (/^\s*:/.test(tail(m)) && /[{,]\s*$/.test(body.slice(Math.max(0, m.index - 40), m.index))) || /^\s*=(?![=>])/.test(tail(m));
-  if ([...body.matchAll(new RegExp(`(?<![\\w$.])${esc}(?![\\w$])`, 'g'))].some(m => !keyOrTarget(m))) return true;
-  return new RegExp(`\\$\\{[^}]*(?<![\\w$])${esc}(?![\\w$])`).test(body);
+const PUNCT = ['>>>=', '===', '!==', '>>>', '<<=', '>>=', '**=', '&&=', '||=', '??=', '...', '=>', '==', '!=', '<=', '>=', '&&', '||', '??', '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=', '<<', '>>', '++', '--', '?.'];   // 多字符标点按最长匹配
+const REGEX_AFTER_KW = new Set(['return', 'typeof', 'instanceof', 'in', 'of', 'new', 'delete', 'void', 'await', 'case', 'do', 'else', 'yield', 'throw']);
+const ID_CH = /[\w$]/, BRACKET_PAIR = { '(': ')', '[': ']', '{': '}', '${': '}' };
+const regexAfter = prev => prev === null || REGEX_AFTER_KW.has(prev) || (!/^[\w$]/.test(prev) && ![')', ']', '}', '++', '--'].includes(prev));
+
+/** 确定性词法扫描：返回 { toks, clean }（扫不动返回 null）。clean 与源码等长，注释换成空格且坐标不变；toks 的 k ∈ id / p / str / re / tpl，字面量内容不产出 id / 标点 / 注释。 */
+function tokenize(src) {
+  const toks = [], cs = src.split(''), tpl = [], blank = (a, b) => { for (let k = a; k < b; k++) if (cs[k] !== '\n' && cs[k] !== '\r') cs[k] = ' '; };
+  let i = 0, prev = null;
+  while (i < src.length) {
+    const c = src[i];
+    if (tpl.length && !tpl[tpl.length - 1]) {                                   // 模板文本：到 ` 或 ${ 为止
+      const s = i;
+      while (i < src.length && src[i] !== '`' && !(src[i] === '$' && src[i + 1] === '{')) i += src[i] === '\\' ? 2 : 1;
+      if (i > s) toks.push({ k: 'tpl', v: src.slice(s, i), s, e: i });
+      if (src[i] === '`') { i++; toks.push({ k: 'tpl', v: '`', s: i - 1, e: i }); prev = 'str'; tpl.pop(); continue; }
+      if (src[i] !== '$') return null;
+      i += 2; toks.push({ k: 'p', v: '${', s: i - 2, e: i }); prev = '${'; tpl[tpl.length - 1] = 1; continue;
+    }
+    if (/\s/.test(c)) { i++; continue; }
+    if (c === '/' && src[i + 1] === '/') { const s = i; while (i < src.length && src[i] !== '\n') i++; blank(s, i); continue; }
+    if (c === '/' && src[i + 1] === '*') { const s = i, e2 = src.indexOf('*/', i + 2); if (e2 < 0) { blank(s, src.length); return null; } i = e2 + 2; blank(s, i); continue; }
+    if (c === "'" || c === '"') {
+      const s = i;
+      for (i++; i < src.length && src[i] !== c; i += src[i] === '\\' ? 2 : 1);
+      if (i >= src.length) return null;
+      i++; toks.push({ k: 'str', v: src.slice(s, i), s, e: i }); prev = 'str'; continue;
+    }
+    if (c === '`') { i++; tpl.push(0); continue; }
+    if (c === '/' && regexAfter(prev)) {
+      const s = i; let cls = false;
+      for (i++; i < src.length; i++) {
+        const d = src[i];
+        if (d === '\\') { i++; continue; }
+        if (d === '\n') return null;
+        if (d === '[') cls = true; else if (d === ']') cls = false;
+        else if (d === '/' && !cls) { i++; break; }
+      }
+      if (src[i - 1] !== '/') return null;
+      while (/[a-z]/i.test(src[i] ?? '')) i++;
+      toks.push({ k: 're', v: src.slice(s, i), s, e: i }); prev = 're'; continue;
+    }
+    if (ID_CH.test(c)) {
+      const s = i;
+      while (i < src.length && ID_CH.test(src[i])) i++;
+      toks.push({ k: 'id', v: src.slice(s, i), s, e: i });
+      prev = toks[toks.length - 2]?.v === '.' || toks[toks.length - 2]?.v === '?.' ? 'prop' : src.slice(s, i);   // 属性名（x.in / x.return）不是关键字
+      continue;
+    }
+    if (c === '{' && tpl.length && tpl[tpl.length - 1] > 0) tpl[tpl.length - 1]++;
+    if (c === '}' && tpl.length && tpl[tpl.length - 1] > 0) tpl[tpl.length - 1]--;
+    const op = PUNCT.find(p => src.startsWith(p, i)) ?? c, s = i;
+    i += op.length; toks.push({ k: 'p', v: op, s, e: i }); prev = op;
+  }
+  return tpl.length ? null : { toks, clean: cs.join('') };
 }
 
-const stripComments = code => code.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:\\'"`])\/\/[^\n]*/g, '$1');
+/** 去注释（词法感知：字符串 / 模板 / 正则里的注释符号不算注释、不吞代码）；扫不动的源码返回 null。 */
+const stripComments = code => tokenize(code)?.clean ?? null;
+/** 形参是否被读取（token 流）：属性访问（. / ?. 后）、对象键（{ 或 , 后跟 :）、赋值目标（后跟单个 =）与箭头形参不算；比较（t  === 1 / t\n == 1）、复合赋值、自增自减、三元、case、模板插值算读取；字符串 / 正则里的同名不算；扫描不动按读到算。 */
+function paramIsRead(body, name) {
+  const lex = tokenize(body);
+  if (!lex) return true;
+  const { toks } = lex;
+  for (let k = 0; k < toks.length; k++) {
+    const t = toks[k];
+    if (t.k !== 'id' || t.v !== name) continue;
+    const prev = toks[k - 1], next = toks[k + 1];
+    if (prev?.k === 'p' && (prev.v === '.' || prev.v === '?.')) continue;
+    if (next?.k === 'p' && next.v === ':' && prev?.k === 'p' && (prev.v === '{' || prev.v === ',')) continue;
+    if (next?.k === 'p' && (next.v === '=' || next.v === '=>')) continue;
+    return true;
+  }
+  return false;
+}
 
 const UPDATE_SIG_PATTERNS = [
   /(?:async\s+)?function\s+update\s*\(([^)]*)\)\s*\{/g,
@@ -64,11 +126,20 @@ function collectUpdateDefs(stripped) {
  * 覆盖 function update(...)、方法简写 update(...) {、箭头函数 update: (...) => / update = (...) => 与模板插值 ${t}。
  * 命中或无法识别 update 签名时一律 Fail-Closed 返回 usesGlobalTime: true，防止 film.json 误标 local 导致静默脏缓存命中。
  */
+const auditMemo = new Map();
 export function auditShotSourceClock(sourceCode) {
+  const key = typeof sourceCode === 'string' ? sourceCode : String(sourceCode);
+  let hit = auditMemo.get(key);
+  if (hit === undefined) { if (auditMemo.size >= 128) auditMemo.clear(); hit = auditUncached(sourceCode); auditMemo.set(key, hit); }
+  return hit;
+}
+
+function auditUncached(sourceCode) {
   if (typeof sourceCode !== 'string' || !sourceCode.trim()) {
     return { usesGlobalTime: true, reason: 'unparsed-update', reasons: ['unparsed-update'] };
   }
   const stripped = stripComments(sourceCode);
+  if (stripped === null) return { usesGlobalTime: true, reason: 'unlexable-source', reasons: ['unlexable-source'] };
   const reasons = [];
 
   // 收集所有已知形式的 update 定义（函数声明、函数表达式、箭头函数、对象/类方法简写），避免误匹配调用点 foo.update(...)
@@ -114,173 +185,227 @@ export function auditShotSourceClock(sourceCode) {
   return { usesGlobalTime: reasons.length > 0, ...(reasons.length > 0 ? { reason: reasons[0] } : {}), reasons };
 }
 
-const BRACKET_PAIR = { '(': ')', '[': ']', '{': '}' };
-const REGEX_LEAD = new Set(['(', ',', '=', ':', '[', '!', '&', '|', '?', '{', ';', '+', '-', '*', '%', '~', '^', '<', '>']);
-const REGEX_KEYWORDS = new Set(['return', 'typeof', 'instanceof', 'in', 'of', 'new', 'delete', 'void', 'await', 'case', 'do', 'else', 'yield']);
-
-/** src[i] 是 '/'：按它前面最后一个有效字符判断是不是正则字面量的开头，否则当除号。 */
-function isRegexStart(src, i) {
-  let j = i - 1;
-  while (j >= 0 && /\s/.test(src[j])) j--;
-  if (j < 0 || REGEX_LEAD.has(src[j])) return true;
-  if (!/[\w$]/.test(src[j])) return false;
-  let k = j;
-  while (k >= 0 && /[\w$]/.test(src[k])) k--;
-  return REGEX_KEYWORDS.has(src.slice(k + 1, j + 1));
-}
-
-/**
- * 跳过 src[i] 起的字符串 / 模板 / 正则字面量，返回其后一位；没闭合返回 -1。模板里 ${…} 的插值是代码，按代码配平。
- */
-function skipLiteral(src, i) {
-  const q = src[i];
-  if (q === '/') {
-    let inClass = false;
-    for (let j = i + 1; j < src.length; j++) {
-      const c = src[j];
-      if (c === '\\') { j++; continue; }
-      if (c === '\n') return -1;
-      if (c === '[') inClass = true; else if (c === ']') inClass = false;
-      else if (c === '/' && !inClass) { let k = j + 1; while (/[a-z]/i.test(src[k] ?? '')) k++; return k; }
-    }
-    return -1;
-  }
-  for (let j = i + 1; j < src.length; j++) {
-    const c = src[j];
-    if (c === '\\') { j++; continue; }
-    if (c === q) return j + 1;
-    if (c === '$' && q === '`' && src[j + 1] === '{') { const close = scanBalanced(src, j + 1); if (close < 0) return -1; j = close; continue; }
-    if (c === '\n' && q !== '`') return -1;
-  }
-  return -1;
-}
-
-/** 从开括号 src[open] 起配平，返回配对闭括号的下标；括号类型对不上或没闭合返回 -1。字面量里的括号不算。 */
-function scanBalanced(src, open) {
+// token 流配平：open 是 ( [ { ${ 的下标，返回配对闭括号的下标；类型对不上或没闭合返回 -1
+function scanBalanced(toks, open) {
   const stack = [];
-  for (let i = open; i < src.length;) {
-    const c = src[i];
-    if (c === "'" || c === '"' || c === '`' || (c === '/' && isRegexStart(src, i))) { const n = skipLiteral(src, i); if (n < 0) return -1; i = n; continue; }
-    if (c === '(' || c === '[' || c === '{') stack.push(BRACKET_PAIR[c]);
-    else if (c === ')' || c === ']' || c === '}') { if (stack.pop() !== c) return -1; if (!stack.length) return i; }
-    i++;
+  for (let k = open; k < toks.length; k++) {
+    const t = toks[k];
+    if (t.k !== 'p') continue;
+    if (t.v in BRACKET_PAIR) stack.push(BRACKET_PAIR[t.v]);
+    else if (t.v === ')' || t.v === ']' || t.v === '}') { if (stack.pop() !== t.v) return -1; if (!stack.length) return k; }
   }
   return -1;
 }
-
-/** 实参区间：src[open] 是 '('、src[close] 是配对的 ')'。括号与字面量里的逗号不算分隔；字面量跳不过去返回空数组。 */
-function splitArgs(src, open, close) {
+function isBalanced(toks) {
+  const stack = [];
+  for (const t of toks) if (t.k === 'p') {
+    if (t.v in BRACKET_PAIR) stack.push(BRACKET_PAIR[t.v]);
+    else if ((t.v === ')' || t.v === ']' || t.v === '}') && stack.pop() !== t.v) return false;
+  }
+  return !stack.length;
+}
+/** 实参：toks[open] 是 '('、toks[close] 是配对的 ')'，返回顶层实参的 token 区间 [[a, b), …]（空实参不算） */
+function splitArgs(toks, open, close) {
   const out = [];
   let depth = 0, start = open + 1;
-  for (let i = open + 1; i < close;) {
-    const c = src[i], n = (c === '/' && isRegexStart(src, i)) || c === "'" || c === '"' || c === '`' ? skipLiteral(src, i) : -2;
-    if (n === -1) return [];
-    if (n > 0) { i = n; continue; }
-    if (c in BRACKET_PAIR) depth++;
-    else if (c === ')' || c === ']' || c === '}') depth--;
-    else if (c === ',' && depth === 0) { out.push([start, i]); start = i + 1; }
-    i++;
+  for (let k = open + 1; k < close; k++) {
+    const t = toks[k];
+    if (t.k !== 'p') continue;
+    if (t.v in BRACKET_PAIR) depth++;
+    else if (t.v === ')' || t.v === ']' || t.v === '}') depth--;
+    else if (t.v === ',' && depth === 0) { out.push([start, k]); start = k + 1; }
   }
   out.push([start, close]);
-  return out.filter(([a, b]) => src.slice(a, b).trim());
+  return out.filter(([a, b]) => b > a);
 }
-
-/**
- * name 在 src 里除了 allowed 区间，只能作为值出现：对象值 `key: name`、成员读取 `name.`、调用实参 `f(name` / `f(a, name`；别的位置（声明目标、形参、解构重命名、catch、赋值、自增、箭头单参）都算被重新绑定，分不清的场合不算值。
- */
-function isRebound(src, name, allowed, { member = false, callArg = false } = {}) {
-  for (const m of src.matchAll(new RegExp(`(?<![\\w$.])${escapeRe(name)}(?![\\w$])`, 'g'))) {
-    if (allowed.some(([a, b]) => m.index >= a && m.index < b)) continue;
-    const before = src.slice(Math.max(0, m.index - 200), m.index), after = src.slice(m.index + name.length, m.index + name.length + 8);
-    const asValue = (/[\w$]\s*:\s*$/.test(before) && !/\b(?:const|let|var)\s*\{[^{}]*:\s*$/.test(before)) || (member && /^\s*\./.test(after))
-      || (callArg && /(?<!\bfunction)[\w$]\s*\(\s*(?:[^()]*,\s*)?$/.test(before) && !/^\s*\)\s*\{/.test(after));
-    if (!asValue) return true;
+const PARAM_HEAD_KW = new Set(['if', 'for', 'while', 'switch', 'catch', 'with', 'return', 'typeof', 'void', 'delete', 'await', 'new', 'throw', 'yield', 'do', 'else', 'case', 'in', 'of', 'instanceof', 'function']);
+const ASSIGN_OPS = new Set(['+=', '-=', '*=', '/=', '%=', '**=', '&&=', '||=', '??=', '&=', '|=', '^=', '<<=', '>>=', '>>>=']);
+// 从 toks[k] 向前找最近的未配对 (；途经未配对的 { [ 时交给 cont 决定继续（true）还是停（false）
+function backParen(toks, k, cont) {
+  let depth = 0;
+  for (let j = k - 1; j >= 0; j--) {
+    const v = toks[j].k === 'p' ? toks[j].v : null;
+    if (v === ')' || v === ']' || v === '}') depth++;
+    else if (v === '(' || v === '[' || v === '{') {
+      if (depth > 0) { depth--; continue; }
+      if (v === '(') return j;
+      if (!cont(j)) return -1;
+    }
   }
-  return false;
+  return -1;
+}
+// 形参表：具名 / 匿名函数、方法简写、箭头、catch、for 头（含多参、默认值、解构形参、rest）
+function inParamList(toks, k) {
+  const o = backParen(toks, k, j => { const p = toks[j - 1]; return p?.k === 'p' && ['(', ',', '[', ':'].includes(p.v); });
+  if (o < 0) return toks[k + 1]?.v === '=>';
+  const close = scanBalanced(toks, o), prev = toks[o - 1], after = toks[close + 1];
+  if (close < 0) return false;
+  if (after?.v === '=>') return true;
+  if (prev?.k === 'id' && (prev.v === 'catch' || prev.v === 'for' || prev.v === 'function')) return true;
+  if (prev?.k === 'id' && toks[o - 2]?.v === 'function') return true;
+  return prev?.k === 'id' && !PARAM_HEAD_KW.has(prev.v) && after?.v === '{';
+}
+// 解构模式（声明解构、赋值解构左值、形参解构）；对象字面量的键值不算
+function inDestructure(toks, k) {
+  let depth = 0, open = -1;
+  for (let j = k - 1; j >= 0 && open < 0; j--) {
+    const v = toks[j].k === 'p' ? toks[j].v : null;
+    if (v === ')' || v === ']' || v === '}') depth++;
+    else if (v === '(' || v === '[' || v === '{') { if (depth) depth--; else if (v === '(') return false; else open = j; }
+  }
+  if (open < 0) return false;
+  const close = scanBalanced(toks, open), before = toks[open - 1], after = toks[close + 1];
+  return close >= 0 && ((before?.k === 'id' && ['const', 'let', 'var'].includes(before.v)) || after?.v === '=' || (before?.v === '(' && inParamList(toks, k)));
+}
+// 绑定 / 重绑定位置：声明名、赋值目标、自增自减、rest、解构目标、形参表
+function isBindingAt(toks, k) {
+  const prev = toks[k - 1], next = toks[k + 1];
+  if (prev?.k === 'id' && ['const', 'let', 'var', 'function', 'class', 'catch', 'for'].includes(prev.v)) return true;
+  if (prev?.k === 'p' && (prev.v === '...' || prev.v === '++' || prev.v === '--')) return true;
+  if (next?.k === 'p' && (next.v === '=' || next.v === '++' || next.v === '--' || ASSIGN_OPS.has(next.v))) return true;
+  return inParamList(toks, k) || inDestructure(toks, k);
 }
 
 const SHADER_TIME_RE = /\buTime\.value\s*=\s*[$_]?t(?![\w$])/g;
-const UPDATE_WORD_RE = /(?<![\w$])update(?![\w$])/g;
 
-/** collectShotSources 用它隔开镜头入口文件与一层 import：证明只认入口文件（页面）里的时钟来源与 update 调用点。它是块注释，审计去注释时会被剥掉。 */
+// collectShotSources 把入口文件与一层 import 分开传；入口或 import 里出现这个内部边界标记就拒证，不许伪造边界
 export const SHOT_SOURCE_FILE_MARK = '/* shot-source-file */';
 
 /**
- * 镜头时钟证明：auditShotSourceClock 报「update 读了时钟形参」之后，这是把它翻回 local 的唯一通道，只加条件不放宽既有规则。
- * 整份镜头源码（页面入口 + 一层 import）四条都成立才返回 proven，任何一条不成立、括号配不平、字面量跳不过去、update 是箭头函数都返回 false：
- *   1. 把 t 绑给 shader 的 uTime 的赋值都落在某个 update 的函数体内，绑的是 update 的时钟形参；
- *   2. 页面入口只有一处 `const { …, localFrame, …, clockT, … } = timing.at(<页面时间名>)`，timing 是唯一的 `const timing = pageTiming(…)`，这三个名字只能作为值出现；
- *   3. 页面入口里的 update 只以「接收者.update(…, clockT, …)」的成员调用出现，至少有一个调用点，时钟实参以外的实参不含页面时间名；
- *   4. 页面时间名（timing.at 的入参，必须是一个纯标识符）在页面入口里只能交给 timing.at、当函数形参，出现在别的位置即不证明。
- * 第 4 条是第 3 条的前提：页面时间不被拿去运算、不存进别的变量、不转交给别的函数，所以时钟实参以外的实参只要不含这个名字就不可能带进页面时间。
- * 词法层面证不到的不算数：Date.now() 这类与页面时间同值的别的时间源，不在证明范围内；一层 import 里的 update 调用不算调用点。
+ * 镜头时钟证明（只加条件不放宽，入参是 { entry, imports } 或单字符串整段当入口）：uTime 绑 t 的赋值都在某个 update 函数体内；
+ * 入口只调一次 pageTiming 并绑成 timing，只有一处 `const { … } = timing.at(<纯标识符>)` 解构且键只能是 shot / localFrame / clockT / local（可重命名，不许 rest / 计算键 / 默认值 / 未知键）；
+ * timing 只许读 fps / width / height、那一处解构里调 at、或作单向只写 sink 的值（Object.assign(window, { …, TIMELINE: timing, … }) 或 window.TIMELINE = timing），入口与 import 里不许读 TIMELINE（含字符串 / 模板键）；
+ * localFrame / clockT 解构外不得出现在绑定位置；页面时间名（timing.at 的入参）只能交给 timing.at 或当函数形参；update 只以「接收者.update(…, clockT, …)」出现，其他实参不含页面时间名。词法管不到的：Date.now() 这类同值别的时间源；import 里的 update 调用不算调用点。
  */
 const proofMemo = new Map();
-export function proveShotLocalClock(sourceCode) {
-  let hit = proofMemo.get(sourceCode);
-  if (hit === undefined) {
-    if (proofMemo.size >= 64) proofMemo.clear();
-    hit = proveUncached(sourceCode);
-    proofMemo.set(sourceCode, hit);
-  }
+export function proveShotLocalClock(input) {
+  const key = typeof input === 'string' ? `s:${input}` : isObj(input) ? `o:${JSON.stringify([input.entry, input.imports])}` : 'x';
+  let hit = proofMemo.get(key);
+  if (hit === undefined) { if (proofMemo.size >= 128) proofMemo.clear(); hit = proveUncached(input); proofMemo.set(key, hit); }
   return hit;
 }
 
-function proveUncached(sourceCode) {
+function proveUncached(input) {
   const fail = reason => ({ proven: false, reasons: [reason] });
-  if (typeof sourceCode !== 'string' || !sourceCode.trim()) return fail('missing-shot-source');
-  const src = stripComments(sourceCode);
-  const page = stripComments(sourceCode.split(SHOT_SOURCE_FILE_MARK)[0]);
-  // 整份源码的括号要先配得平：update 体里少一个闭括号会把后面的代码吞进体里，让体外的 uTime 绑定被当成体内
-  if (scanBalanced(`(${src})`, 0) !== src.length + 1) return fail('unbalanced-source');
+  const entrySrc = typeof input === 'string' ? input : (isObj(input) && typeof input.entry === 'string' ? input.entry : null);
+  const importSrcs = typeof input === 'string' ? [] : (isObj(input) ? (input.imports === undefined ? [] : (isTextList(input.imports) ? input.imports : null)) : null);
+  if (entrySrc === null || importSrcs === null || !entrySrc.trim()) return fail('missing-shot-source');
+  if (entrySrc.includes(SHOT_SOURCE_FILE_MARK) || importSrcs.some(s => s.includes(SHOT_SOURCE_FILE_MARK))) return fail('source contains internal boundary marker');
+  const entryLex = tokenize(entrySrc), fullSrc = [entrySrc, ...importSrcs].join('\n'), fullLex = tokenize(fullSrc);
+  if (!entryLex || !fullLex) return fail('unlexable-source');
+  const page = entryLex.clean, toks = entryLex.toks, fullClean = fullLex.clean, fullToks = fullLex.toks;
+  if (!isBalanced(toks) || !isBalanced(fullToks)) return fail('unbalanced-source');
+  // update 定义与 uTime 绑定（全文本按 token 精确配平）
   const defs = [];
-  for (const d of collectUpdateDefs(src)) {
+  for (const d of collectUpdateDefs(fullClean)) {
     const params = d.params ? d.params.split(',').map(p => p.split('=')[0].trim()) : [];
-    const end = d.isArrow ? -1 : scanBalanced(src, d.end - 1);
     if (d.isArrow) return fail('arrow-function update is not provable');
     if (params.some(p => !IDENT_RE.test(p))) return fail('unparsed-update');
-    if (end < 0) return fail('unbalanced-source');
-    defs.push({ ...d, clocks: (params.length === 1 ? params : [params[1], ...(GLOBAL_TIME_PARAM_RE.test(params[0]) ? [params[0]] : [])]).filter(p => params.length > 1 || GLOBAL_TIME_PARAM_RE.test(p)), body: [d.end - 1, end] });
+    const openTok = fullToks.findIndex(t => t.k === 'p' && t.s === d.end - 1 && t.v === '{'), closeTok = openTok < 0 ? -1 : scanBalanced(fullToks, openTok);
+    if (closeTok < 0) return fail('unbalanced-source');
+    defs.push({ ...d, clocks: (params.length === 1 ? params : [params[1], ...(GLOBAL_TIME_PARAM_RE.test(params[0]) ? [params[0]] : [])]).filter(p => params.length > 1 || GLOBAL_TIME_PARAM_RE.test(p)), body: [fullToks[openTok].s, fullToks[closeTok].e] });
   }
   if (!defs.length) return fail('unparsed-update');
-  for (const m of src.matchAll(SHADER_TIME_RE)) {
+  for (const m of fullClean.matchAll(SHADER_TIME_RE)) {
     const owner = defs.find(d => m.index > d.body[0] && m.index < d.body[1]);
     if (!owner || !owner.clocks.includes(`${m[0].includes('_t') ? '_' : ''}t`)) return fail('shader uTime bound outside update() body');
   }
-  const destructure = [...page.matchAll(/const\s*\{([^{}]*)\}\s*=\s*timing\s*\.\s*at\s*\(/g)];
-  const timingBind = [...page.matchAll(/\bconst\s+timing\s*=\s*pageTiming\s*\(/g)];
-  if (destructure.length !== 1 || timingBind.length !== 1) return fail('timing / timing.at() destructure must be bound exactly once');
-  const bound = destructure[0], items = bound[1].split(',').map(x => x.trim());
-  if (!items.includes('localFrame') || !items.includes('clockT')) return fail('timing.at() destructure does not bind localFrame and clockT');
-  const allowed = [bound, timingBind[0]].map(m => [m.index, m.index + m[0].length]);
-  if (isRebound(page, 'timing', allowed, { member: true }) || isRebound(page, 'localFrame', allowed, { callArg: true }) || isRebound(page, 'clockT', allowed, { callArg: true })) return fail('timing / localFrame / clockT rebound outside the one timing.at() destructure');
-
-  // timing.at(…) 的入参必须是一个纯标识符（页面时间名）：写法认不出（timing.at(t + 0)、timing['at'](t)、先取成变量再调）就不知道该盯哪个名字
+  // pageTiming 只调一次、绑成 timing 一次；timing.at 解构只有一处，键只能是 { shot, localFrame, clockT, local }
+  const timingBinds = [], destructs = [];
+  let pageTimingCalls = 0;
+  for (let k = 0; k < toks.length; k++) {
+    const t = toks[k];
+    if (t.k !== 'id') continue;
+    if (t.v === 'pageTiming' && toks[k + 1]?.v === '(') pageTimingCalls++;
+    if (t.v === 'const' && toks[k + 1]?.v === 'timing' && toks[k + 2]?.v === '=' && toks[k + 3]?.v === 'pageTiming' && toks[k + 4]?.v === '(') timingBinds.push(k + 1);
+    if (t.v !== 'const' || toks[k + 1]?.k !== 'p' || toks[k + 1].v !== '{') continue;
+    const close = scanBalanced(toks, k + 1);
+    if (close < 0) return fail('unbalanced-source');
+    if (toks[close + 1]?.v === '=' && toks[close + 2]?.v === 'timing' && toks[close + 3]?.v === '.' && toks[close + 4]?.v === 'at' && toks[close + 5]?.v === '(') destructs.push({ open: k + 1, close, atClose: scanBalanced(toks, close + 5) });
+  }
+  if (pageTimingCalls !== 1 || timingBinds.length !== 1) return fail('timing must be bound once to pageTiming() (exactly once)');
+  if (destructs.length !== 1) return fail('timing.at() destructure must be bound exactly once');
+  const dest = destructs[0], KEYS = ['shot', 'localFrame', 'clockT', 'local'];
+  if (dest.atClose < 0) return fail('unbalanced-source');
+  const atArg = toks.slice(dest.close + 6, dest.atClose);
+  if (atArg.length !== 1 || atArg[0].k !== 'id') return fail('timing.at() argument is not a plain identifier');
+  const keys = [];
+  for (let j = dest.open + 1, segStart = j; j <= dest.close; j++) {
+    if (j < dest.close && !(toks[j].k === 'p' && toks[j].v === ',')) continue;
+    const seg = toks.slice(segStart, j);
+    segStart = j + 1;
+    if (!seg.length) continue;
+    if (seg.length === 1 && seg[0].k === 'id') keys.push(seg[0].v);
+    else if (seg.length === 3 && seg[0].k === 'id' && seg[1].v === ':' && seg[2].k === 'id') keys.push(seg[0].v);
+    else return fail('timing.at() destructure may only bind shot, localFrame, clockT, local');
+  }
+  if (keys.some(x => !KEYS.includes(x)) || !keys.includes('localFrame') || !keys.includes('clockT')) return fail('timing.at() destructure does not bind localFrame and clockT (allowed keys: shot, localFrame, clockT, local)');
+  // 单向只写 sink：Object.assign(window, { …, TIMELINE: timing, … }) 或 window.TIMELINE = timing；别处的 TIMELINE 一律算读
+  const sinkTiming = new Set(), sinkKey = new Set();
+  for (let k = 0; k < toks.length; k++) {
+    if (toks[k].k !== 'id') continue;
+    if (toks[k].v === 'window' && toks[k + 1]?.v === '.' && toks[k + 2]?.k === 'id' && toks[k + 2].v === 'TIMELINE' && toks[k + 3]?.v === '=' && toks[k + 4]?.k === 'id' && toks[k + 4].v === 'timing') { sinkKey.add(k + 2); sinkTiming.add(k + 4); }
+    if (toks[k].v !== 'Object' || toks[k + 1]?.v !== '.' || toks[k + 2]?.v !== 'assign' || toks[k + 3]?.v !== '(') continue;
+    const close = scanBalanced(toks, k + 3), args = close < 0 ? [] : splitArgs(toks, k + 3, close);
+    if (args.length < 2 || args[0][1] - args[0][0] !== 1 || toks[args[0][0]].v !== 'window') continue;
+    for (let m = 1; m < args.length; m++) {
+      const [s, e] = args[m];
+      if (e - s < 2 || toks[s].v !== '{' || scanBalanced(toks, s) !== e - 1) continue;
+      const take = (a, b) => { if (b - a === 3 && toks[a].v === 'TIMELINE' && toks[a + 1].v === ':' && toks[a + 2].v === 'timing') { sinkKey.add(a); sinkTiming.add(a + 2); } };
+      let depth = 0, ks = s + 1;
+      for (let j = s + 1; j < e - 1; j++) {
+        const tj = toks[j];
+        if (tj.k !== 'p') continue;
+        if (tj.v in BRACKET_PAIR) depth++;
+        else if (tj.v === ')' || tj.v === ']' || tj.v === '}') depth--;
+        else if (tj.v === ',' && depth === 0) { take(ks, j); ks = j + 1; }
+      }
+      take(ks, e - 1);
+    }
+  }
+  const tlName = t => (t.k === 'id' && t.v === 'TIMELINE') || (t.k === 'str' && t.v.slice(1, -1) === 'TIMELINE') || (t.k === 'tpl' && t.v === '`TIMELINE`');
+for (let k = 0; k < toks.length; k++) {
+    if (toks[k].k === 'id' && toks[k].v === 'TIMELINE' && !sinkKey.has(k)) return fail('TIMELINE is read; only a write-only window.TIMELINE export is allowed');
+    if (toks[k].k !== 'id' && tlName(toks[k])) return fail('TIMELINE is read via a string key');
+  }
+  if (fullToks.some(t => t.s >= entrySrc.length && tlName(t))) return fail('TIMELINE is read in an imported module');
+  // timing：绑定处、唯一解构调用、单向 sink 之外只许读 fps / width / height；localFrame / clockT 解构外不得被重新绑定
+  for (let k = 0; k < toks.length; k++) {
+    const t = toks[k];
+    if (t.k !== 'id' || t.v !== 'timing' || timingBinds[0] === k || k === dest.close + 2 || sinkTiming.has(k)) continue;
+    if (toks[k + 1]?.k === 'p' && toks[k + 1].v === '.' && toks[k + 2]?.k === 'id' && ['fps', 'width', 'height'].includes(toks[k + 2].v)) continue;
+    return fail('timing rebound: only fps / width / height reads, the one timing.at() destructure, and a write-only window.TIMELINE export are allowed');
+  }
+  for (const name of ['localFrame', 'clockT']) for (let k = 0; k < toks.length; k++) {
+    if (toks[k].k === 'id' && toks[k].v === name && !(k >= dest.open && k <= dest.close) && isBindingAt(toks, k)) return fail(`'${name}' rebound outside the one timing.at() destructure`);
+  }
+  // 页面时间名（timing.at 的入参）只能交给 timing.at、当函数形参；先收 update 调用点，再查名字出现位置
   const atCalls = [...page.matchAll(/\btiming\s*\.\s*at\s*\(\s*([A-Za-z_$][\w$]*)\s*\)/g)];
   if (!atCalls.length || atCalls.length !== [...page.matchAll(/\btiming\s*\.\s*at\s*\(/g)].length) return fail('timing.at() argument is not a plain identifier');
-  const rootRe = new RegExp(`(?<![\\w$.])(${[...new Set(atCalls.map(m => m[1]))].map(escapeRe).join('|')})(?![\\w$])`, 'g');
-  const paramLists = [...page.matchAll(/\bfunction\s+[\w$]+\s*(\([^()]*\))|(\([^()]*\)|[A-Za-z_$][\w$]*)\s*=>/g)].map(m => { const a = m.index + m[0].indexOf(m[1] ?? m[2]); return [a + (m[1] ? 1 : 0), a + (m[1] ?? m[2]).length]; });
+  const roots = new Set(atCalls.map(m => m[1])), entryDefs = collectUpdateDefs(page);
   let callSites = 0;
-  for (const m of page.matchAll(UPDATE_WORD_RE)) {
-    if (collectUpdateDefs(page).some(d => m.index >= d.index && m.index < d.end)) continue;
-    let after = m.index + 6, before = m.index - 1;
-    while (/\s/.test(page[after] ?? '')) after++;
-    while (before >= 0 && /\s/.test(page[before])) before--;
-    if (page[after] !== '(' || page[before] !== '.') return fail('update referenced outside a proven call site');
-    const close = scanBalanced(page, after), args = close < 0 ? [] : splitArgs(page, after, close);
-    if (args.length < 2 || page.slice(args[1][0], args[1][1]).trim() !== 'clockT') return fail('update() clock argument is not clockT');
+  for (let k = 0; k < toks.length; k++) {
+    const t = toks[k];
+    if (t.k !== 'id' || t.v !== 'update' || entryDefs.some(d => t.s >= d.index && t.s < d.end)) continue;
+    if (!(toks[k - 1]?.v === '.' && toks[k + 1]?.v === '(')) return fail('update referenced outside a proven call site');
+    const close = scanBalanced(toks, k + 1);
+    if (close < 0) return fail('unbalanced-source');
+    const args = splitArgs(toks, k + 1, close);
+    if (args.length < 2 || args[1][1] - args[1][0] !== 1 || toks[args[1][0]].k !== 'id' || toks[args[1][0]].v !== 'clockT') return fail('update() clock argument is not clockT');
     callSites++;
-    if ([...args.filter((_, k) => k !== 1).map(([a, b]) => page.slice(a, b)).join(' ').matchAll(rootRe)].length) return fail('update() receives page-global time');
+    for (let m = 0; m < args.length; m++) if (m !== 1) for (let j = args[m][0]; j < args[m][1]; j++) if (toks[j].k === 'id' && roots.has(toks[j].v)) return fail('update() receives page-global time');
   }
   if (!callSites) return fail('no update() call site');
-  for (const m of page.matchAll(rootRe)) {
+  const paramLists = [...page.matchAll(/\bfunction\s+[\w$]+\s*(\([^()]*\))|(\([^()]*\)|[A-Za-z_$][\w$]*)\s*=>/g)].map(m => { const a = m.index + m[0].indexOf(m[1] ?? m[2]); return [a + (m[1] ? 1 : 0), a + (m[1] ?? m[2]).length]; });
+  for (const m of page.matchAll(new RegExp(`(?<![\\w$.])(${[...roots].map(escapeRe).join('|')})(?![\\w$])`, 'g'))) {
+    if (defs.some(d => m.index > d.body[0] && m.index < d.body[1])) continue;   // update 函数体里读的是它的时钟形参，由 uTime / 时钟实参规则管
     const list = paramLists.find(([a, b]) => m.index >= a && m.index < b), before = page.slice(0, m.index), after = page.slice(m.index + m[1].length);
-    // 对象键 `{ t: … }` 不是读取；形参表里出现在 = 之后的，是别的形参的默认值在读它
     const ok = (/^\s*:/.test(after) && /[{,]\s*$/.test(before)) || (list ? !page.slice(list[0], m.index).includes('=') : atCalls.some(c => m.index > c.index && m.index < c.index + c[0].length));
     if (!ok) return fail(`page time '${m[1]}' escapes timing.at() and parameter lists`);
   }
   return { proven: true, reasons: [] };
 }
+
 
 /**
  * 解析镜头的有效依赖契约（Fail-Closed 默认值）。
@@ -316,8 +441,9 @@ export function resolveShotDependencies(film, shotId, context = {}) {
   let sourceAudit = { usesGlobalTime: false, reasons: [] };
   if (hasShotSources) {
     const src = context.shotSources[shotId];
-    if (typeof src === 'string' && src.trim()) {
-      sourceAudit = auditShotSourceClock(src);
+    const srcText = typeof src === 'string' ? src : (isObj(src) && typeof src.entry === 'string' && (src.imports === undefined || isTextList(src.imports)) ? [src.entry, ...(src.imports ?? [])].join('\n') : null);
+    if (srcText?.trim()) {
+      sourceAudit = auditShotSourceClock(srcText);
     } else if (declaredLocal) {
       sourceAudit = { usesGlobalTime: true, reason: 'missing-shot-source', reasons: ['missing-shot-source'] };
     }
