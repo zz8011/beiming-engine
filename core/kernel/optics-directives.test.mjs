@@ -301,6 +301,32 @@ test('DirectorSpec 编译落地：is_still_macro / silent_boom / j_cut 写进 Fi
   posSamples += 3;
 });
 
+test('Codex P2 回归：含 silent_boom 镜头但没有任何 beat/TTS/SFX anchor 时，OTIO 仍产出 audio_cues 轨并带 bgm_duck', () => {
+  const silentSpec = {
+    schema_version: DIRECTOR_SPEC_VERSION, project_title: 'Pure Music Boom', aspect_ratio: '16:9', fps: 24,
+    story_digest_sha256: computeStoryDigest('A quiet music bed until the silent boom lands.'),
+    shots: [SHOT('S001', 2, { cut_style: 'silent_boom' }), SHOT('S002', 1, undefined)],
+  };
+  const silentOtio = compileDirectorSpecToOtio(silentSpec);
+  assert.equal(silentOtio.tracks.children.length, 2, '无 anchor 但有 silent_boom 也要有 audio_cues 轨');
+  const [videoTrack, audioTrack] = silentOtio.tracks.children;
+  assert.equal(audioTrack.name, 'audio_cues');
+  assert.deepEqual(audioTrack.markers, []);
+  assert.deepEqual(audioTrack.children.map(c => c.metadata[DIRECTOR_SPEC_EXTENSION_NS].directives ?? null), [
+    { bgm_duck: { ta: 0, tb: 2, gain: 0.1, ramp_sec: 0.12 } }, null,
+  ]);
+  assert.deepEqual(videoTrack.children[0].metadata[BEIMING_OTIO_NS].extensions[DIRECTOR_SPEC_EXTENSION_NS].directives.audio.bgm_duck, { ta: 0, tb: 2, gain: 0.1, ramp_sec: 0.12 });
+  posSamples += 4;
+
+  // 缺省：既没有 silent_boom / j_cut 也没有 anchor 的既有作品不建 audio_cues 轨，轨道与旧版一致
+  const plainOtio = compileDirectorSpecToOtio({
+    ...silentSpec, story_digest_sha256: computeStoryDigest('Plain shots without any audio cue.'),
+    shots: [SHOT('S001', 2, { focal_length_mm: 50 }), SHOT('S002', 1, undefined)],
+  });
+  assert.deepEqual([plainOtio.tracks.children.length, plainOtio.tracks.children[0].children.length], [1, 2]);
+  posSamples += 2;
+});
+
 test('样本分母守卫：正负样本与 DSP 实测采样都 > 0 并打印真实分母', (t) => {
   assert.ok(posSamples >= 100, `正样本分母不足：${posSamples}`);
   assert.ok(negSamples >= 70, `负样本分母不足：${negSamples}`);

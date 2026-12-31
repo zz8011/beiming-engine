@@ -518,7 +518,8 @@ export function compileDirectorSpecToOtio(spec, options = {}) {
     return videoMarkers.length ? { ...clip, markers: videoMarkers } : clip;
   });
   const tracks = [{ ...base.tracks.children[0], children: videoClips }];
-  if (trackMarkers.length) tracks.push({ OTIO_SCHEMA: 'Track.1', name: 'audio_cues', kind: 'Audio', markers: trackMarkers, children: audioClips });
+  // 纯音乐 silent_boom 没有任何 anchor：轨道也得建出来，否则 bgm_duck 指令没处挂。
+  if (trackMarkers.length || audioClips.some(c => Object.hasOwn(c.metadata[DIRECTOR_SPEC_EXTENSION_NS], 'directives'))) tracks.push({ OTIO_SCHEMA: 'Track.1', name: 'audio_cues', kind: 'Audio', markers: trackMarkers, children: audioClips });
   return deepSortFreeze({
     ...base,
     metadata: { ...base.metadata, [DIRECTOR_SPEC_EXTENSION_NS]: { ...compiled.extensions[DIRECTOR_SPEC_EXTENSION_NS], otio_schema_version: OTIO_SCHEMA_VERSION } },
