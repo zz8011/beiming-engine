@@ -42,3 +42,55 @@ if (who === 'serve') {
     await fsRetryRm(dir, { recursive: true, force: true });
   }
 });
+
+test('stderr 晚于 stdout 到达、分块到达或含 Windows CRLF (\\r\\n) 时仍确定性拦截并保留完整报错行', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pt-bridge-race-')), hook = path.join(dir, 'hook.mjs');
+  fs.writeFileSync(hook, `import fs from 'node:fs'; import path from 'node:path'; import readline from 'node:readline';
+const who = path.basename(process.argv[1] ?? '');
+if (who === 'serve') {
+  fs.writeSync(1, '{"adapter":"假显卡","ready":true}\\r\\n');
+  for await (const line of readline.createInterface({ input: process.stdin })) {
+    const job = JSON.parse(line);
+    fs.writeFileSync(job.out, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64'));
+    const mode = process.env.MOCK_PT_MODE;
+    if (mode === 'late-crlf') {
+      fs.writeSync(1, JSON.stringify({ id: job.id, ok: true, stats: {} }) + '\\r\\n');
+      setTimeout(() => {
+        fs.writeSync(2, "[game error] this scene's material, volume or geometry functions do not compile, so it is drawn without them: the kernel's WESL: error: chars 9..10: unexpected token \`identifier \`o\`\`, expected \`;\`\\r\\n     |\\r\\n1131 |     o.base = vec3<f32>(n);\\r\\n     |     ^ chars 9..10\\r\\n");
+      }, 10);
+    } else if (mode === 'chunked-crlf') {
+      fs.writeSync(2, "[game error] this scene's material, volume or geometry functions do not compile, so it is drawn without them: the kernel's WESL: error: chars 9..10: unexpected token \`identifier \`o\`\`, expected \`;\`\\r");
+      fs.writeSync(1, JSON.stringify({ id: job.id, ok: true, stats: {} }) + '\\r\\n');
+      setTimeout(() => {
+        fs.writeSync(2, "\\n     |\\r\\n1131 |     o.base = vec3<f32>(n);\\r\\n");
+      }, 6);
+      setTimeout(() => {
+        fs.writeSync(2, "     |     ^ chars 9..10\\r\\n");
+      }, 12);
+    } else {
+      fs.writeSync(1, JSON.stringify({ id: job.id, ok: true, stats: {} }) + '\\n');
+    }
+  }
+  process.exit(0);
+}
+`);
+  const open = extra => createPathtraceBackend({
+    id: 'beiming-pt', timeoutMs: 15_000,
+    env: { ...process.env, BEIMING_PT_BIN: process.execPath, NODE_OPTIONS: [process.env.NODE_OPTIONS, `--import ${pathToFileURL(hook).href}`].filter(Boolean).join(' '), ...extra },
+  }).open({ game: hook, output: { size: [1, 1], fps: '24/1' } });
+  const expected = /着色代码有语法错.*unexpected token `identifier `o``\n[\s\S]*1131 \| {5}o\.base = vec3<f32>\(n\);/;
+  let session;
+  try {
+    for (const mode of ['late-crlf', 'chunked-crlf']) {
+      session = await open({ MOCK_PT_MODE: mode });
+      for (const frame of [0, 1]) await assert.rejects(() => session.renderFrame(frame), expected);
+      await session.close();
+      session = null;
+    }
+    session = await open({});
+    assert.equal((await session.renderFrame(0)).width, 1);
+  } finally {
+    await session?.close();
+    await fsRetryRm(dir, { recursive: true, force: true });
+  }
+});
