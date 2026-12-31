@@ -8,9 +8,10 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { qaExpectations, retime, validateFilm } from '../../engine/production/film.js';
 import {
   TimelineError, beatAt, beatGrid, beatOf, cutList, eventsSignature, frameOfBeat, frameToSeconds, globalFrame, legacyEvents, legacyTimeline,
-  localFrame, offGrid, parseTimecode, retimeShot, secondsToFrame, sectionsFromTempo, shotAt, shotSignature, stageShots, tempoSecs, timecode,
+  localFrame, offGrid, parseTimecode, retimeShot, secondsToFrame, sectionsFromTempo, shotAt, stageShots, tempoSecs, timecode,
   timingOf, timingSignature, filmTempo, pageTiming,
 } from '../../engine/production/timeline.js';
+import { shotSignature } from '../../engine/production/incremental.js';
 import { createTempo, createTempoFromFrames } from '../../engine/core/tempo.js';
 import { REPO, minimalFilm } from './helpers.mjs';
 
@@ -278,7 +279,7 @@ test('pageTiming：页面从 film.json 读出 DUR、镜头起止秒、事件秒�
   assert.throws(() => pageTiming({ schemaVersion: 2, output: { fps: 24, frameCount: 96 }, shots: [{ id: 'S1', in: 0, out: 40 }] }), e => e.code === 'shots-coverage');
 });
 
-test('timeline.js 是页面直接 import 的模块：它和它静态 import 到的每个模块都不碰 Node 内置模块（node:crypto 会让浏览器端整张模块图解析失败）', () => {
+test('timeline.js 是页面直接 import 的模块：它和它静态 import 到的每个模块都不碰 Node 内置模块、不引入 acorn / shot-clock-audit / proveShotLocalClock', () => {
   const seen = [];
   const walk = file => {
     if (seen.includes(file)) return;
@@ -286,14 +287,19 @@ test('timeline.js 是页面直接 import 的模块：它和它静态 import 到�
     const code = readFileSync(file, 'utf8');
     const where = relative(REPO, file);
     assert.doesNotMatch(code, /\b(?:import\s*\(|require\s*\(|createRequire\b)/, `${where} 用了动态加载，静态检查看不到它引进什么`);
+    assert.doesNotMatch(code, /\bproveShotLocalClock\b/, `${where} 不得引用 Node 侧证明器 proveShotLocalClock`);
     for (const m of code.matchAll(/^\s*(?:import|export)\s+(?:[\s\S]*?\sfrom\s*)?['"]([^'"]+)['"]/gm)) {
       assert.ok(!isBuiltin(m[1]), `${where} 引入了 Node 内置模块 ${m[1]}`);
-      if (m[1].startsWith('.')) walk(resolve(dirname(file), m[1]));
+      assert.ok(m[1].startsWith('.'), `${where} 引入了非相对包 ${m[1]}（浏览器模块图禁止裸依赖）`);
+      walk(resolve(dirname(file), m[1]));
     }
   };
   walk(join(REPO, 'engine', 'production', 'timeline.js'));
-  // 闭包里确实走到了依赖分析与摘要这两个模块（它们各自单独改成碰 Node 内置模块时，上面照样拦）
-  for (const rel of ['engine/core/tempo.js', 'engine/production/incremental.js', 'engine/core/hash.js']) assert.ok(seen.includes(join(REPO, ...rel.split('/'))), `闭包里应有 ${rel}`);
+  const rels = seen.map(f => relative(REPO, f).replace(/\\/g, '/'));
+  assert.ok(rels.includes('engine/core/tempo.js'), '闭包里应有 engine/core/tempo.js');
+  for (const forbidden of ['engine/production/shot-clock-audit.mjs', 'engine/production/incremental.js']) {
+    assert.ok(!rels.includes(forbidden), `浏览器模块图 timeline.js 不得静态依赖 ${forbidden}`);
+  }
 });
 
 test('镜头时钟 clockT：原点等于入点时与页面传入的 t 逐位相等；声明 clockOriginFrame 后与镜头位置无关；ripple 不动原点，roll 让贴切点的原点跟切点走', () => {
@@ -325,4 +331,14 @@ test('镜头时钟 clockT：原点等于入点时与页面传入的 t 逐位相�
   const kept = retimeShot(offCut, 'B', { out: 123 }, { mode: 'roll' });
   assert.equal(kept.film.shots[2].clockOriginFrame, 100);
   assert.deepEqual(kept.moved.clockOrigins, []);
+  // 负测：clockOriginFrame < 0 或 >= 2^53（非安全整数）在 timingOf 中被拒收、在 validateFilm 中报错
+  for (const badOrigin of [-1, -100, Number.MAX_SAFE_INTEGER + 1, 2 ** 53 + 2, 1.5]) {
+    const bad = structuredClone(raw);
+    bad.shots[1].clockOriginFrame = badOrigin;
+    const tm = timingOf(bad);
+    assert.equal(tm.shots[1].clockOriginFrame, undefined, `timingOf 不得接纳非法 clockOriginFrame=${badOrigin}`);
+    assert.equal(pageTiming(bad).at(3).clockT, 3, `非法 clockOriginFrame=${badOrigin} 应退回 in`);
+    const v = validateFilm(bad, { checkFiles: false });
+    assert.ok(v.diagnostics.some(d => d.code === 'shot-clock-origin-invalid'), `validateFilm 应拒绝 clockOriginFrame=${badOrigin}`);
+  }
 });

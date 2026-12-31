@@ -1,0 +1,2 @@
+- 镜头时钟静态证明器升级为标准 `acorn` AST（`engine/production/shot-clock-audit.mjs`），拆除手写词法器与黑名单补丁，改为正向 `film.*` 安全白名单、全作用域污点传播（含属性/数组/集合写、逆序声明、形参默认值与 class 静态 getter）及调用图可达性判定，并将证明器彻底抽离浏览器模块图 `engine/production/timeline.js`。
+- `clockOriginFrame` 校验升级为非负安全整数（`Number.isSafeInteger(v) && v >= 0`），覆盖 `film-core.js`、`timeline.js` 与 `incremental.js`；补齐 E1 基准 `corePassAll` 独立降级回归负测。

@@ -20,9 +20,7 @@
 //                                             改一个镜头的出点：ripple 后续镜头、事件、刻意画面（qa.intentional）、豁免帧段、海报帧、角色起点整体顺延，总帧数随之变；
 //                                             roll 只挪本镜与下一镜之间的切点，总帧数不变。返回新对象，不改入参
 //   timingSignature / eventsSignature    稳定的 JSON 文本：给闸门判断"认可之后切点 / 事件改没改"
-//   shotSignature(film, id, context)     镜头的依赖感知签名（JSON 文本），给镜头级缓存键。默认 Fail-Closed：镜头在片中的位置、
-//                                         全局事件帧、前序镜头的摘要都算进去；只有显式声明 dependencies.clock === 'local'（且无前序耦合、
-//                                         源码没读全局时间 t）的镜头才与位置无关。规则与分层摘要（shotLayerSignatures 等）在 incremental.js
+//                                         镜头依赖感知签名（shotSignature / shotLayerSignatures 等）在 Node 侧 incremental.js，不进浏览器模块图
 // 节拍（与 engine/core/tempo.js 同一公式，存储一律用帧）
 //   beatGrid(timeline, { fps, frameCount })   三种写法统一成拍点帧表：
 //                                               { sections: [{ id, start, bpm, meter }] }  按 BPM 分段（start 为整数帧）
@@ -40,16 +38,6 @@
 //
 // 出错一律抛 TimelineError（code、message、hint），不静默修正。
 import { createTempoFromFrames } from '../core/tempo.js';
-import {
-  auditShotSourceClock,
-  computeShotSignature,
-  filmIncrementalDigest,
-  planIncrementalInvalidation,
-  proveShotLocalClock,
-  resolveShotDependencies,
-  shotLayerSignatures,
-} from './incremental.js';
-export { auditShotSourceClock, filmIncrementalDigest, planIncrementalInvalidation, proveShotLocalClock, resolveShotDependencies, shotLayerSignatures };
 
 /** 帧号比较的容差：1e-6 帧（24 fps 下约 42 纳秒），只用来吸收浮点乘法误差。 */
 export const FRAME_EPS = 1e-6;
@@ -128,7 +116,7 @@ export function timingOf(json) {
     const o = json.output ?? {};
     assertFps(o.fps);
     if (!posInt(o.frameCount)) throw new TimelineError('framecount-invalid', `output.frameCount 必须是正整数，收到 ${JSON.stringify(o.frameCount)}`);
-    const shots = Array.isArray(json.shots) ? json.shots.map(s => ({ id: s.id, in: s.in, out: s.out, ...(Number.isInteger(s.clockOriginFrame) ? { clockOriginFrame: s.clockOriginFrame } : {}) })) : [];
+    const shots = Array.isArray(json.shots) ? json.shots.map(s => ({ id: s.id, in: s.in, out: s.out, ...(Number.isSafeInteger(s.clockOriginFrame) && s.clockOriginFrame >= 0 ? { clockOriginFrame: s.clockOriginFrame } : {}) })) : [];
     return { version: 2, fps: o.fps, frameCount: o.frameCount, seconds: o.frameCount / o.fps, width: o.width, height: o.height, shots };
   }
   assertFps(json.fps);
@@ -240,7 +228,7 @@ export function stageShots(film, byId) {
  *   const { shot, local } = timing.at(t);            // t 所在的镜头与镜头内秒数（帧取 floor：画面先到）
  *   const T = timing.event('title.bei').t;           // 事件的结果帧换成秒
  * 镜头与事件都从 film.json 来：改一个镜头的 out（film.js retime），页面的切点与事件时刻跟着变，不改页面代码。
- * at(t) 另带 clockT（镜头时钟秒）= (镜头内帧 + clockOriginFrame) / fps：原点固定在镜头上、与它在片中的位置无关，前面的镜头改长度、增删镜头都不动它；没声明原点时等于 in，clockT 与 t 逐位相等。页面只准把它交给场景的 update（proveShotLocalClock 认这个名字）。
+ * at(t) 另带 clockT（镜头时钟秒）= (镜头内帧 + clockOriginFrame) / fps：原点固定在镜头上、与它在片中的位置无关，前面的镜头改长度、增删镜头都不动它；没声明原点时等于 in，clockT 与 t 逐位相等。页面只准把它交给场景的 update（由 Node 侧时钟证明器核验）。
  * @returns {{ version, fps, frameCount, DUR, width, height, shots: Array<{id, in, out, t0, t1, dur}>, events: Array<{id, frame, t, shot, end?, t1?, audio?, visual?, sync?}>,
  *             at(t: number), frameOf(t: number), shot(id: string), event(id: string) }}
  */
@@ -463,18 +451,6 @@ export function timingSignature(film) {
 export function eventsSignature(film) {
   const ev = [...(film?.events ?? [])].sort((a, b) => String(a.id).localeCompare(String(b.id)));
   return stableStringify(ev.map(e => [e.id, e.frame, e.shot, e.end ?? null, e.audio ?? null, e.beat ?? null]));
-}
-
-/**
- * 镜头依赖感知签名（默认 Fail-Closed）：
- * 仅当镜头显式声明 dependencies.clock === 'local'（且无前序状态耦合与全局时间读取）时，签名才与全局位置无关；
- * 未声明或依赖全局时间 t 的镜头，签名纳入 globalIn/globalOut 与全局事件帧，杜绝 ripple 后静默脏缓存命中。
- */
-export function shotSignature(film, shotId, context = {}) {
-  requireShots(film);
-  const i = shotIndex(film, shotId);
-  if (i < 0) throw new TimelineError('shot-unknown', `没有镜头 ${shotId}`);
-  return computeShotSignature(film, shotId, context);
 }
 
 // ───────────────────────── 节拍 ─────────────────────────

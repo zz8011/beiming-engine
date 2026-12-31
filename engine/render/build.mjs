@@ -23,7 +23,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { defineCommand, isMain, runCli } from '../../core/foundation/cli.mjs';
 import { filmForPicture } from '../../core/foundation/film-json.mjs';
-import { filmIncrementalDigest } from '../production/timeline.js';
+import { filmIncrementalDigest } from '../production/incremental.js';
 import { resolveDaemonTarget } from '../offscreen/daemon.mjs';
 import { MASTER_CQ, startEncodeProbe } from '../offscreen/encode.mjs';
 

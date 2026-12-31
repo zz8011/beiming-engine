@@ -15,11 +15,13 @@ import { performance } from 'node:perf_hooks';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import {
-  planIncrementalInvalidation,
-  resolveShotDependencies,
   retimeShot,
   stableStringify,
 } from '../../engine/production/timeline.js';
+import {
+  planIncrementalInvalidation,
+  resolveShotDependencies,
+} from '../../engine/production/incremental.js';
 import { collectShotSources } from '../../engine/render/build.mjs';
 
 const clone = v => JSON.parse(JSON.stringify(v));
@@ -486,6 +488,21 @@ const shotCounts = x => `整镜重渲 ${x.fullRebuild} / 仅叠加 ${x.overlayOn
 const ROW_LABEL = { pr424InjectedDeclarations: '① PR #424 历史注入口径', preMigrationRealAudit: '② 真实审计口径 · 迁移前', postMigrationRealAudit: '③ 真实审计口径 · 本 PR 迁移后' };
 const PR424_INJECTED = { gitHead: 'e6258a48b44fed5438dc699a8199e99b01c6cabe', equalFilm_C_vs_A: 2.702, gpuWeighted_C_vs_A: 3.394, dirtyCacheHits: 0, bitExact: '240/240' };
 
+export function evaluateBenchmarkVerdict({ gates, stopLossReasons, migrationBitExact, migrationFrames }) {
+  const corePassAll = gates.hardConstraintDiffsZero && gates.bitExactLossless && gates.zeroSilentDirtyHitsC && migrationBitExact === migrationFrames
+    && gates.localTextP95_le_2s && gates.speedupVsA_ge_10x_eventMean && gates.speedupVsA_ge_10x_gpuWeighted && gates.speedupVsB_ge_3x_eventMean && gates.speedupVsB_ge_3x_gpuWeighted;
+  const stopLossTriggered = stopLossReasons.length > 0;
+  let overallVerdict = 'PASS';
+  if (stopLossTriggered) {
+    overallVerdict = 'STOP_LOSS_TRIGGERED';
+  } else if (!corePassAll) {
+    overallVerdict = 'PARTIAL_PASS_NEEDS_LOCAL_CLOCK_MIGRATION';
+  }
+  const ok = !stopLossTriggered;
+  const exitCode = ok ? 0 : 4;
+  return { corePassAll, stopLossTriggered, overallVerdict, ok, exitCode };
+}
+
 export function runBenchmark(options = {}) {
   const outDir = options.outDir ? path.resolve(options.outDir) : HERE;
   const silent = options.silent === true;
@@ -564,17 +581,12 @@ export function runBenchmark(options = {}) {
   if (gates.stopLoss_vsB_lt_1_5x_gpuWeighted) stopLossReasons.push(`GPU 秒加权相对 B = ${w3_vs_B.toFixed(3)}× < 1.5×`);
   if (gates.stopLoss_maintOverhead_gt_30pct) stopLossReasons.push(`缓存维护开销占节省计算 ${(maintOverheadRatio * 100).toFixed(2)}% > 30%`);
 
-  const corePassAll = gates.hardConstraintDiffsZero && gates.bitExactLossless && gates.zeroSilentDirtyHitsC && migrationBitExact === migrationFrames
-    && gates.localTextP95_le_2s && gates.speedupVsA_ge_10x_eventMean && gates.speedupVsA_ge_10x_gpuWeighted && gates.speedupVsB_ge_3x_eventMean && gates.speedupVsB_ge_3x_gpuWeighted;
-  const stopLossTriggered = stopLossReasons.length > 0;
-  let overallVerdict = 'PASS';
-  if (stopLossTriggered) {
-    overallVerdict = 'STOP_LOSS_TRIGGERED';
-  } else if (!corePassAll) {
-    overallVerdict = 'PARTIAL_PASS_NEEDS_LOCAL_CLOCK_MIGRATION';
-  }
-  const ok = !stopLossTriggered;
-  const exitCode = ok ? 0 : 4;
+  const { corePassAll, stopLossTriggered, overallVerdict, ok, exitCode } = evaluateBenchmarkVerdict({
+    gates,
+    stopLossReasons,
+    migrationBitExact,
+    migrationFrames,
+  });
 
   const summary = {
     ok,
@@ -659,7 +671,7 @@ export function runBenchmark(options = {}) {
     '|---|---|---:|---:|---|',
     `| ① 按作品等权 | ${summary.fourWeights.perFilmEqual.denominator} | **${summary.fourWeights.perFilmEqual.C_vs_A}×** | **${summary.fourWeights.perFilmEqual.C_vs_B}×** | 各作品等权平均 |`,
     `| ② 按真实改稿事件加权（均值 / 中位数） | ${summary.fourWeights.perEditEvent.denominator} | **${summary.fourWeights.perEditEvent.mean_C_vs_A}×** / ${summary.fourWeights.perEditEvent.median_C_vs_A}× | **${summary.fourWeights.perEditEvent.mean_C_vs_B}×** / ${summary.fourWeights.perEditEvent.median_C_vs_B}× | 真实改稿事件等权 |`,
-    `| ③ 按 GPU 秒加权（总基线/总增量） | ${summary.fourWeights.perGpuSecond.denominator} | **${summary.fourWeights.perGpuSecond.C_vs_A}×** | **${summary.fourWeights.perGpuSecond.C_vs_B}×** | 含全局曝光/共享资产/WonderX 全局 t 保守重渲 |`,
+    `| ③ 按 GPU 秒加权（总基线/总增量） | ${summary.fourWeights.perGpuSecond.denominator} | **${summary.fourWeights.perGpuSecond.C_vs_A}×** | **${summary.fourWeights.perGpuSecond.C_vs_B}×** | 含全局曝光/共享资产/未迁移作品（wonderx-m0、beiming-10s、calibration-ring）保守重渲 |`,
     `| ④ 按交付成本加权 | ${summary.fourWeights.perDeliveryCost.denominator} | **${summary.fourWeights.perDeliveryCost.C_vs_A}×** | **${summary.fourWeights.perDeliveryCost.C_vs_B}×** | 与 GPU 秒口径一致 |`,
     '',
     '### 分作品明细',
