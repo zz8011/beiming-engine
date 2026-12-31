@@ -27,6 +27,11 @@ const CAPS = Object.freeze({
 });
 
 const MAX_CAPTURE_BYTES = 64 * 1024;
+const DROPPED_MARKER = 'drawn without them: ';
+const STDERR_SETTLE_MS = 40;
+const DROPPED_DRAIN_MS = 80;
+const DROPPED_COMPLETE_RE = /^\s*\d+\s*\|[^\n]*\n[\s\S]*^\s*\|[^\n]*\^[^\n]*\n/m;
+const normalizeEol = (s) => String(s).replace(/\r\n?/g, '\n');
 let tmpDirs = [], serveState = null, shuttingDown = false, shutdownPromise = null, requestQueue = Promise.resolve();
 const reaper = createChildReaper();
 
@@ -112,9 +117,23 @@ function execPathtraceAsync(args, timeoutMs = 10_000) {
   });
 }
 
+function clearServeTimers(state) {
+  if (!state) return;
+  if (state.droppedTimer !== null) { clearTimeout(state.droppedTimer); state.droppedTimer = null; }
+  for (const cancel of [...state.replyCancels]) cancel();
+  state.replyCancels.clear();
+}
+
 function rejectPendingServe(state, err) {
+  clearServeTimers(state);
   for (const entry of [...state.pending.values()]) entry.reject(err);
   state.pending.clear();
+}
+
+function formatDroppedError(raw) {
+  const idx = raw.indexOf(DROPPED_MARKER);
+  const why = (idx >= 0 ? raw.slice(idx + DROPPED_MARKER.length) : raw).replace(/, expected .*/g, '').trim().slice(0, 600);
+  return `自写的着色代码有语法错，改好下面标出的那一行再渲（也可能是它上一行少了分号或括号）：${why}`;
 }
 
 async function resetServeProcess(reason = 'pathtrace serve 已关闭') {
@@ -131,29 +150,59 @@ async function ensureServeProcess() {
   if (shuttingDown) throw new Error('worker 正在关闭');
   if (!pathtraceBin) throw new Error('缺少 --pathtrace-bin 参数');
   const desiredPresets = sessionState.presetsDir ?? null;
-  if (serveState && serveState.child.exitCode === null && serveState.child.signalCode === null && serveState.presetsDir === desiredPresets) return serveState;
+  if (serveState && !serveState.dropped && serveState.child.exitCode === null && serveState.child.signalCode === null && serveState.presetsDir === desiredPresets) return serveState;
   if (serveState) await resetServeProcess('pathtrace serve 重建');
   const child = spawnPathtrace(['serve', ...(desiredPresets ? ['--presets', desiredPresets] : [])], ['pipe', 'pipe', 'pipe']);
   reaper.track(child);
   const serveRl = readline.createInterface({ input: child.stdout, crlfDelay: Infinity });
-  const state = { child, rl: serveRl, presetsDir: desiredPresets, pending: new Map(), nextId: 1, stderrTail: '', readyInfo: null };
+  const state = {
+    child, rl: serveRl, presetsDir: desiredPresets, pending: new Map(), nextId: 1,
+    stderrRaw: '', stderrTail: '', stderrEnded: false, dropped: false, droppedRaw: '',
+    droppedFailed: false, droppedError: null, droppedTimer: null, replyCancels: new Set(), readyInfo: null,
+  };
   serveState = state;
   const failServe = (msg) => {
     if (serveState === state) serveState = null;
-    rejectPendingServe(state, new Error(msg));
+    if (!state.droppedError) state.droppedError = new Error(msg);
+    rejectPendingServe(state, state.droppedError);
     try { serveRl.close(); } catch { /* 忽略 */ }
     void reaper.killAndReap(child);
   };
+  const flushDropped = () => {
+    if (!state.dropped || state.droppedFailed) return;
+    state.droppedFailed = true;
+    failServe(formatDroppedError(normalizeEol(state.droppedRaw)));
+  };
+  child.stderr?.setEncoding('utf8');
   child.stderr?.on('data', (c) => {   // 自写的着色代码写错了，渲染程序去掉它们照样画、照样应答成功：图是错的，不能交
-    state.stderrTail = (state.stderrTail + String(c)).slice(-2048); const [, why] = state.stderrTail.split('drawn without them: ');
-    if (why) failServe(`自写的着色代码有语法错，改好下面标出的那一行再渲（也可能是它上一行少了分号或括号）：${why.replace(/, expected .*/g, '').trim().slice(0, 600)}`);
+    const chunk = String(c);
+    state.stderrRaw = (state.stderrRaw + chunk).slice(-4096);
+    state.stderrTail = normalizeEol(state.stderrRaw).slice(-2048);
+    if (!state.dropped) {
+      const idx = state.stderrRaw.indexOf(DROPPED_MARKER);
+      if (idx < 0) return;
+      state.dropped = true;
+      state.droppedRaw = state.stderrRaw.slice(idx);
+      for (const cancel of [...state.replyCancels]) cancel();
+      state.replyCancels.clear();
+    } else if (state.droppedRaw.length < 4096) {
+      state.droppedRaw = (state.droppedRaw + chunk).slice(0, 4096);
+    }
+    const body = normalizeEol(state.droppedRaw);
+    if (state.stderrEnded || DROPPED_COMPLETE_RE.test(body)) { flushDropped(); return; }
+    if (state.droppedTimer === null) {
+      state.droppedTimer = setTimeout(() => { state.droppedTimer = null; flushDropped(); }, DROPPED_DRAIN_MS);
+      state.droppedTimer.unref?.();
+    }
   });
+  child.stderr?.once('end', () => { state.stderrEnded = true; if (state.dropped) flushDropped(); });
   for (const k of ['stdin', 'stdout', 'stderr']) child[k]?.on('error', (e) => failServe(`pathtrace serve ${k} 错误：${e.message}`));
   child.once('error', (e) => failServe(`无法启动 pathtrace serve：${e.message}`));
   child.once('exit', (code, signal) => {
     reaper.untrack(child);
     if (serveState === state) serveState = null;
     try { serveRl.close(); } catch { /* 忽略 */ }
+    if (state.dropped) { flushDropped(); return; }
     const tail = state.stderrTail.trim();
     rejectPendingServe(state, new Error(`pathtrace serve 异常退出（code=${String(code)}, signal=${String(signal)}）${tail ? `：${tail}` : ''}`));
   });
@@ -162,15 +211,38 @@ async function ensureServeProcess() {
     if (!trimmed) return;
     let msg;
     try { msg = JSON.parse(trimmed); } catch (e) { failServe(`pathtrace serve 输出非法 JSON：${e.message}`); return; }
-    if (!isPlainObject(msg)) return;
+    if (!isPlainObject(msg) || state.dropped) return;
     if (msg.ready === true && msg.id === undefined) { state.readyInfo = msg; return; }
-    setImmediate(() => state.pending.get(msg.id)?.resolve(msg));   // 晚一步交，等同一时刻的错误输出先读到
+    if (!state.pending.has(msg.id)) return;
+    if (msg.ok !== true || state.stderrEnded) {
+      setImmediate(() => { if (!state.dropped) state.pending.get(msg.id)?.resolve(msg); });
+      return;
+    }
+    // 等一个短窗口再切过一轮 Poll（setImmediate）排空 stderr，防 Windows IOCP 或晚到的着色语法错逃逸
+    let t = null, imm = null;
+    const cancel = () => {
+      if (t !== null) { clearTimeout(t); t = null; }
+      if (imm !== null) { clearImmediate(imm); imm = null; }
+      state.replyCancels.delete(cancel);
+    };
+    state.replyCancels.add(cancel);
+    t = setTimeout(() => {
+      t = null;
+      if (state.dropped) { cancel(); return; }
+      imm = setImmediate(() => {
+        imm = null;
+        state.replyCancels.delete(cancel);
+        if (!state.dropped) state.pending.get(msg.id)?.resolve(msg);
+      });
+    }, STDERR_SETTLE_MS);
+    t.unref?.();
   });
   return state;
 }
 
 async function sendServeJob(payload, timeoutMs = 120_000) {
   const state = await ensureServeProcess();
+  if (state.dropped) throw state.droppedError ?? new Error(formatDroppedError(normalizeEol(state.droppedRaw)));
   const jobId = state.nextId++;
   return new Promise((resolve, reject) => {
     let settled = false, timer = null;

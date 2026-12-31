@@ -312,8 +312,8 @@
       "tokens": 1406
     },
     "core/backends/pathtrace-worker.mjs": {
-      "loc": 343,
-      "tokens": 4752
+      "loc": 415,
+      "tokens": 5453
     },
     "core/backends/pathtrace.mjs": {
       "loc": 110,
