@@ -75,7 +75,7 @@ test('r3d-target-guard 必红负测：7 类违规场景全部 fail-closed 返回
     assert.equal(rEnvInside.status, 4);
     assert.ok(JSON.parse(rEnvInside.stdout).violations.some(v => v.code === 'target-inside-showcase'));
 
-    // 5. symlink 逃逸：外部软链指向 showcase 内部子目录
+    // 5. symlink 逃逸：外部软链（含绝对悬空软链、相对悬空软链、环路软链）指向 showcase 内部
     const subDir = join(showcase, 'nested');
     mkdirSync(subDir, { recursive: true });
     const escapeLink = join(work, 'escape-target-link');
@@ -84,9 +84,45 @@ test('r3d-target-guard 必红负测：7 类违规场景全部 fail-closed 返回
     assert.equal(rEscape.status, 4);
     assert.ok(JSON.parse(rEscape.stdout).violations.some(v => v.code === 'target-inside-showcase'));
 
-    // 6. showcase 顶层残留 target / r3d-target-chk 目录与软链
-    const dirtyTarget = join(showcase, 'target');
-    const dirtyR3d = join(showcase, 'r3d-target-chk');
+    const danglingAbs = join(work, 'dangling-abs-link');
+    symlinkSync(join(showcase, 'nonexistent-target'), danglingAbs);
+    for (const p of [danglingAbs, join(danglingAbs, 'sub')]) {
+      const rDangling = runGuard(['--showcase-dir', showcase, '--target-dir', p, '--json']);
+      assert.equal(rDangling.status, 4, `悬空软链 ${p} 必须报红`);
+      assert.ok(JSON.parse(rDangling.stdout).violations.some(v => v.code === 'target-inside-showcase'));
+    }
+
+    const danglingRel = join(work, 'dangling-rel-link');
+    symlinkSync('beiming-showcase/r3d-target', danglingRel);
+    const rRel = runGuard(['--showcase-dir', showcase, '--target-dir', danglingRel, '--json']);
+    assert.equal(rRel.status, 4, '相对悬空软链指向 showcase 必须报红');
+    assert.ok(JSON.parse(rRel.stdout).violations.some(v => v.code === 'target-inside-showcase'));
+
+    const loopA = join(work, 'loop-a');
+    const loopB = join(work, 'loop-b');
+    symlinkSync(loopB, loopA);
+    symlinkSync(loopA, loopB);
+    const rLoop = runGuard(['--showcase-dir', showcase, '--target-dir', loopA, '--json']);
+    assert.equal(rLoop.status, 4, '软链环路必须 fail-closed 报红');
+    assert.ok(JSON.parse(rLoop.stdout).violations.some(v => v.code === 'target-canonicalize-failed'));
+
+    // 5b. 显式 CLI 缺值 / 空白值 / 标志型值必须 exit 2，绝不静默回落
+    const rBlankTarget = runGuard(['--showcase-dir', showcase, '--target-dir', '   '], {
+      env: { CARGO_TARGET_DIR: join(showcase, 'r3d-target') },
+    });
+    assert.equal(rBlankTarget.status, 2);
+    const rEmptyShowcase = runGuard(['--showcase-dir', ''], { cwd: showcase });
+    assert.equal(rEmptyShowcase.status, 2);
+    const rFlagAsVal = runGuard(['--showcase-dir', '--json']);
+    assert.equal(rFlagAsVal.status, 2);
+    const rEmptyRepo = runGuard(['--showcase-dir', showcase, '--repo-root=']);
+    assert.equal(rEmptyRepo.status, 2);
+    const rTrailingTarget = runGuard(['--showcase-dir', showcase, '--target-dir']);
+    assert.equal(rTrailingTarget.status, 2);
+
+    // 6. showcase 顶层残留 target / r3d-target-chk / 大小写变体目录与软链
+    const dirtyTarget = join(showcase, 'Target');
+    const dirtyR3d = join(showcase, 'R3D-TARGET-chk');
     const dirtySym = join(showcase, 'r3d-target-sym');
     mkdirSync(dirtyTarget);
     mkdirSync(dirtyR3d);
@@ -96,7 +132,7 @@ test('r3d-target-guard 必红负测：7 类违规场景全部 fail-closed 返回
     const jDirty = JSON.parse(rDirty.stdout);
     assert.equal(jDirty.verdict, 'FAIL');
     const names = jDirty.violations.filter(v => v.code === 'forbidden-showcase-entry').map(v => v.name).sort();
-    assert.deepEqual(names, ['r3d-target-chk', 'r3d-target-sym', 'target']);
+    assert.deepEqual(names, ['R3D-TARGET-chk', 'Target', 'r3d-target-sym']);
     await fsRetryRm(dirtyTarget, { recursive: true, force: true });
     await fsRetryRm(dirtyR3d, { recursive: true, force: true });
     await fsRetryRm(dirtySym, { force: true });

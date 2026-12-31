@@ -9,6 +9,13 @@ import { findShowcaseDir, inspectR3dTargetGuard, resolveR3dTargetDir } from '../
 
 const DEFAULT_REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 
+function requireCliValue(flag, val) {
+  if (typeof val !== 'string' || !val.trim() || val.trim().startsWith('-')) {
+    throw Object.assign(new Error(`参数 ${flag} 缺少合法值`), { exitCode: 2 });
+  }
+  return val.trim();
+}
+
 function parseCli(argv) {
   const opts = { showcaseDir: null, targetDir: null, repoRoot: DEFAULT_REPO_ROOT, checkRepoTarget: false, json: false, help: false };
   for (let i = 0; i < argv.length; i++) {
@@ -16,12 +23,12 @@ function parseCli(argv) {
     if (a === '-h' || a === '--help') opts.help = true;
     else if (a === '--json') opts.json = true;
     else if (a === '--check-repo-target') opts.checkRepoTarget = true;
-    else if (a === '--showcase-dir' && i + 1 < argv.length) opts.showcaseDir = argv[++i];
-    else if (a.startsWith('--showcase-dir=')) opts.showcaseDir = a.slice(15);
-    else if (a === '--target-dir' && i + 1 < argv.length) opts.targetDir = argv[++i];
-    else if (a.startsWith('--target-dir=')) opts.targetDir = a.slice(13);
-    else if (a === '--repo-root' && i + 1 < argv.length) opts.repoRoot = argv[++i];
-    else if (a.startsWith('--repo-root=')) opts.repoRoot = a.slice(12);
+    else if (a === '--showcase-dir') opts.showcaseDir = requireCliValue('--showcase-dir', argv[++i]);
+    else if (a.startsWith('--showcase-dir=')) opts.showcaseDir = requireCliValue('--showcase-dir', a.slice(15));
+    else if (a === '--target-dir') opts.targetDir = requireCliValue('--target-dir', argv[++i]);
+    else if (a.startsWith('--target-dir=')) opts.targetDir = requireCliValue('--target-dir', a.slice(13));
+    else if (a === '--repo-root') opts.repoRoot = requireCliValue('--repo-root', argv[++i]);
+    else if (a.startsWith('--repo-root=')) opts.repoRoot = requireCliValue('--repo-root', a.slice(12));
     else throw Object.assign(new Error(`未知参数：${a}`), { exitCode: 2 });
   }
   return opts;

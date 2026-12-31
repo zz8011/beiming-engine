@@ -1058,6 +1058,7 @@ export async function buildRuntime({
   log(`构建仓内运行时 ${sourceDir}（profile ${buildProfile}，tree ${sourceTree.slice(0, 12)}，target ${resolvedTargetDir}）……`);
   const t0 = performance.now();
   let buildRes;
+  let buildErr = null;
   try {
     buildRes = await spawnFn('cargo', ['build', ...cargoProfileArgs, '--locked', '-p', 'beiming-r3d-cli', '--no-default-features', '--target-dir', resolvedTargetDir], {
       cwd: sourceRoot,
@@ -1065,8 +1066,15 @@ export async function buildRuntime({
       timeoutMs: 60 * 60 * 1000,
       label: 'cargo build beiming-r3d-cli',
     });
+  } catch (err) {
+    buildErr = err;
+    throw err;
   } finally {
-    runTargetGuard('构建后');
+    if (buildErr || (buildRes && buildRes.code !== 0)) {
+      try { runTargetGuard('构建后'); } catch (guardErr) { warn(guardErr.message); }
+    } else {
+      runTargetGuard('构建后');
+    }
   }
   if (buildRes.code !== 0) {
     throw fail(EXIT.FAIL, 'cargo-build', `cargo build 失败（退出码 ${buildRes.code ?? buildRes.signal}）`, '检查 Rust / Xcode Metal（macOS）或系统构建依赖后重试');

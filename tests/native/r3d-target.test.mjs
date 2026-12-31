@@ -9,9 +9,11 @@ import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { fsRetryRm } from '../../core/foundation/atomic-fs.mjs';
+import { loadConfig } from '../../core/foundation/config.mjs';
 import {
   DEFAULT_DATA2_CANDIDATES,
   buildR3dCargoEnv,
+  canonicalPathSync,
   defaultProbeWritable,
   isPathInside,
   resolveR3dTargetDir,
@@ -27,7 +29,7 @@ test('resolveR3dTargetDir: 严格优先级、Linux /mnt/data2 探测与跨平台
     '/mnt/data2/r3d-target',
     '/mnt/data2/beiming-render/r3d-target',
   ]);
-  assert.equal(DEFAULT_DATA2_CANDIDATES.some(p => p.includes('wonderx-showcase')), false);
+  assert.equal(DEFAULT_DATA2_CANDIDATES.some(p => p.toLowerCase().includes('showcase')), false);
 
   const envAll = {
     BEIMING_R3D_TARGET_DIR: '/custom/beiming-target',
@@ -103,6 +105,24 @@ test('isPathInside: POSIX、Windows 大小写/反斜杠、前缀碰撞与 symlin
     assert.equal(isPathInside(join(link, 'r3d-target'), showcase, { platform: process.platform }), true);
     assert.equal(defaultProbeWritable(join(work, 'new-target-dir')), true);
     assert.equal(defaultProbeWritable(join(work, 'missing-parent', 'new-target-dir')), false);
+
+    // 悬空符号链接：绝不回退父目录判可写，且 canonicalPathSync / isPathInside 必须穿透到真实目标
+    const danglingAbs = join(work, 'dangling-abs');
+    symlinkSync(join(showcase, 'nonexistent-target'), danglingAbs);
+    assert.equal(defaultProbeWritable(danglingAbs), false, '可写父目录下的悬空软链不得判可写');
+    assert.equal(isPathInside(danglingAbs, showcase, { platform: process.platform }), true);
+    assert.equal(isPathInside(join(danglingAbs, 'sub'), showcase, { platform: process.platform }), true);
+
+    const danglingRel = join(work, 'dangling-rel');
+    symlinkSync('beiming-showcase/r3d-target', danglingRel);
+    assert.equal(isPathInside(danglingRel, showcase, { platform: process.platform }), true);
+
+    // 软链环路必须 fail-closed 抛 ELOOP
+    const loopA = join(work, 'loop-a');
+    const loopB = join(work, 'loop-b');
+    symlinkSync(loopB, loopA);
+    symlinkSync(loopA, loopB);
+    assert.throws(() => canonicalPathSync(loopA), err => err?.code === 'ELOOP');
   } finally {
     await fsRetryRm(work, { recursive: true, force: true });
   }
@@ -125,6 +145,14 @@ test('buildR3dCargoEnv: Linux 默认关闭 debuginfo 并 strip debuginfo，macOS
   );
   assert.equal(linuxKeepEnv.CARGO_PROFILE_RELEASE_DEBUG, undefined);
   assert.equal(linuxKeepEnv.CARGO_PROFILE_RELEASE_STRIP, undefined);
+
+  // 对齐 core/foundation/config.mjs 的 bool() 口径（仅 1/true 为真，yes/on 不视为真）
+  assert.equal(loadConfig({ BEIMING_R3D_KEEP_DEBUG: '1' }).get('BEIMING_R3D_KEEP_DEBUG'), true);
+  assert.equal(loadConfig({ BEIMING_R3D_KEEP_DEBUG: 'true' }).get('BEIMING_R3D_KEEP_DEBUG'), true);
+  assert.equal(loadConfig({ BEIMING_R3D_KEEP_DEBUG: '0' }).get('BEIMING_R3D_KEEP_DEBUG'), false);
+  const linuxYesNotTruthy = buildR3dCargoEnv({ BEIMING_R3D_KEEP_DEBUG: 'yes' }, { platform: 'linux' });
+  assert.equal(linuxYesNotTruthy.CARGO_PROFILE_RELEASE_DEBUG, '0');
+  assert.equal(linuxYesNotTruthy.CARGO_PROFILE_RELEASE_STRIP, 'debuginfo');
 
   const linuxKeepFlag = buildR3dCargoEnv({}, { platform: 'linux', keepDebuginfo: true });
   assert.equal(linuxKeepFlag.CARGO_PROFILE_RELEASE_DEBUG, undefined);
@@ -189,14 +217,17 @@ test('tools/r3d-test.mjs --dry-run: 解析共享 targetDir、透传参数并在�
     assert.notEqual(bad.status, 0, 'target-dir 落在 showcase 内必须报红');
     assert.match(bad.stderr, /r3d-target-guard FAIL/);
 
-    // 负向必红（独立于 showcase）：--target-dir / 环境变量 / symlink 指向仓内路径一律拒绝
+    // 负向必红（独立于 showcase）：--target-dir / 环境变量 / symlink / 悬空 symlink 指向仓内路径一律拒绝
     const repoLink = join(work, 'link-into-repo');
     symlinkSync(join(REPO_ROOT, 'packages/r3d'), repoLink);
+    const repoDanglingLink = join(work, 'dangling-into-repo');
+    symlinkSync(join(REPO_ROOT, 'packages/r3d/target'), repoDanglingLink);
     const inRepoCases = [
       { label: '--target-dir packages/r3d/target', args: ['--dry-run', '--target-dir', join(REPO_ROOT, 'packages/r3d/target')], env: {} },
       { label: 'CARGO_TARGET_DIR in repo', args: ['--dry-run'], env: { CARGO_TARGET_DIR: join(REPO_ROOT, 'target') } },
       { label: 'BEIMING_R3D_TARGET_DIR in repo', args: ['--dry-run'], env: { BEIMING_R3D_TARGET_DIR: join(REPO_ROOT, 'packages/r3d/target') } },
       { label: 'symlink into repo', args: ['--dry-run', '--target-dir', join(repoLink, 'target')], env: {} },
+      { label: 'dangling symlink into repo', args: ['--dry-run', '--target-dir', repoDanglingLink], env: {} },
     ];
     for (const c of inRepoCases) {
       const env = { ...process.env };
@@ -207,6 +238,22 @@ test('tools/r3d-test.mjs --dry-run: 解析共享 targetDir、透传参数并在�
       const r = spawnSync(process.execPath, [R3D_TEST_CLI, ...c.args], { cwd: work, env, encoding: 'utf8' });
       assert.equal(r.status, 2, `${c.label} 必须返回 exit 2`);
       assert.match(r.stderr, /Cargo 构建目录位于仓库内/);
+    }
+
+    // 负向必红：CLI 缺值 / 空值 / 标志型值 / 非法 jobs 一律 exit 2
+    const badCliArgs = [
+      ['--dry-run', '--showcase-dir'],
+      ['--dry-run', '--showcase-dir='],
+      ['--dry-run', '--showcase-dir', '   '],
+      ['--dry-run', '--target-dir'],
+      ['--dry-run', '--target-dir', '--release'],
+      ['--dry-run', '--jobs'],
+      ['--dry-run', '--jobs', '0'],
+      ['--dry-run', '-j', 'abc'],
+    ];
+    for (const args of badCliArgs) {
+      const r = spawnSync(process.execPath, [R3D_TEST_CLI, ...args], { cwd: work, encoding: 'utf8' });
+      assert.equal(r.status, 2, `非法 CLI 参数 ${JSON.stringify(args)} 必须返回 exit 2`);
     }
   } finally {
     await fsRetryRm(work, { recursive: true, force: true });
@@ -280,6 +327,26 @@ test('buildRuntime 集成门禁：拒绝 targetDir 落入 showcase 或构建期�
         },
       }),
       e => e.exitCode === EXIT.FAIL && e.code === 'failure.r3d-target-guard',
+    );
+
+    // 3. 主构建已失败时，post-guard 告警不掩盖原始 cargo-build 错误
+    await fsRetryRm(join(showcase, 'r3d-target-leak'), { recursive: true, force: true });
+    await assert.rejects(
+      buildRuntime({
+        root: repo,
+        dest,
+        targetDir: externalTarget,
+        showcaseDir: showcase,
+        run: mockRun,
+        spawnFn: async (cmd) => {
+          if (cmd === 'cargo') {
+            mkdirSync(join(showcase, 'r3d-target-leak'), { recursive: true });
+            return { code: 101, signal: null, stdout: '', stderr: 'compile err' };
+          }
+          return { code: 0, signal: null, stdout: '', stderr: '' };
+        },
+      }),
+      e => e.exitCode === EXIT.FAIL && e.code === 'failure.cargo-build',
     );
   } finally {
     await fsRetryRm(work, { recursive: true, force: true });

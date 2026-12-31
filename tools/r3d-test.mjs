@@ -10,6 +10,17 @@ import { assertR3dTargetGuard, assertTargetOutsideRepo, buildR3dCargoEnv, findSh
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
+function requireCliValue(flag, val, { positiveInt = false } = {}) {
+  if (typeof val !== 'string' || !val.trim() || val.trim().startsWith('-')) {
+    throw Object.assign(new Error(`参数 ${flag} 缺少合法值`), { exitCode: 2 });
+  }
+  const trimmed = val.trim();
+  if (positiveInt && !/^[1-9]\d*$/.test(trimmed)) {
+    throw Object.assign(new Error(`参数 ${flag} 必须为正整数：${trimmed}`), { exitCode: 2 });
+  }
+  return trimmed;
+}
+
 function parseCli(argv) {
   const opts = { targetDir: null, showcaseDir: null, release: false, jobs: null, keepDebuginfo: false, dryRun: false, json: false, help: false, cargoArgs: [] };
   for (let i = 0; i < argv.length; i++) {
@@ -21,12 +32,13 @@ function parseCli(argv) {
     else if (a === '--release') opts.release = true;
     else if (a === '--debug') opts.release = false;
     else if (a === '--keep-debuginfo') opts.keepDebuginfo = true;
-    else if (a === '--target-dir' && i + 1 < argv.length) opts.targetDir = argv[++i];
-    else if (a.startsWith('--target-dir=')) opts.targetDir = a.slice(13);
-    else if (a === '--showcase-dir' && i + 1 < argv.length) opts.showcaseDir = argv[++i];
-    else if (a.startsWith('--showcase-dir=')) opts.showcaseDir = a.slice(15);
-    else if ((a === '--jobs' || a === '-j') && i + 1 < argv.length) opts.jobs = argv[++i];
-    else if (a.startsWith('--jobs=')) opts.jobs = a.slice(7);
+    else if (a === '--target-dir') opts.targetDir = requireCliValue('--target-dir', argv[++i]);
+    else if (a.startsWith('--target-dir=')) opts.targetDir = requireCliValue('--target-dir', a.slice(13));
+    else if (a === '--showcase-dir') opts.showcaseDir = requireCliValue('--showcase-dir', argv[++i]);
+    else if (a.startsWith('--showcase-dir=')) opts.showcaseDir = requireCliValue('--showcase-dir', a.slice(15));
+    else if (a === '--jobs' || a === '-j') opts.jobs = requireCliValue(a, argv[++i], { positiveInt: true });
+    else if (a.startsWith('--jobs=')) opts.jobs = requireCliValue('--jobs', a.slice(7), { positiveInt: true });
+    else if (a.startsWith('-j=')) opts.jobs = requireCliValue('-j', a.slice(3), { positiveInt: true });
     else opts.cargoArgs.push(a);
   }
   return opts;
@@ -58,12 +70,24 @@ function main() {
   }
 
   let exitCode;
+  let primaryErr = null;
   try {
     const res = spawnSync('cargo', cargoArgs, { cwd, env: cargoEnv, stdio: 'inherit', windowsHide: true });
     if (res.error) throw res.error;
     exitCode = res.status ?? 1;
+  } catch (err) {
+    primaryErr = err;
+    throw err;
   } finally {
-    if (showcaseDir) assertR3dTargetGuard({ showcaseDir, targetDir, platform: process.platform });
+    if (showcaseDir) {
+      if (primaryErr || (exitCode !== undefined && exitCode !== 0)) {
+        try { assertR3dTargetGuard({ showcaseDir, targetDir, platform: process.platform }); } catch (guardErr) {
+          process.stderr.write(`${guardErr.message}\n`);
+        }
+      } else {
+        assertR3dTargetGuard({ showcaseDir, targetDir, platform: process.platform });
+      }
+    }
   }
   return exitCode;
 }

@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 // B 路线（packages/r3d）Cargo target 目录统一解析、Linux 体积优化环境与 showcase 防污染必红门禁。
 
-import { accessSync, constants, lstatSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { accessSync, constants, lstatSync, readdirSync, readlinkSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, posix, resolve, win32 } from 'node:path';
 
@@ -10,11 +10,12 @@ export const DEFAULT_DATA2_CANDIDATES = Object.freeze([
   '/mnt/data2/r3d-target',
   '/mnt/data2/beiming-render/r3d-target',
 ]);
-export const SHOWCASE_FORBIDDEN_ENTRY_RE = /^(target|r3d-target.*)$/;
+export const SHOWCASE_FORBIDDEN_ENTRY_RE = /^(target|r3d-target.*)$/i;
 
 const realpathNativeSync = realpathSync.native ?? realpathSync;
+const MAX_SYMLINK_HOPS = 40;
 const hasText = v => typeof v === 'string' && v.trim().length > 0;
-const isTruthyEnv = v => typeof v === 'string' && /^(1|true|yes|on)$/i.test(v.trim());
+const isTruthyEnv = v => typeof v === 'string' && /^(1|true)$/i.test(v.trim());
 const isZeroDebuginfo = v => typeof v === 'string' && /^(0|false|none)$/i.test(v.trim());
 const pathApiFor = platform => (platform === 'win32' ? win32 : posix);
 
@@ -28,16 +29,44 @@ export function defaultCacheBase({ env = process.env, platform = process.platfor
   return api.join(hasText(env?.HOME) ? env.HOME.trim() : homeDir, '.cache');
 }
 
-export function canonicalPathSync(p, { realpathFn = realpathNativeSync, platform = process.platform } = {}) {
+export function canonicalPathSync(p, {
+  realpathFn = realpathNativeSync,
+  lstatFn = lstatSync,
+  readlinkFn = readlinkSync,
+  platform = process.platform,
+  maxSymlinks = MAX_SYMLINK_HOPS,
+} = {}) {
   const api = pathApiFor(platform);
   const abs = platform === process.platform ? resolve(p) : api.resolve(p);
   if (!realpathFn) return abs;
   const tail = [];
-  for (let cur = abs; ;) {
+  let cur = abs;
+  let hops = 0;
+  for (;;) {
     try {
       const real = realpathFn(cur);
       return tail.length ? api.join(real, ...tail.reverse()) : real;
-    } catch {
+    } catch (err) {
+      if (err?.code === 'ELOOP') {
+        throw Object.assign(new Error(`符号链接存在环路，无法安全解析：${p}`), { code: 'ELOOP', exitCode: 4 });
+      }
+      if (err?.code !== 'ENOENT' && err?.code !== 'ENOTDIR') throw err;
+      let lst = null;
+      try {
+        lst = lstatFn(cur);
+      } catch (lerr) {
+        if (lerr?.code !== 'ENOENT' && lerr?.code !== 'ENOTDIR') throw lerr;
+      }
+      if (lst?.isSymbolicLink()) {
+        hops += 1;
+        if (hops > maxSymlinks) {
+          throw Object.assign(new Error(`符号链接解析超过上限（${maxSymlinks} 跳，可能存在环路）：${p}`), { code: 'ELOOP', exitCode: 4 });
+        }
+        const target = api.resolve(api.dirname(cur), readlinkFn(cur));
+        cur = tail.length ? api.join(target, ...tail.reverse()) : target;
+        tail.length = 0;
+        continue;
+      }
       const parent = api.dirname(cur);
       if (parent === cur) return abs;
       tail.push(api.basename(cur));
@@ -74,6 +103,13 @@ export function defaultProbeWritable(candidatePath) {
   };
   try {
     return checkDir(candidatePath);
+  } catch (err) {
+    if (err?.code !== 'ENOENT') return false;
+  }
+  // 若路径自身存在（如悬空软链），绝不回退到父目录误判可写
+  try {
+    lstatSync(candidatePath);
+    return false;
   } catch (err) {
     if (err?.code !== 'ENOENT') return false;
   }
@@ -170,9 +206,13 @@ export function inspectR3dTargetGuard({
   if (hasText(targetDir)) {
     checkedSamples += 1;
     const absTarget = resolve(targetDir.trim());
-    canonicalTargetDir = canonicalPathSync(absTarget, { platform });
-    if (isPathInside(canonicalTargetDir, canonicalShowcaseDir, { platform })) {
-      violations.push({ code: 'target-inside-showcase', path: absTarget, canonicalPath: canonicalTargetDir, message: `r3d target 目录落在 showcase 目录内：${absTarget}（规范路径 ${canonicalTargetDir}）` });
+    try {
+      canonicalTargetDir = canonicalPathSync(absTarget, { platform });
+      if (isPathInside(canonicalTargetDir, canonicalShowcaseDir, { platform })) {
+        violations.push({ code: 'target-inside-showcase', path: absTarget, canonicalPath: canonicalTargetDir, message: `r3d target 目录落在 showcase 目录内：${absTarget}（规范路径 ${canonicalTargetDir}）` });
+      }
+    } catch (err) {
+      violations.push({ code: 'target-canonicalize-failed', path: absTarget, message: `无法安全解析 target 路径 ${absTarget}：${err.message}` });
     }
   }
   for (const entry of readdirSync(absShowcase, { withFileTypes: true })) {
