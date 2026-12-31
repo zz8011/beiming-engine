@@ -526,3 +526,75 @@ test('删到一半有文件删不掉：别的条目照删，没删干净的说�
   assert.ok(!exists(w.at('.lock')), '出了错也要放锁');
   t.diagnostic('样本分母：扫描与删除之间目录里冒出新文件 1 种；两个运行目录谁先被扫到不定，两种顺序结果相同');
 });
+
+test('--runs 点名时缓存不动：out/cache/ 里有默认会清的旧条目，也不列、不删；只删点名的运行', t => {
+  const w = makeOut();
+  const named = w.run(2, { run: FAILED }), other = w.run(1, { run: FAILED });
+  const keys = ['k01', 'k02', 'k03'].map(name => w.cache('video', name, Number(name.slice(1))));   // 每步留最近 2 份：k01 默认会清
+  const doomed = ids(call(w.dir));
+  assert.deepEqual(doomed, [other, named, 'cache/video/k01'], '夹具：默认规则下两个 failed 运行与最旧的缓存都是待删项');
+  const r = call(w.dir, { runs: named, apply: true });
+  assert.equal(r.env.exitCode, 0, r.human);
+  assert.deepEqual(r.env.data.deleted.map(e => e.id), [named], '只删点名的');
+  assert.ok(!exists(w.at(named)));
+  assert.ok(exists(w.at(other, 'work/video.mp4')), '没点名的运行不动');
+  assert.equal(why(r, other), 'not-named');
+  assert.equal(r.env.data.protected.filter(p => p.kind === 'cache').length, 0, '缓存不进保留清单：给了 --runs 就不给缓存做任何事');
+  for (const key of keys) assert.ok(exists(w.at(key, 'manifest.json')), `${key} 不该动`);
+  t.diagnostic(`样本分母：缓存 ${keys.length} 份 + failed 运行 2 个，默认规则下待删 ${doomed.length} 项；--runs 点名 1 个、删 ${r.env.data.deleted.length} 项`);
+});
+
+test('master.mp4 不在运行目录顶层也算：藏在 work/final/ 这样的深层子目录里，运行照样默认保留，原因还是 master', t => {
+  const w = makeOut();
+  const deep = w.run(3, { run: FAILED }), top = w.run(2, { run: FAILED, master: true }), control = w.run(1, { run: FAILED });
+  w.put(`${deep}/work/final/master.mp4`, Buffer.alloc(64, 0x5a));
+  w.put('latest', `${w.run(11)}\n`);
+  const r = call(w.dir, { apply: true });
+  assert.equal(r.env.exitCode, 0, r.human);
+  assert.ok(exists(w.at(deep, 'work/final/master.mp4')) && exists(w.at(deep, 'run.json')), '深层有 master.mp4 的运行：默认 --apply 也不该删');
+  assert.equal(why(r, deep), 'master');
+  assert.ok(exists(w.at(top, 'master.mp4')));
+  assert.equal(why(r, top), 'master');
+  assert.ok(!exists(w.at(control)), '对照：不含 master.mp4 的 failed 运行照常清掉');
+  t.diagnostic(`样本分母：master.mp4 的位置 2 处（运行目录顶层、work${path.sep}final${path.sep} 深层）+ 不含 master.mp4 的对照 1 个`);
+});
+
+test('预演不拿作品锁：out/.lock 里有别人活跃的锁（本机、pid 还在、刚刷新），不带 --apply 照常退出码 0 列出待删、锁文件不动；同一夹具带 --apply 退出码 5，什么都不删', t => {
+  const w = makeOut();
+  const doomed = w.run(1, { run: FAILED });
+  for (const name of ['k01', 'k02', 'k03']) w.cache('video', name, Number(name.slice(1)));
+  w.put('latest', `${w.run(11)}\n`);
+  w.put('.lock', JSON.stringify({ pid: process.pid, host: os.hostname(), startedAt: new Date().toISOString(), command: 'build' }));
+  const lock = w.at('.lock'), body = fs.readFileSync(lock, 'utf8'), mtime = fs.statSync(lock).mtimeMs;
+  const before = snapshot(w.dir), expected = [doomed, 'cache/video/k01'];
+  const dry = cli([w.dir, '--json']);
+  assert.equal(dry.code, 0, dry.stderr);
+  assert.deepEqual(dry.json.data.delete.map(e => e.id), expected, '有别人的锁也照常列出待删');
+  assert.equal(fs.readFileSync(lock, 'utf8'), body, '预演不该改锁文件');
+  assert.equal(fs.statSync(lock).mtimeMs, mtime, '预演不该碰锁文件的修改时间');
+  assert.deepEqual(snapshot(w.dir), before, '预演什么都不该改');
+  const busy = cli([w.dir, '--apply', '--json']);
+  assert.equal(busy.code, 5, busy.stderr);
+  assert.equal(busy.json.error.code, 'busy.film-busy');
+  assert.deepEqual(snapshot(w.dir), before, '正忙被拒：什么都不该删，锁文件也不该动');
+  assert.ok(exists(w.at(doomed, 'work/video.mp4')) && exists(w.at('cache/video/k01/manifest.json')), '待删的运行与缓存都还在');
+  assert.equal(fs.statSync(lock).mtimeMs, mtime, '别人的锁不该被刷新');
+  t.diagnostic(`样本分母：活跃的他人锁 1 个（本机 pid ${process.pid}）；预演 1 次列出待删 ${expected.length} 项 + --apply 1 次，每次前后逐项比对清单 ${before.length} 条`);
+});
+
+test('指针保护认全 latest-<kind>：latest-animatic、latest-stills、latest-render 各指向一个 failed 运行，默认 --apply 三个都留着、原因都是 pointer', t => {
+  const w = makeOut();
+  const kinds = ['animatic', 'stills', 'render'];
+  const pointed = kinds.map((kind, i) => { const id = w.run(3 + i, { run: FAILED }); w.put(`latest-${kind}`, `${id}\n`); return id; });
+  const plain = w.run(1, { run: FAILED }), notKind = w.run(2, { run: FAILED });   // 对照：没有指针指向的 failed 运行照常清；latest-render2 不是 latest-<kind> 的写法，不算指针
+  w.put('latest-render2', `${notKind}\n`);
+  w.put('latest', `${w.run(11)}\n`);
+  const r = call(w.dir, { apply: true });
+  assert.equal(r.env.exitCode, 0, r.human);
+  for (const id of pointed) {
+    assert.ok(exists(w.at(id, 'work/video.mp4')), `${id} 该留着`);
+    assert.equal(why(r, id), 'pointer');
+  }
+  assert.deepEqual(r.env.data.deleted.map(e => e.id), [plain, notKind], '对照：没有指针指向的 failed 运行照常清掉');
+  t.diagnostic(`样本分母：指针 ${kinds.length} 个（${kinds.map(k => `latest-${k}`).join(' / ')}）各指向 1 个 failed 运行 + 对照 2 个（没有指针指向、指针名不是 latest-<kind>）`);
+});
