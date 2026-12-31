@@ -1,0 +1,141 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { fsRetryRm } from '../../core/foundation/atomic-fs.mjs';
+
+const REPO_ROOT = resolve(fileURLToPath(new URL('../..', import.meta.url)));
+const GUARD_CLI = join(REPO_ROOT, 'tools/verify/r3d-target-guard.mjs');
+
+function runGuard(args, { cwd = tmpdir(), env = {} } = {}) {
+  const cleanEnv = { ...process.env };
+  delete cleanEnv.BEIMING_SHOWCASE_DIR;
+  delete cleanEnv.BEIMING_R3D_TARGET_DIR;
+  delete cleanEnv.CARGO_TARGET_DIR;
+  Object.assign(cleanEnv, env);
+  return spawnSync(process.execPath, [GUARD_CLI, ...args], { cwd, env: cleanEnv, encoding: 'utf8' });
+}
+
+test('r3d-target-guard 必红负测：7 类违规场景全部 fail-closed 返回非 0', async () => {
+  const work = mkdtempSync(join(tmpdir(), 'r3d-guard-neg-'));
+  try {
+    const showcase = join(work, 'beiming-showcase');
+    const cleanTarget = join(work, 'data2-r3d-target');
+    const fakeRepo = join(work, 'fake-repo');
+    mkdirSync(showcase, { recursive: true });
+    mkdirSync(cleanTarget, { recursive: true });
+    mkdirSync(join(fakeRepo, 'packages/r3d'), { recursive: true });
+
+    // 1. 缺失 --showcase-dir 且 cwd 不在 beiming-showcase 内（0 样本必红）
+    const rMissing = runGuard(['--json'], { cwd: work });
+    assert.equal(rMissing.status, 2, '0 样本必须返回 exit 2');
+    const jMissing = JSON.parse(rMissing.stdout);
+    assert.equal(jMissing.verdict, 'FAIL');
+    assert.equal(jMissing.checkedSamples, 0);
+    assert.equal(jMissing.violations[0].code, 'missing-showcase-dir');
+
+    // 2. --showcase-dir 不存在或不是目录
+    const rNotFound = runGuard(['--showcase-dir', join(work, 'no-such-showcase'), '--json']);
+    assert.equal(rNotFound.status, 2);
+    assert.equal(JSON.parse(rNotFound.stdout).verdict, 'FAIL');
+    const fileAsShowcase = join(work, 'not-a-dir');
+    writeFileSync(fileAsShowcase, 'x');
+    const rNotDir = runGuard(['--showcase-dir', fileAsShowcase, '--json']);
+    assert.equal(rNotDir.status, 2);
+    assert.equal(JSON.parse(rNotDir.stdout).verdict, 'FAIL');
+
+    // 3. --target-dir 指回 beiming-showcase/r3d-target 或等于 showcase
+    const rInside = runGuard(['--showcase-dir', showcase, '--target-dir', join(showcase, 'r3d-target'), '--json']);
+    assert.equal(rInside.status, 4);
+    const jInside = JSON.parse(rInside.stdout);
+    assert.equal(jInside.verdict, 'FAIL');
+    assert.ok(jInside.violations.some(v => v.code === 'target-inside-showcase'));
+
+    const rEqual = runGuard(['--showcase-dir', showcase, '--target-dir', showcase, '--json']);
+    assert.equal(rEqual.status, 4);
+    assert.equal(JSON.parse(rEqual.stdout).verdict, 'FAIL');
+
+    // 4. CARGO_TARGET_DIR 环境变量指回 showcase（未传 --target-dir）
+    const rEnvInside = runGuard(['--showcase-dir', showcase, '--json'], {
+      env: { CARGO_TARGET_DIR: join(showcase, 'r3d-target-env') },
+    });
+    assert.equal(rEnvInside.status, 4);
+    assert.ok(JSON.parse(rEnvInside.stdout).violations.some(v => v.code === 'target-inside-showcase'));
+
+    // 5. symlink 逃逸：外部软链指向 showcase 内部子目录
+    const subDir = join(showcase, 'nested');
+    mkdirSync(subDir, { recursive: true });
+    const escapeLink = join(work, 'escape-target-link');
+    symlinkSync(subDir, escapeLink);
+    const rEscape = runGuard(['--showcase-dir', showcase, '--target-dir', join(escapeLink, 'r3d-target'), '--json']);
+    assert.equal(rEscape.status, 4);
+    assert.ok(JSON.parse(rEscape.stdout).violations.some(v => v.code === 'target-inside-showcase'));
+
+    // 6. showcase 顶层残留 target / r3d-target-chk 目录与软链
+    const dirtyTarget = join(showcase, 'target');
+    const dirtyR3d = join(showcase, 'r3d-target-chk');
+    const dirtySym = join(showcase, 'r3d-target-sym');
+    mkdirSync(dirtyTarget);
+    mkdirSync(dirtyR3d);
+    symlinkSync(cleanTarget, dirtySym);
+    const rDirty = runGuard(['--showcase-dir', showcase, '--target-dir', cleanTarget, '--json']);
+    assert.equal(rDirty.status, 4);
+    const jDirty = JSON.parse(rDirty.stdout);
+    assert.equal(jDirty.verdict, 'FAIL');
+    const names = jDirty.violations.filter(v => v.code === 'forbidden-showcase-entry').map(v => v.name).sort();
+    assert.deepEqual(names, ['r3d-target-chk', 'r3d-target-sym', 'target']);
+    await fsRetryRm(dirtyTarget, { recursive: true, force: true });
+    await fsRetryRm(dirtyR3d, { recursive: true, force: true });
+    await fsRetryRm(dirtySym, { force: true });
+
+    // 7. --check-repo-target 检出仓内 packages/r3d/target
+    const repoTarget = join(fakeRepo, 'packages/r3d/target');
+    mkdirSync(repoTarget, { recursive: true });
+    const rRepoTarget = runGuard([
+      '--showcase-dir', showcase,
+      '--target-dir', cleanTarget,
+      '--repo-root', fakeRepo,
+      '--check-repo-target',
+      '--json',
+    ]);
+    assert.equal(rRepoTarget.status, 4);
+    assert.ok(JSON.parse(rRepoTarget.stdout).violations.some(v => v.code === 'repo-r3d-target-present'));
+  } finally {
+    await fsRetryRm(work, { recursive: true, force: true });
+  }
+});
+
+test('r3d-target-guard 正向变绿：干净 showcase + 外部合法 target 返回 0 并输出真实样本数', async () => {
+  const work = mkdtempSync(join(tmpdir(), 'r3d-guard-pos-'));
+  try {
+    const showcase = join(work, 'beiming-showcase');
+    const nestedCwd = join(showcase, 'apps', 'demo');
+    const externalTarget = join(work, 'data2-r3d-target');
+    mkdirSync(nestedCwd, { recursive: true });
+    mkdirSync(externalTarget, { recursive: true });
+
+    // 显式参数 PASS
+    const ok = runGuard(['--showcase-dir', showcase, '--target-dir', externalTarget, '--json']);
+    assert.equal(ok.status, 0, ok.stderr);
+    const jOk = JSON.parse(ok.stdout);
+    assert.equal(jOk.verdict, 'PASS');
+    assert.equal(jOk.checkedSamples, 2);
+    assert.deepEqual(jOk.violations, []);
+
+    // cwd 在 beiming-showcase 子目录内自动探测 PASS
+    const autoOk = runGuard(['--target-dir', externalTarget, '--json'], { cwd: nestedCwd });
+    assert.equal(autoOk.status, 0, autoOk.stderr);
+    const jAuto = JSON.parse(autoOk.stdout);
+    assert.equal(jAuto.verdict, 'PASS');
+    assert.equal(jAuto.showcaseDir, resolve(showcase));
+    assert.ok(jAuto.checkedSamples >= 2);
+  } finally {
+    await fsRetryRm(work, { recursive: true, force: true });
+  }
+});

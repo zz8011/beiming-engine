@@ -29,6 +29,7 @@ import { closeSync, createReadStream, existsSync, fstatSync, lstatSync, openSync
 import { createHash, randomBytes } from 'node:crypto';
 import { basename, dirname, isAbsolute, join, posix, resolve, win32 } from 'node:path';
 import { THEME_ASSET, hashSdkTree, stageRuntimeAssets } from './runtime-assets.mjs';
+import { assertR3dTargetGuard, buildR3dCargoEnv, findShowcaseDir, resolveR3dTargetDir } from './r3d-target.mjs';
 export { hashSdkTree };
 import { homedir, tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -107,13 +108,6 @@ export function runtimeExecEnv(baseEnv = process.env, extra = null) {
   delete out.BEIMING_R3D_HOME;
   out.BEIMING_R3D_NO_TREE = '1';
   return extra ? { ...out, ...extra } : out;
-}
-
-function buildCargoEnv(baseEnv = process.env) {
-  const out = { ...baseEnv };
-  delete out.BEIMING_R3D_BUNDLE_SKIP;
-  delete out.BEIMING_R3D_HOME;
-  return out;
 }
 
 async function canonicalPath(p) {
@@ -973,6 +967,8 @@ export async function buildRuntime({
   root = REPO_ROOT,
   dest = null,
   targetDir = null,
+  showcaseDir = null,
+  keepDebuginfo = false,
   profile = 'release',
   updateLock = false,
   env = process.env,
@@ -984,6 +980,7 @@ export async function buildRuntime({
   renameRetryDelayMs = LOCK_RETRY_DELAY_MS,
   onCleanupFn = onCleanup,
   offCleanupFn = offCleanup,
+  probeWritable = undefined,
   platform = process.platform,
   arch = process.arch,
 } = {}) {
@@ -1022,8 +1019,23 @@ export async function buildRuntime({
   }
   const sourceTree = await computeSourceTree(root, sourceDir, { run, env });
   const platKey = platformKey(platform, arch);
-  const resolvedTargetDir = resolve(targetDir || env.CARGO_TARGET_DIR || join(cacheRoot(env, platform), 'r3d', 'target'));
+  const { targetDir: resolvedTargetDir } = resolveR3dTargetDir({
+    explicitTargetDir: targetDir,
+    env,
+    platform,
+    ...(probeWritable ? { probeWritable } : {}),
+  });
   const resolvedDest = resolve(dest || join(cacheRoot(env, platform), 'r3d', sourceTree, platKey));
+  const effectiveShowcaseDir = showcaseDir || findShowcaseDir(root, { env }) || findShowcaseDir(process.cwd(), { env });
+  const runTargetGuard = phase => {
+    if (!effectiveShowcaseDir) return;
+    try {
+      assertR3dTargetGuard({ showcaseDir: effectiveShowcaseDir, targetDir: resolvedTargetDir, platform });
+    } catch (err) {
+      throw fail(EXIT.FAIL, 'r3d-target-guard', `${phase} target 门禁失败：${err.message}`, '将 --target-dir / BEIMING_R3D_TARGET_DIR / CARGO_TARGET_DIR 指向 showcase 外的共享目录，并清理 showcase 下的 target / r3d-target*');
+    }
+  };
+  runTargetGuard('构建前');
 
   const [canonRoot, canonDest, canonTarget] = await Promise.all([
     canonicalPath(root),
@@ -1041,16 +1053,21 @@ export async function buildRuntime({
   }
   await assertReplaceable(resolvedDest);
 
-  const cargoEnv = buildCargoEnv(env);
+  const cargoEnv = buildR3dCargoEnv(env, { platform, targetDir: resolvedTargetDir, keepDebuginfo });
   const cargoProfileArgs = buildProfile === 'dist' ? ['--profile', 'dist'] : ['--release'];
   log(`构建仓内运行时 ${sourceDir}（profile ${buildProfile}，tree ${sourceTree.slice(0, 12)}，target ${resolvedTargetDir}）……`);
   const t0 = performance.now();
-  const buildRes = await spawnFn('cargo', ['build', ...cargoProfileArgs, '--locked', '-p', 'beiming-r3d-cli', '--no-default-features', '--target-dir', resolvedTargetDir], {
-    cwd: sourceRoot,
-    env: cargoEnv,
-    timeoutMs: 60 * 60 * 1000,
-    label: 'cargo build beiming-r3d-cli',
-  });
+  let buildRes;
+  try {
+    buildRes = await spawnFn('cargo', ['build', ...cargoProfileArgs, '--locked', '-p', 'beiming-r3d-cli', '--no-default-features', '--target-dir', resolvedTargetDir], {
+      cwd: sourceRoot,
+      env: cargoEnv,
+      timeoutMs: 60 * 60 * 1000,
+      label: 'cargo build beiming-r3d-cli',
+    });
+  } finally {
+    runTargetGuard('构建后');
+  }
   if (buildRes.code !== 0) {
     throw fail(EXIT.FAIL, 'cargo-build', `cargo build 失败（退出码 ${buildRes.code ?? buildRes.signal}）`, '检查 Rust / Xcode Metal（macOS）或系统构建依赖后重试');
   }
@@ -1497,6 +1514,8 @@ async function cmdBuild(a) {
   const data = await buildRuntime({
     dest: a.dest || null,
     targetDir: a['target-dir'] || null,
+    showcaseDir: a['showcase-dir'] || null,
+    keepDebuginfo: Boolean(a['keep-debuginfo']),
     profile: a.profile || 'release',
     updateLock: Boolean(a['update-lock']),
   });
@@ -1519,7 +1538,9 @@ export const command = defineCommand({
   positionals: [{ name: 'sub', label: '<status|hash|build>', describe: '子命令' }],
   options: {
     dest: { type: 'string', arg: '<目录>', describe: 'build：安装目录（默认 <缓存>/beiming/r3d/<sourceTree>/<平台>/）；要是新目录、空目录或上次 build 装的，否则拒绝覆盖' },
-    'target-dir': { type: 'string', arg: '<目录>', describe: 'build：Cargo 构建缓存目录（默认取 CARGO_TARGET_DIR 或 <缓存>/beiming/r3d/target）' },
+    'target-dir': { type: 'string', arg: '<目录>', describe: 'build：Cargo 构建缓存目录（优先级：--target-dir > BEIMING_R3D_TARGET_DIR > CARGO_TARGET_DIR > Linux /mnt/data2 > <缓存>/beiming/r3d-target）' },
+    'showcase-dir': { type: 'string', arg: '<目录>', describe: 'build：可选 showcase 目录，启用构建前后 target 防污染门禁校验' },
+    'keep-debuginfo': { type: 'boolean', describe: 'build：Linux 上保留 Cargo release debuginfo（默认关闭以降低 ext4 体积占用）' },
     profile: { type: 'string', arg: '<release|dist>', default: 'release', describe: 'build：Cargo 构建 profile（release 或 dist；dist 开启 strip 与 LTO，适合发布打包）' },
     'update-lock': { type: 'boolean', describe: 'build：构建完成后同步更新 engine/native/runtime.lock.json 的 sourceTree 与 version' },
   },

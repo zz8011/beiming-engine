@@ -45,7 +45,7 @@ export const UNIT_LEGS = [
 export const UNIT24_LEGS = [
   leg('unit-node24-a', { only: ['ci'], shard: 'a', shard_domain: 'ci' }),
   leg('unit-node24-b', { only: ['ci'], shard: 'b', shard_domain: 'ci' }),
-  leg('unit-node24-c', { only: ['agent-layer', 'assets', 'beiming-bench', 'chaos', 'cli', 'dcc', 'evals', 'governance', 'invariants', 'lab', 'packages', 'pathtrace', 'routes', 'site'] }),
+  leg('unit-node24-c', { only: ['agent-layer', 'assets', 'beiming-bench', 'chaos', 'cli', 'dcc', 'evals', 'governance', 'invariants', 'lab', 'packages', 'pathtrace', 'routes', 'site', 'verify'] }),
 ];
 
 const HEAVY = { setup_browser: true, require_caps: 'browser,ffmpeg,python' };
@@ -404,7 +404,7 @@ export const ROUTABLE = {
     domains: [
       'agent-layer', 'assets', 'audio', 'beiming', 'c-style', 'chaos', 'ci', 'cli', 'comp', 'core', 'dcc',
       'engine', 'env', 'evals', 'film', 'golden', 'governance', 'invariants', 'native', 'offscreen', 'packages',
-      'paint', 'pathtrace', 'production', 'qa', 'render', 'routes', 'site', 'style', 'tools',
+      'paint', 'pathtrace', 'production', 'qa', 'render', 'routes', 'site', 'style', 'tools', 'verify',
     ],
     golden: true, smoke: true, fileTia: true,
   },

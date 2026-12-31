@@ -406,6 +406,7 @@
     "engine/native/palette.ts",
     "engine/native/post.ts",
     "engine/native/prepare.mjs",
+    "engine/native/r3d-target.mjs",
     "engine/native/rt.lock.json",
     "engine/native/rt.mjs",
     "engine/native/runtime-assets.mjs",
