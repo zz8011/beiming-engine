@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import { sha256Hex } from '../../engine/core/hash.js';
 import {
   SHOT_SOURCE_FILE_MARK,
@@ -1307,4 +1308,95 @@ test('负测 30（BE-PR430-R3-P2-4，必红）：evaluateBenchmarkVerdict 任意
   assert.equal(stopLoss.overallVerdict, 'STOP_LOSS_TRIGGERED');
   assert.equal(stopLoss.ok, false);
   assert.equal(stopLoss.exitCode, 4);
+});
+
+// 负测 31（CI-1 + Codex P1-1..5，必红）：无 node_modules 缺失 acorn 时严格 fail-closed；5 条 AST 边界绕过 PoC 全部拒证并判 global
+test('负测 31（CI-1 + Codex P1-1..5，必红）：缺 acorn 严格 fail-closed，URLSearchParams/addEventListener/忽略第2参/形参默认副作用/解构计算键 5 条 PoC 全部拦截', async () => {
+  const rippled = retimeShot(proofFilm(), 'S1', { out: 60 }, { mode: 'ripple' }).film;
+  const assertRejected = (name, source) => {
+    const proof = proveShotLocalClock(source);
+    assert.equal(proof.proven, false, `${name}：proveShotLocalClock 必须拒证`);
+    const ctx = { shotSources: { S2: source } };
+    const deps = resolveShotDependencies(proofFilm(), 'S2', ctx);
+    assert.equal(deps.clock, 'global', `${name}：必须判 global`);
+    assert.deepEqual(planIncrementalInvalidation(proofFilm(), rippled, ctx, ctx).reusedShots, [], `${name}：ripple 后不得复用`);
+  };
+
+  // P1-1：非 location.search.has('bench') 的 URLSearchParams 构造绝不豁免
+  assertRejected(
+    'P1-1 URLSearchParams 字面量分支绕过',
+    withEntry(
+      e => e.replace('const timing = pageTiming(film);', "const timing = pageTiming(film);\nconst flag = new URLSearchParams('enabled=1').has('enabled');\nlet total = 0;"),
+      'if (flag) { total = film.output.frameCount; } activeAct.update(total, clockT);',
+    ),
+  );
+
+  // P1-2：非人机交互事件名或存在 dispatchEvent 时，addEventListener 回调不得豁免
+  assertRejected(
+    'P1-2 addEventListener + dispatchEvent 同步触发绕过',
+    withEntry(
+      e => e.replace('const timing = pageTiming(film);', 'const timing = pageTiming(film);\nlet total = 0;'),
+      "window.addEventListener('config-ready', () => { total = film.output.frameCount; }); window.dispatchEvent(new CustomEvent('config-ready')); activeAct.update(total, clockT);",
+    ),
+  );
+  assertRejected(
+    'P1-2 非白名单事件名即使无显式 dispatchEvent 也不可豁免',
+    withEntry(
+      e => e.replace('const timing = pageTiming(film);', 'const timing = pageTiming(film);\nlet total = 0;'),
+      "window.addEventListener('custom-tick', () => { total = film.output.frameCount; }); activeAct.update(total, clockT);",
+    ),
+  );
+
+  // P1-3：update 忽略第 2 参数但 render(t) 把全局 t 作为第 1 参数传入时，不得绕过 proveShotLocalClock
+  const ignoredSecondParam = proofPage(
+    'activeAct.update(t, clockT)',
+    '',
+    '',
+    'const progress = 0;',
+    'function update(progress, t) { return progress; }',
+  );
+  assert.equal(auditShotSourceClock(ignoredSecondParam).usesGlobalTime, true, 'P1-3 页面含 update 调用与全局时间入口必须进入 proveShotLocalClock');
+  assertRejected('P1-3 update 忽略第 2 参数但第 1 参数收全局 t', ignoredSecondParam);
+
+  // P1-4：函数形参默认值对外部变量的赋值副作用必须传播
+  assertRejected(
+    'P1-4 render 形参默认值赋值副作用',
+    withEntry(
+      e => e.replace('const timing = pageTiming(film);', 'const timing = pageTiming(film);\nlet total = 0;')
+        .replace('function render(t, input = {}) {', 'function render(t, input = (total = film.output.frameCount)) {'),
+      'activeAct.update(total, clockT)',
+    ),
+  );
+
+  // P1-5：对象解构计算属性键的污点必须传播给目标绑定
+  assertRejected(
+    'P1-5 对象解构计算属性键污点传播',
+    withEntry(
+      e => e.replace('const timing = pageTiming(film);', 'const timing = pageTiming(film);\nconst lookup = { 96: 1, 108: 2 };\nconst { [film.output.frameCount]: total } = lookup;'),
+      'activeAct.update(total, clockT)',
+    ),
+  );
+
+  // CI-1：无 node_modules 独立目录加载 shot-clock-audit.mjs 不抛 ERR_MODULE_NOT_FOUND，且缺 acorn 时严格 fail-closed
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-no-acorn-'));
+  try {
+    const auditCopy = path.join(tmp, 'shot-clock-audit.mjs');
+    fs.copyFileSync(path.join(REPO, 'engine', 'production', 'shot-clock-audit.mjs'), auditCopy);
+    const probe = spawnSync(process.execPath, [
+      '--input-type=module',
+      '-e',
+      `import { auditShotSourceClock, proveShotLocalClock } from ${JSON.stringify(auditCopy)};
+       const a = auditShotSourceClock('function update(progress) { return progress; }');
+       const p = proveShotLocalClock('const timing = pageTiming(film);');
+       console.log(JSON.stringify({ a, p }));`,
+    ], { cwd: tmp, encoding: 'utf8' });
+    assert.equal(probe.status, 0, `无 node_modules 目录加载 shot-clock-audit.mjs 必须退出 0，收到: ${probe.stderr}`);
+    const out = JSON.parse(probe.stdout.trim());
+    assert.equal(out.a.usesGlobalTime, true, '缺 acorn 时 auditShotSourceClock 必须 fail-closed');
+    assert.equal(out.a.reason, 'acorn-unavailable');
+    assert.equal(out.p.proven, false, '缺 acorn 时 proveShotLocalClock 必须 fail-closed');
+    assert.equal(out.p.reasons[0], 'acorn-unavailable');
+  } finally {
+    await fsRetryRm(tmp, { recursive: true, force: true });
+  }
 });

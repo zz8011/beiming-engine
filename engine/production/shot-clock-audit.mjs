@@ -3,7 +3,14 @@
 //   - 正向安全属性白名单（仅放行静态非时序 film.* 与已证 current-shot 的 shot.out - shot.in）
 //   - 完整词法作用域树 + 调用图可达性（render / update 可达与顶层无条件执行全量 fail-closed；非无头交互/基准入口精确隔离）
 //   - 属性写 / 数组与集合变更 / 逆序函数声明 / 解构与形参默认值 / class 静态 getter / 转义键与全局动态键统一闭环
-import * as acorn from 'acorn';
+// 按需加载 MIT 解析器 acorn：无 node_modules 独立目录运行 film.js 时不抛 ERR_MODULE_NOT_FOUND；
+// 真正调用审计/证明而缺少 acorn 时一律 fail-closed（acorn-unavailable），绝不回退手写词法器。
+let acorn = null;
+try {
+  acorn = await import('acorn');
+} catch {
+  acorn = null;
+}
 
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isTextList = v => Array.isArray(v) && v.every(x => typeof x === 'string');
@@ -19,19 +26,28 @@ const GLOBAL_OBJECTS = new Set(['window', 'globalThis', 'self']);
 const MUTATOR_METHODS = new Set(['push', 'unshift', 'splice', 'fill', 'copyWithin', 'set', 'add']);
 const SAFE_TIMING_PROPS = new Set(['fps', 'width', 'height']);
 const ALLOWED_AT_KEYS = new Set(['shot', 'localFrame', 'clockT']);
+// 仅在无任何 dispatchEvent 调用时，才将纯人机交互 / WebGL 上下文生命周期事件回调视为无头不可达
+const HEADLESS_INERT_EVENTS = new Set([
+  'pointerdown', 'pointermove', 'pointerup', 'pointercancel',
+  'mousedown', 'mousemove', 'mouseup', 'click', 'dblclick',
+  'keydown', 'keyup', 'keypress', 'input', 'change', 'wheel',
+  'touchstart', 'touchmove', 'touchend', 'touchcancel',
+  'webglcontextlost', 'webglcontextrestored',
+]);
 
 // collectShotSources 把入口文件与一层 import 分开传；入口或 import 里出现这个内部边界标记就拒证，不许伪造边界
 export const SHOT_SOURCE_FILE_MARK = '/* shot-source-file */';
 
 function parseAstDetailed(src) {
-  if (typeof src !== 'string' || !src.trim()) return { ast: null, error: null };
+  if (!acorn) return { ast: null, error: null, missingAcorn: true };
+  if (typeof src !== 'string' || !src.trim()) return { ast: null, error: null, missingAcorn: false };
   try {
-    return { ast: acorn.parse(src, { ecmaVersion: 'latest', sourceType: 'module', allowHashBang: true }), error: null };
+    return { ast: acorn.parse(src, { ecmaVersion: 'latest', sourceType: 'module', allowHashBang: true }), error: null, missingAcorn: false };
   } catch (e1) {
     try {
-      return { ast: acorn.parse(src, { ecmaVersion: 'latest', sourceType: 'script', allowHashBang: true }), error: null };
+      return { ast: acorn.parse(src, { ecmaVersion: 'latest', sourceType: 'script', allowHashBang: true }), error: null, missingAcorn: false };
     } catch {
-      return { ast: null, error: e1 };
+      return { ast: null, error: e1, missingAcorn: false };
     }
   }
 }
@@ -296,6 +312,7 @@ export function auditShotSourceClock(sourceCode) {
 }
 
 function auditUncached(sourceCode) {
+  if (!acorn) return { usesGlobalTime: true, reason: 'acorn-unavailable', reasons: ['acorn-unavailable'] };
   const files = typeof sourceCode === 'string'
     ? (sourceCode.trim() ? [sourceCode] : null)
     : (isObj(sourceCode) && typeof sourceCode.entry === 'string' && sourceCode.entry.trim() && (sourceCode.imports === undefined || isTextList(sourceCode.imports))
@@ -312,6 +329,7 @@ function auditUncached(sourceCode) {
   if (!asts.length) return { usesGlobalTime: true, reason: 'unparsed-update', reasons: ['unparsed-update'] };
   const reasons = [];
   let matchedUpdate = false, unparsedParam = false, shaderBound = false, renderParamsGlobal = false;
+  let hasUpdateCallSite = false, hasPageClockInput = false;
   for (const ast of asts) {
     const parents = collectParents(ast);
     const defs = collectUpdateDefs(ast);
@@ -330,23 +348,47 @@ function auditUncached(sourceCode) {
         if (read) reasons.push(`update() reads global time parameter '${tName}'`);
       }
     }
-    walk(ast, node => { if (!shaderBound && isShaderUTimeAssign(node)) shaderBound = true; });
+    walk(ast, node => {
+      if (!shaderBound && isShaderUTimeAssign(node)) shaderBound = true;
+      // 若页面入口存在 *.update(...) 调用且页面侧有 pageTiming() 或 render(t) 等全局时间入口，强制转入 proveShotLocalClock 严格证明
+      if (node.type === 'CallExpression' && node.callee?.type === 'MemberExpression' && staticKey(node.callee.property, node.callee.computed) === 'update') {
+        hasUpdateCallSite = true;
+      }
+      if (node.type === 'CallExpression' && node.callee?.type === 'Identifier' && node.callee.name === 'pageTiming') {
+        hasPageClockInput = true;
+      }
+      if (isFnNode(node) && node.params.some(p => p.type === 'Identifier' && GLOBAL_TIME_PARAM_RE.test(p.name)) && !defs.some(d => d.fn === node)) {
+        hasPageClockInput = true;
+      }
+    });
     if (!renderParamsGlobal && hasRenderParamsGlobalTime(ast)) renderParamsGlobal = true;
   }
   if (shaderBound) reasons.push('shader uniform uTime bound to global t');
   if (renderParamsGlobal) reasons.push('render params pass global t');
+  if (hasUpdateCallSite && hasPageClockInput && reasons.length === 0) reasons.push('update() call site requires shot-clock proof');
   if ((!matchedUpdate || unparsedParam) && reasons.length === 0) return { usesGlobalTime: true, reason: 'unparsed-update', reasons: ['unparsed-update'] };
   return { usesGlobalTime: reasons.length > 0, ...(reasons.length > 0 ? { reason: reasons[0] } : {}), reasons };
 }
 
 // ───────────────────────── 2. proveShotLocalClock ─────────────────────────
 
+function isLocationSearchExpr(node) {
+  const n = unwrapChain(node);
+  if (n?.type !== 'MemberExpression' || staticKey(n.property, n.computed) !== 'search') return false;
+  const obj = unwrapChain(n.object);
+  if (obj?.type === 'Identifier' && obj.name === 'location') return true;
+  return obj?.type === 'MemberExpression' && staticKey(obj.property, obj.computed) === 'location'
+    && obj.object?.type === 'Identifier' && GLOBAL_OBJECTS.has(obj.object.name);
+}
+
 function isHeadlessDisabledInit(expr, disabledFlags) {
   if (!expr) return false;
-  // new URLSearchParams(location.search).has('bench')
-  if (expr.type === 'CallExpression' && expr.callee?.type === 'MemberExpression' && staticKey(expr.callee.property, expr.callee.computed) === 'has') {
+  // 仅放行明确读 location.search 且匹配已知无头禁用参数 'bench'：绝不豁免任意字面量/变量构造的 URLSearchParams
+  if (expr.type === 'CallExpression' && expr.callee?.type === 'MemberExpression' && staticKey(expr.callee.property, expr.callee.computed) === 'has'
+    && expr.arguments.length === 1 && expr.arguments[0]?.type === 'Literal' && expr.arguments[0].value === 'bench') {
     const obj = expr.callee.object;
-    if (obj?.type === 'NewExpression' && obj.callee?.type === 'Identifier' && obj.callee.name === 'URLSearchParams') return true;
+    if (obj?.type === 'NewExpression' && obj.callee?.type === 'Identifier' && obj.callee.name === 'URLSearchParams'
+      && obj.arguments.length === 1 && isLocationSearchExpr(obj.arguments[0])) return true;
   }
   // !window.__RENDER 或 !bench && !window.__RENDER
   const isNotRender = n => n?.type === 'UnaryExpression' && n.operator === '!'
@@ -362,7 +404,11 @@ function isHeadlessDisabledInit(expr, disabledFlags) {
 
 function collectHeadlessDisabledBranches(ast, scopes) {
   const disabledFlags = new Set();
+  let hasDispatchEvent = false;
   walk(ast, node => {
+    if (node.type === 'Identifier' && node.name === 'dispatchEvent') hasDispatchEvent = true;
+    else if (node.type === 'MemberExpression' && staticKey(node.property, node.computed) === 'dispatchEvent') hasDispatchEvent = true;
+    else if (node.type === 'Literal' && node.value === 'dispatchEvent') hasDispatchEvent = true;
     if (node.type !== 'VariableDeclaration' || node.kind !== 'const') return;
     for (const d of node.declarations) {
       if (d.id.type === 'Identifier' && isHeadlessDisabledInit(d.init, disabledFlags)) {
@@ -377,9 +423,13 @@ function collectHeadlessDisabledBranches(ast, scopes) {
       const b = scopes.resolve(node.test, node.test.name);
       if (b && disabledFlags.has(b)) skippedSubtrees.add(node.consequent);
     }
-    // addEventListener(...) 回调属于交互事件监听，非无头渲染路径
-    if (node.type === 'CallExpression' && node.callee?.type === 'MemberExpression' && staticKey(node.callee.property, node.callee.computed) === 'addEventListener') {
-      for (const arg of node.arguments.slice(1)) if (isFnNode(arg)) skippedSubtrees.add(arg);
+    // 仅当整份入口不存在任何 dispatchEvent 且事件名是已知纯人机交互字面量时，才跳过 addEventListener 回调
+    if (!hasDispatchEvent && node.type === 'CallExpression' && node.callee?.type === 'MemberExpression'
+      && staticKey(node.callee.property, node.callee.computed) === 'addEventListener') {
+      const evKey = staticKey(node.arguments[0], true);
+      if (evKey && HEADLESS_INERT_EVENTS.has(evKey)) {
+        for (const arg of node.arguments.slice(1)) if (isFnNode(arg)) skippedSubtrees.add(arg);
+      }
     }
   });
   return skippedSubtrees;
@@ -535,6 +585,7 @@ export function proveShotLocalClock(input) {
 
 function proveUncached(input) {
   const fail = reason => ({ proven: false, reasons: [reason] });
+  if (!acorn) return fail('acorn-unavailable');
   const entrySrc = typeof input === 'string' ? input : (isObj(input) && typeof input.entry === 'string' ? input.entry : null);
   const importSrcs = typeof input === 'string' ? [] : (isObj(input) ? (input.imports === undefined ? [] : (isTextList(input.imports) ? input.imports : null)) : null);
   if (entrySrc === null || importSrcs === null || !entrySrc.trim()) return fail('missing-shot-source');
@@ -915,9 +966,13 @@ function checkFilmTaint(entryAst, scopes, parents, renderFn, callArgNodes, filmR
     walk(root, node => {
       if (skippedSubtrees.has(node)) return false;
       if (node !== root && isFnNode(node)) {
-        // 立即执行函数 (IIFE) 算无条件执行；普通嵌套函数声明仅在被调用时进入队列
+        // 立即执行函数 (IIFE) 或未被豁免的 addEventListener 回调均视为可执行；普通嵌套函数声明仅在被调用时进入队列
         const p = parents.get(node);
-        if (!(p?.type === 'CallExpression' && p.callee === node)) return false;
+        const isIife = p?.type === 'CallExpression' && p.callee === node;
+        const isActiveListener = p?.type === 'CallExpression' && p.callee?.type === 'MemberExpression'
+          && staticKey(p.callee.property, p.callee.computed) === 'addEventListener' && p.arguments.includes(node);
+        if (isActiveListener && !activeFns.has(node)) { activeFns.add(node); callQueue.push(node); }
+        if (!isIife && !isActiveListener) return false;
       }
       if (node.type === 'CallExpression' && node.callee?.type === 'Identifier') {
         const b = scopes.resolve(node.callee, node.callee.name);
@@ -966,8 +1021,9 @@ function checkFilmTaint(entryAst, scopes, parents, renderFn, callArgNodes, filmR
       } else if (p.type === 'ObjectPattern') {
         for (const prop of p.properties) {
           if (prop.type === 'RestElement') { walkPat(prop.argument, false, inheritedTaint || fromFilm); continue; }
+          const keyTainted = prop.computed && Boolean(exprHit(prop.key, sc, safeSet, localTainted, winTainted));
           const k = staticKey(prop.key, prop.computed);
-          const propTainted = fromFilm ? !(k && SAFE_FILM_PROPS.has(k)) : (inheritedTaint || (k && TAINT_PROPS.has(k)));
+          const propTainted = keyTainted || (fromFilm ? !(k && SAFE_FILM_PROPS.has(k)) : (inheritedTaint || (k && TAINT_PROPS.has(k))));
           walkPat(prop.value, false, propTainted);
         }
       }
@@ -984,6 +1040,7 @@ function checkFilmTaint(entryAst, scopes, parents, renderFn, callArgNodes, filmR
         if (node.type === 'VariableDeclarator' && node.init) {
           if (node.id.type === 'Identifier' && node.id.name === 'timing') return;
           taintPattern(node.id, node.init, sc, safeSet, localTainted, winTainted);
+          visitNode(node.id, enclosingFn);
         } else if (node.type === 'AssignmentExpression') {
           if (exprHit(node.right, sc, safeSet, localTainted, winTainted)) {
             if (node.left.type === 'Identifier') {
@@ -1027,11 +1084,10 @@ function checkFilmTaint(entryAst, scopes, parents, renderFn, callArgNodes, filmR
             }
           }
         } else if (isFnNode(node)) {
-          // 形参默认值带污点：污染形参自身；若函数名可绑定，也标记函数体返回值
+          // 形参默认值与解构计算键：既污染形参自身，也完整传播默认值表达式内的赋值/变更副作用
           for (const p of node.params) {
-            if (p.type === 'AssignmentPattern' && exprHit(p.right, sc, safeSet, localTainted, winTainted)) {
-              for (const id of collectPatternIds(p.left)) { const b = sc.resolve(id, id.name); if (b) localTainted.add(b); }
-            }
+            taintPattern(p, null, sc, safeSet, localTainted, winTainted);
+            visitNode(p, node);
           }
           // 递归访问函数体（传入 enclosingFn = node）
           if (node.body?.type === 'BlockStatement') {
@@ -1078,8 +1134,14 @@ function checkFilmTaint(entryAst, scopes, parents, renderFn, callArgNodes, filmR
 
   runPropagation(entryAst, scopes, safeNodes, taintedBindings, taintedWindowProps, true);
 
-  // 检查 renderFn 与其可达 helper 体内是否存在任何污点命中
+  // 检查 renderFn 与其可达 helper 体内及形参默认值是否存在任何污点命中
   for (const fn of renderReachable) {
+    if (isFnNode(fn)) {
+      for (const p of fn.params) {
+        const pHit = exprHit(p, scopes, safeNodes, taintedBindings, taintedWindowProps);
+        if (pHit) return `film timing source '${pHit}' in render() parameter default`;
+      }
+    }
     const body = fn === entryAst ? entryAst : fn.body;
     const rHit = exprHit(body, scopes, safeNodes, taintedBindings, taintedWindowProps);
     if (rHit) return `film timing source '${rHit}' inside render()`;

@@ -70,13 +70,13 @@ export function resolveShotDependencies(film, shotId, context = {}) {
   // 才翻回 local。unparsed-update、missing-shot-source、render params 传 t 一律不翻；没有原点也不翻——原点默认等于入点，时钟跟着全局位置走。
   let clockProof = 'none';
   const readsClock = sourceAudit.usesGlobalTime && sourceAudit.reasons.length > 0
-    && sourceAudit.reasons.every(r => r.startsWith('update() reads global time parameter') || r === 'shader uniform uTime bound to global t');
+    && sourceAudit.reasons.every(r => r.startsWith('update() reads global time parameter') || r === 'shader uniform uTime bound to global t' || r === 'update() call site requires shot-clock proof');
   if (declaredLocal && !priorState && readsClock) {
     const proof = Number.isSafeInteger(s.clockOriginFrame) && s.clockOriginFrame >= 0 ? proveShotLocalClock(context.shotSources[shotId]) : { proven: false, reasons: ['clock-origin-missing'] };
     if (proof.proven) { sourceAudit = { usesGlobalTime: false, reasons: [] }; clockProof = 'shot-clock'; }
     else clockProof = `unproven(${proof.reasons[0]})`;
-  } else if (declaredLocal && !priorState && sourceAudit.reason === 'unlexable-source') {
-    clockProof = 'unproven(unbalanced-source)';
+  } else if (declaredLocal && !priorState && (sourceAudit.reason === 'unlexable-source' || sourceAudit.reason === 'acorn-unavailable')) {
+    clockProof = `unproven(${sourceAudit.reason === 'acorn-unavailable' ? 'acorn-unavailable' : 'unbalanced-source'})`;
   }
   const clock = (declaredLocal && !priorState && !sourceAudit.usesGlobalTime) ? 'local' : 'global';
 
