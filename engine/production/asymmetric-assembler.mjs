@@ -23,30 +23,18 @@ export const DEFAULTS = Object.freeze({
 });
 
 export class AsymmetricAssemblerError extends Error {
-  constructor(code, message, details = {}) {
-    super(message);
-    this.name = 'AsymmetricAssemblerError';
-    this.code = code;
-    this.details = details;
-  }
+  constructor(code, message, details = {}) { super(message); this.name = 'AsymmetricAssemblerError'; this.code = code; this.details = details; }
 }
-
-const checkAborted = signal => {
-  if (signal?.aborted) throw new AsymmetricAssemblerError('E2_ABORTED', 'Assembly aborted by caller signal');
-};
+const checkAborted = signal => { if (signal?.aborted) throw new AsymmetricAssemblerError('E2_ABORTED', 'Assembly aborted by caller signal'); };
 
 async function spawnBin(bin, args, { onStdout, captureStdout = false, signal } = {}) {
   checkAborted(signal);
   return new Promise((res, rej) => {
     const child = spawn(bin, args, { stdio: ['ignore', (onStdout || captureStdout) ? 'pipe' : 'ignore', 'pipe'], windowsHide: true, signal });
-    const out = captureStdout ? [] : null;
-    const errChunks = [];
+    const out = captureStdout ? [] : null, errChunks = [];
     let errBytes = 0;
     child.stdout?.on('data', c => (onStdout ? onStdout(c) : out?.push(c)));
-    child.stderr?.on('data', c => {
-      errChunks.push(c); errBytes += c.length;
-      while (errBytes > 65536 && errChunks.length > 1) errBytes -= errChunks.shift().length;
-    });
+    child.stderr?.on('data', c => { errChunks.push(c); errBytes += c.length; while (errBytes > 65536 && errChunks.length > 1) errBytes -= errChunks.shift().length; });
     child.on('error', e => rej(signal?.aborted || e.name === 'AbortError'
       ? new AsymmetricAssemblerError('E2_ABORTED', `Process aborted: ${bin}`, { bin })
       : new AsymmetricAssemblerError('E2_PROCESS_FAILED', `${bin} failed: ${e.message}`, { bin })));
@@ -87,12 +75,23 @@ export function assertSafePath(filePath, { baseDir = null, allowMissing = false,
   return resolved;
 }
 
-const parseRatio = s => {
+export function parseRational(s) {
   const m = /^(\d+)(?:\/(\d+))?$/.exec(String(s ?? '').trim());
-  if (!m) return NaN;
-  const den = m[2] ? Number(m[2]) : 1;
-  return den > 0 ? Number(m[1]) / den : NaN;
-};
+  if (!m) return null;
+  const num = Number(m[1]), den = m[2] ? Number(m[2]) : 1;
+  return Number.isSafeInteger(num) && Number.isSafeInteger(den) && num > 0 && den > 0 ? { num, den } : null;
+}
+
+export function exactSamplesPerFrame(sampleRate, fpsRatio) {
+  const r = typeof fpsRatio === 'string' ? parseRational(fpsRatio) : fpsRatio;
+  if (!Number.isSafeInteger(sampleRate) || sampleRate <= 0 || !r) return null;
+  const total = BigInt(sampleRate) * BigInt(r.den), num = BigInt(r.num);
+  if (total % num !== 0n) return null;
+  const q = Number(total / num);
+  return Number.isSafeInteger(q) && q > 0 ? q : null;
+}
+
+export const buildConcatManifest = entries => `${entries.map(e => `file '${e.path.replace(/\\/g, '/').replace(/'/g, "'\\''")}'\nduration ${e.durationSec.toFixed(6)}`).join('\n')}\n`;
 
 const bsfArgsForCodec = c => (c === 'h264' ? ['-bsf:v', 'h264_mp4toannexb'] : c === 'hevc' ? ['-bsf:v', 'hevc_mp4toannexb'] : []);
 
@@ -136,9 +135,10 @@ export async function probeVideoSegment(filePath, { ffprobeBin = 'ffprobe', ffmp
   const stream = raw?.streams?.[0];
   const packets = Array.isArray(raw?.packets) ? raw.packets : [];
   if (!stream || packets.length === 0) throw new AsymmetricAssemblerError('E2_PROBE_FAILED', `No video stream/packets: ${filePath}`, { filePath });
-  const fps = parseRatio(stream.r_frame_rate);
-  if (!(fps > 0)) throw new AsymmetricAssemblerError('E2_PROBE_FAILED', `Invalid r_frame_rate (${stream.r_frame_rate}): ${filePath}`, { filePath });
-  if (!(parseRatio(stream.time_base) > 0)) throw new AsymmetricAssemblerError('E2_PROBE_FAILED', `Invalid time_base (${stream.time_base}): ${filePath}`, { filePath });
+  const fpsRatio = parseRational(stream.r_frame_rate);
+  if (!fpsRatio) throw new AsymmetricAssemblerError('E2_PROBE_FAILED', `Invalid r_frame_rate (${stream.r_frame_rate}): ${filePath}`, { filePath });
+  if (!parseRational(stream.time_base)) throw new AsymmetricAssemblerError('E2_PROBE_FAILED', `Invalid time_base (${stream.time_base}): ${filePath}`, { filePath });
+  const fps = fpsRatio.num / fpsRatio.den;
 
   const videoParams = Object.fromEntries(VIDEO_PARAM_KEYS.map(k => [k, stream[k] ?? 'unknown']));
   const firstFlags = String(packets[0].flags ?? '');
@@ -164,7 +164,7 @@ export async function probeVideoSegment(filePath, { ffprobeBin = 'ffprobe', ffmp
       throw new AsymmetricAssemblerError('E2_NOT_CLOSED_GOP', `HEVC Open-GOP (openNal=${openNal}, idr=${idrCount} < kf=${keyframeCount}): ${filePath}`, { filePath, openNal, idrCount, keyframeCount });
     }
   }
-  return { videoParams, frameCount: packets.length, fps, keyframeCount, closedGop: true };
+  return { videoParams, frameCount: packets.length, fps, fpsRatio, videoDurationSec: (packets.length * fpsRatio.den) / fpsRatio.num, keyframeCount, closedGop: true };
 }
 
 export async function hashVideoElementaryStream(filePath, codecName, { ffmpegBin = 'ffmpeg', signal } = {}) {
@@ -341,19 +341,13 @@ export async function assembleAsymmetricAV(options = {}) {
   const probed = [];
   for (let i = 0; i < normalizedSegs.length; i++) {
     const info = await probeVideoSegment(normalizedSegs[i].path, { ffprobeBin, ffmpegBin, signal });
-    if (i > 0) {
-      for (const k of VIDEO_PARAM_KEYS) {
-        if (info.videoParams[k] !== probed[0].videoParams[k]) {
-          throw new AsymmetricAssemblerError('E2_VIDEO_PARAM_MISMATCH', `Segment ${i} '${k}' mismatch: ${info.videoParams[k]} !== ${probed[0].videoParams[k]}`, { index: i, key: k, expected: probed[0].videoParams[k], actual: info.videoParams[k] });
-        }
-      }
+    if (i > 0) for (const k of VIDEO_PARAM_KEYS) if (info.videoParams[k] !== probed[0].videoParams[k]) {
+      throw new AsymmetricAssemblerError('E2_VIDEO_PARAM_MISMATCH', `Segment ${i} '${k}' mismatch: ${info.videoParams[k]} !== ${probed[0].videoParams[k]}`, { index: i, key: k, expected: probed[0].videoParams[k], actual: info.videoParams[k] });
     }
     probed.push(info);
   }
-  const fps = probed[0].fps, samplesPerFrame = sampleRate / fps;
-  if (!Number.isInteger(samplesPerFrame)) throw new AsymmetricAssemblerError('E2_AUDIO_FRAME_BOUNDARY', `Non-integer samplesPerFrame (${sampleRate}/${fps}=${samplesPerFrame})`, { sampleRate, fps, samplesPerFrame });
-
-  // 2. Pre-concat elementary stream SHA-256 per segment (streamed).
+  const fps = probed[0].fps, samplesPerFrame = exactSamplesPerFrame(sampleRate, probed[0].fpsRatio);
+  if (samplesPerFrame === null) throw new AsymmetricAssemblerError('E2_AUDIO_FRAME_BOUNDARY', `Non-integer samplesPerFrame (${sampleRate} * ${probed[0].fpsRatio.den} / ${probed[0].fpsRatio.num})`, { sampleRate, fpsRatio: probed[0].fpsRatio });
   const codecName = probed[0].videoParams.codec_name, preHashes = [];
   for (let i = 0; i < normalizedSegs.length; i++) {
     const h = await hashVideoElementaryStream(normalizedSegs[i].path, codecName, { ffmpegBin, signal });
@@ -362,16 +356,20 @@ export async function assembleAsymmetricAV(options = {}) {
     }
     preHashes.push(h);
   }
-
   const workDir = mkdtempSync(join(tmpdir(), `beiming-e2-${pid}-`));
-  const outExt = extname(safeOut) || (audioCodec === 'opus' ? '.mkv' : '.mp4');
-  const partialOut = join(workDir, `partial-${pid}${outExt}`);
+  const outExt = extname(safeOut) || (audioCodec === 'opus' ? '.mkv' : '.mp4'), partialOut = join(workDir, `partial-${pid}${outExt}`);
   try {
-    // 3. Strict -c:v copy video concat (never re-encodes).
-    const concatList = join(workDir, 'concat.txt');
-    writeFileSync(concatList, `${normalizedSegs.map(s => `file '${s.path.replace(/\\/g, '/').replace(/'/g, "'\\''")}'`).join('\n')}\n`, 'utf8');
-    const concatVideo = join(workDir, 'video-copy.mp4');
+    // 3. Extract video-only intermediate streams (-c:v copy -an) & concat with video-derived durations.
+    const videoOnlySegs = [];
+    for (let i = 0; i < normalizedSegs.length; i++) {
+      const vPath = join(workDir, `v-${i}.mp4`);
+      await spawnBin(ffmpegBin, ['-y', '-loglevel', 'error', '-i', normalizedSegs[i].path, '-map', '0:v:0', '-c:v', 'copy', '-an', vPath], { signal });
+      videoOnlySegs.push({ path: vPath, durationSec: probed[i].videoDurationSec });
+    }
+    const concatList = join(workDir, 'concat.txt'), concatVideo = join(workDir, 'video-copy.mp4');
+    writeFileSync(concatList, buildConcatManifest(videoOnlySegs), 'utf8');
     await spawnBin(ffmpegBin, ['-y', '-loglevel', 'error', '-f', 'concat', '-safe', '0', '-i', concatList, '-map', '0:v:0', '-c:v', 'copy', '-an', concatVideo], { signal });
+    for (const v of videoOnlySegs) await fsRetryRm(v.path, { force: true });
 
     // 4. Audio layer: spool Float32 PCM to temp file (no 64 MiB limit), frame-boundary align, crossfade.
     const pcmSegments = [], bytesPerFrame = channels * 4;
@@ -383,15 +381,10 @@ export async function assembleAsymmetricAV(options = {}) {
       if (!Number.isInteger(expected) || expected <= 0 || avail <= 0 || Math.abs(avail - expected) > maxAlignDriftSamples) {
         throw new AsymmetricAssemblerError('E2_AUDIO_FRAME_BOUNDARY', `Segment ${i} audio frame mismatch (avail=${avail}, expected=${expected}, maxDrift=${maxAlignDriftSamples})`, { index: i, avail, expected, maxAlignDriftSamples });
       }
-      const aligned = new Float32Array(expected * channels), copyFrames = Math.min(avail, expected);
-      const fh = await open(pcmFile, 'r');
+      const aligned = new Float32Array(expected * channels), copyFrames = Math.min(avail, expected), fh = await open(pcmFile, 'r');
       try {
         const dst = Buffer.from(aligned.buffer, aligned.byteOffset, copyFrames * bytesPerFrame);
-        for (let pos = 0; pos < dst.length; ) {
-          const { bytesRead } = await fh.read(dst, pos, dst.length - pos, off * bytesPerFrame + pos);
-          if (bytesRead === 0) break;
-          pos += bytesRead;
-        }
+        for (let pos = 0; pos < dst.length; ) { const r = await fh.read(dst, pos, dst.length - pos, off * bytesPerFrame + pos); if (!r.bytesRead) break; pos += r.bytesRead; }
       } finally { await fh.close(); }
       await fsRetryRm(pcmFile, { force: true });
       pcmSegments.push(aligned);
