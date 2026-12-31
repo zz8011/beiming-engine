@@ -140,6 +140,30 @@ describe('E2 Asymmetric A/V Media Compiler (Pure Node)', () => {
     const stepCheck = detectSpliceDiscontinuity(rawStep, [2000], { channels: 2, threshold: 0.25 });
     assert.equal(stepCheck.ok, false);
     assert.ok(stepCheck.maxDelta > 1.5);
+
+    // Normal 8kHz @ 48kHz A=0.3 continuous sine has |d1| up to 0.26-0.30 (> 0.25) and MUST pass;
+    // a step spike injected at splice on top of 8kHz MUST still fail red.
+    const make8k = (nFrames, phaseOffset = 0) => {
+      const b = new Float32Array(nFrames * 2);
+      for (let f = 0; f < nFrames; f++) {
+        const v = 0.3 * Math.sin(2 * Math.PI * 8000 * (phaseOffset + f) / 48000);
+        b[f * 2] = v;
+        b[f * 2 + 1] = v;
+      }
+      return b;
+    };
+    const hf1 = make8k(4800, 0), hf2 = make8k(4800, 4800);
+    const hfCont = new Float32Array(9600 * 2);
+    hfCont.set(hf1, 0);
+    hfCont.set(hf2, 4800 * 2);
+    assert.equal(detectSpliceDiscontinuity(hfCont, [4800], { channels: 2, windowSamples: 144, threshold: 0.25 }).ok, true);
+    const hfRes = applyRaisedCosineCrossfade([hf1, hf2], { sampleRate: 48000, channels: 2, crossfadeMs: 3 });
+    assert.equal(detectSpliceDiscontinuity(hfRes.pcm, hfRes.spliceOffsets, { channels: 2, windowSamples: hfRes.fadeSamples, threshold: 0.25 }).ok, true);
+
+    const hfSpike = new Float32Array(hfCont);
+    hfSpike[4800 * 2] = -0.95;
+    hfSpike[4800 * 2 + 1] = -0.95;
+    assert.equal(detectSpliceDiscontinuity(hfSpike, [4800], { channels: 2, windowSamples: 16, threshold: 0.25 }).ok, false);
   });
 
   it('U4. Publishes cross-FS atomically (EXDEV staging) and fails closed on non-EXDEV errors', async () => {
@@ -220,6 +244,28 @@ describe('E2 Asymmetric A/V Media Compiler (Pure Node)', () => {
         err => err instanceof AsymmetricAssemblerError && err.code === 'E2_PATH_SECURITY',
       );
     }
+    // Symlinked ancestor subdir inside baseDir pointing outside must fail-closed on both read and write
+    const outsideDir = join(root, 'outside-target');
+    const outsideNested = join(outsideDir, 'nested');
+    mkdirSync(outsideNested, { recursive: true });
+    writeFileSync(join(outsideNested, 'secret.mp4'), 'secret');
+    const escapeLink = join(subDir, 'escape-sub');
+    let dirLinkCreated = false;
+    try { symlinkSync(outsideDir, escapeLink, process.platform === 'win32' ? 'junction' : 'dir'); dirLinkCreated = true; } catch { /* Windows without symlink privilege */ }
+    if (dirLinkCreated) {
+      assert.throws(
+        () => assertSafePath(join(escapeLink, 'nested', 'secret.mp4'), { baseDir: subDir }),
+        err => err instanceof AsymmetricAssemblerError && err.code === 'E2_PATH_SECURITY',
+      );
+      assert.throws(
+        () => assertSafePath(join(escapeLink, 'nested', 'out.mp4'), { baseDir: subDir, allowMissing: true }),
+        err => err instanceof AsymmetricAssemblerError && err.code === 'E2_PATH_SECURITY',
+      );
+      assert.throws(
+        () => assertSafePath(join(escapeLink, 'newdir', 'out.mp4'), { baseDir: subDir, allowMissing: true }),
+        err => err instanceof AsymmetricAssemblerError && err.code === 'E2_PATH_SECURITY',
+      );
+    }
     assert.throws(
       () => applyRaisedCosineCrossfade([new Float32Array(1000)], { crossfadeMs: 1 }),
       err => err instanceof AsymmetricAssemblerError && err.code === 'E2_INVALID_INPUT',
@@ -249,7 +295,7 @@ describe('E2 Asymmetric A/V Media Compiler (Pure Node)', () => {
 describe('E2 Asymmetric A/V Media Compiler (FFmpeg E2E)', { skip: ffmpegSkip }, () => {
   let root;
   let seg1, seg2, seg3, seg23976, segLongEmbeddedAudio;
-  let segOpenGop, segMidCut, segWrongRes, segWrongColor, segWrongTimeBase, segShortAudio;
+  let segOpenGop, segMidCut, segWrongRes, segWrongColor, segWrongTimeBase, segVfr, segShortAudio;
   let hotAudio, quietAudio, longAudio, rep1sAudio, corruptFile;
   let totalRealSamplesTested = 0;
 
@@ -265,6 +311,7 @@ describe('E2 Asymmetric A/V Media Compiler (FFmpeg E2E)', { skip: ffmpegSkip }, 
     segWrongRes = join(root, 'seg-wrong-res.mp4');
     segWrongColor = join(root, 'seg-wrong-color.mp4');
     segWrongTimeBase = join(root, 'seg-wrong-tb.mp4');
+    segVfr = join(root, 'seg-vfr.mp4');
     segShortAudio = join(root, 'seg-short-audio.mp4');
     hotAudio = join(root, 'hot-clipping.wav');
     quietAudio = join(root, 'quiet.wav');
@@ -283,6 +330,12 @@ describe('E2 Asymmetric A/V Media Compiler (FFmpeg E2E)', { skip: ffmpegSkip }, 
     makeClosedGopSegment(segWrongRes, { duration: 1, width: 640, height: 360, freq: 440 });
     makeClosedGopSegment(segWrongColor, { duration: 1, colorSpace: 'bt470bg', colorTrc: 'gamma28', colorPrimaries: 'bt470bg', freq: 440 });
     makeClosedGopSegment(segWrongTimeBase, { duration: 1, timescale: 24000, freq: 440 });
+    // VFR / PTS gap stream (drop frame 10 with passthrough PTS)
+    execFileSync('ffmpeg', [
+      '-y', '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=24:duration=1',
+      '-vf', "select='not(eq(n,10))'", '-fps_mode', 'passthrough', '-c:v', 'libx264', '-profile:v', 'high',
+      '-pix_fmt', 'yuv420p', '-g', '24', '-bf', '0', '-x264-params', 'open-gop=0', segVfr,
+    ], { stdio: 'pipe' });
     makeClosedGopSegment(segShortAudio, { duration: 1, audioDuration: 0.5, freq: 440 });
 
     execFileSync('ffmpeg', ['-y', '-loglevel', 'error', '-f', 'lavfi', '-i', 'sine=frequency=1000:sample_rate=48000:duration=2', '-af', 'volume=20dB', '-ac', '2', '-c:a', 'pcm_f32le', hotAudio], { stdio: 'pipe' });
@@ -322,7 +375,11 @@ describe('E2 Asymmetric A/V Media Compiler (FFmpeg E2E)', { skip: ffmpegSkip }, 
       () => assembleAsymmetricAV({ segments: [seg1, segWrongTimeBase], outputPath: join(root, 'bad-tb.mp4'), baseDir: root }),
       err => err instanceof AsymmetricAssemblerError && err.code === 'E2_VIDEO_PARAM_MISMATCH' && err.details?.key === 'time_base',
     );
-    totalRealSamplesTested += 6;
+    await assert.rejects(
+      () => assembleAsymmetricAV({ segments: [segVfr], outputPath: join(root, 'bad-vfr.mp4'), baseDir: root }),
+      err => err instanceof AsymmetricAssemblerError && err.code === 'E2_NON_CFR_TIMING',
+    );
+    totalRealSamplesTested += 7;
   });
 
   it('2. Rejects audio frame-boundary misalignment and end-to-end splice step-pulse discontinuity', async () => {
