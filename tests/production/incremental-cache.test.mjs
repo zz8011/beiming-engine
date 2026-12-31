@@ -7,10 +7,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { sha256Hex } from '../../engine/core/hash.js';
+import { SHOT_SOURCE_FILE_MARK } from '../../engine/production/incremental.js';
 import {
   auditShotSourceClock,
   filmIncrementalDigest,
+  pageTiming,
   planIncrementalInvalidation,
+  proveShotLocalClock,
   resolveShotDependencies,
   retimeShot,
   shotLayerSignatures,
@@ -18,7 +21,7 @@ import {
 } from '../../engine/production/timeline.js';
 import { validateFilm } from '../../engine/production/film.js';
 import { isCachedFrameValid, lookup, store } from '../../tools/film/lib/cache.mjs';
-import { pageTrees } from '../../engine/render/build.mjs';
+import { collectShotSources, pageTrees } from '../../engine/render/build.mjs';
 import { pageFrameCacheKey } from '../../tools/film/commands/frames.mjs';
 import { fileHash, hashJson, hashTree } from '../../tools/film/lib/repo.mjs';
 import { build30Edits, runBenchmark } from '../../benchmarks/e1-incremental/run-e1-benchmark.mjs';
@@ -27,44 +30,188 @@ import { REPO, minimalFilm } from './helpers.mjs';
 
 const readJson = p => JSON.parse(fs.readFileSync(p, 'utf8'));
 
-test('负测 1：WonderX 首镜 ripple 延长 12 帧后 act05_tsunami 读取全局 t（camX 0.574233 → 0.803902）100% 触发签名失效', () => {
-  const wonderx = readJson(path.join(REPO, 'films', 'wonderx', 'film.json'));
-  const act05Src = fs.readFileSync(path.join(REPO, 'films', 'wonderx', 'scenes', 'act05_tsunami.js'), 'utf8');
+const wonderxDir = path.join(REPO, 'films', 'wonderx');
+const wonderxSources = raw => collectShotSources({ film: { dir: wonderxDir, pageDir: wonderxDir, raw } });
+const preMigrationWonderx = () => {   // 迁移前的 wonderx：没有局部时钟、固定原点、局部随机流的声明
+  const raw = readJson(path.join(wonderxDir, 'film.json'));
+  for (const s of raw.shots) { delete s.clockOriginFrame; delete s.dependencies; }
+  return raw;
+};
 
-  // 1) 源码静态审计必须检出 act05_tsunami.js 读取全局时间 t
-  const audit = auditShotSourceClock(act05Src);
-  assert.equal(audit.usesGlobalTime, true, 'act05_tsunami.js 必须被检出读取全局时间 t');
-  assert.ok(audit.reasons.length > 0);
+// 镜头时钟证明用的最小页面：入口文件（含 update 调用点）+ 一层 import（场景模块，含 update 定义）
+const proofPage = (call = 'activeAct.update(progress, clockT, pointer)', extra = '', scene = '', progress = 'const progress = clamp(localFrame / Math.max(1, 24), 0, 1);', updateDef = 'function update(progress, t) { mat.uniforms.uTime.value = t; return Math.sin(t * 0.4) + progress; }') => ({
+  entry: [
+    "import { pageTiming } from '../../engine/production/timeline.js';",
+    "import { makeScene } from './scene.js';",
+    "const film = await (await fetch('./film.json')).json();",
+    'const timing = pageTiming(film);',
+    'const activeAct = makeScene();',
+    'function render(t, input = {}) {',
+    '  const { shot: id, localFrame, clockT } = timing.at(t);',
+    `  ${progress}`,
+    `  ${call};`,
+    extra,
+    '}',
+  ].join('\n'),
+  imports: [
+    ['export function makeScene() {', updateDef, '  return { update };', '}', scene].join('\n'),
+  ],
+});
+const withEntry = (fn, ...args) => { const p = proofPage(...args); p.entry = fn(p.entry); return p; };
+const proofFilm = () => minimalFilm({
+  shots: [
+    { id: 'S1', in: 0, out: 48, dependencies: { clock: 'local' } },
+    { id: 'S2', in: 48, out: 96, clockOriginFrame: 48, dependencies: { clock: 'local', randomStream: 'local' } },
+  ],
+});
 
-  // 2) 复现首镜 A01 延长 12 帧（720 → 732），复算 A05 中点 camX 公式（pointer=[0.5,0.5]）
-  const beforeA05 = wonderx.shots.find(s => s.id === 'A05');
+test('正测 1：WonderX 已迁镜头时钟——真实源码审计下 10 镜都是 local，首镜 ripple +12f 后下游 9 镜签名不变、只重渲 A01；迁移前的声明则全部失效', () => {
+  const wonderx = readJson(path.join(wonderxDir, 'film.json'));
+  const act05Src = fs.readFileSync(path.join(wonderxDir, 'scenes', 'act05_tsunami.js'), 'utf8');
   const retimed = retimeShot(wonderx, 'A01', { out: 732 }, { mode: 'ripple' }).film;
-  const afterA05 = retimed.shots.find(s => s.id === 'A05');
+  const ctx = shotSources => ({ shotSources });
 
-  const midTBefore = ((beforeA05.in + beforeA05.out) / 2) / wonderx.output.fps;
-  const midTAfter = ((afterA05.in + afterA05.out) / 2) / retimed.output.fps;
-  assert.equal(midTBefore, 144);
-  assert.equal(midTAfter, 144.5);
+  // 1) 单看场景模块，审计仍然保守：act05_tsunami.js 的 update 读了时钟形参，没有页面调用点就证不了来源
+  const audit = auditShotSourceClock(act05Src);
+  assert.equal(audit.usesGlobalTime, true);
+  assert.ok(audit.reasons.some(r => r.startsWith('update() reads global time parameter')));
 
-  const camXBefore = Math.sin(midTBefore * 0.22) * 2.2;
-  const camXAfter = Math.sin(midTAfter * 0.22) * 2.2;
-  assert.equal(camXBefore.toFixed(6), '0.574233');
-  assert.equal(camXAfter.toFixed(6), '0.803902');
+  // 2) 真实渲染链口径（页面入口 + 一层 import）：10 镜 effective=local，靠的是镜头时钟证明
+  const post = wonderxSources(wonderx);
+  for (const s of wonderx.shots) {
+    const deps = resolveShotDependencies(wonderx, s.id, ctx(post));
+    assert.equal(deps.clock, 'local', s.id);
+    assert.equal(deps.clockProof, 'shot-clock', s.id);
+    assert.equal(proveShotLocalClock(post[s.id]).proven, true, s.id);
+  }
 
-  // 3) 现网 film.json：A05 及所有未声明纯局部的下游镜头必须 100% 失效（0 次静默脏缓存命中）
-  assert.notEqual(shotSignature(retimed, 'A05'), shotSignature(wonderx, 'A05'));
-  const plan = planIncrementalInvalidation(wonderx, retimed);
-  assert.equal(plan.reusedShots.length, 0, '未声明纯局部时钟的下游镜头不得在 ripple 后复用');
-  assert.ok(plan.fullRebuildShots.includes('A05'));
+  // 3) 迁移前回放：同一份真实源码，声明去掉后 10 镜全是 global，ripple 后 0 复用
+  const before = preMigrationWonderx();
+  const pre = wonderxSources(before);
+  const beforeRetimed = retimeShot(before, 'A01', { out: 732 }, { mode: 'ripple' }).film;
+  for (const s of before.shots) assert.equal(resolveShotDependencies(before, s.id, ctx(pre)).clock, 'global', s.id);
+  assert.deepEqual(planIncrementalInvalidation(before, beforeRetimed, ctx(pre), ctx(pre)).reusedShots, []);
 
-  // 4) 即使有人误把 A05 标为 clock: local，只要传入真实源码上下文，静态审计仍强制 Fail-Closed 失效
-  const mislabeledBefore = structuredClone(wonderx);
-  const mislabeledAfter = structuredClone(retimed);
-  mislabeledBefore.shots.find(s => s.id === 'A05').dependencies = { clock: 'local', randomStream: 'local' };
-  mislabeledAfter.shots.find(s => s.id === 'A05').dependencies = { clock: 'local', randomStream: 'local' };
-  const ctx = { shotSources: { A05: act05Src } };
-  assert.equal(resolveShotDependencies(mislabeledBefore, 'A05', ctx).clock, 'global');
-  assert.notEqual(shotSignature(mislabeledAfter, 'A05', ctx), shotSignature(mislabeledBefore, 'A05', ctx));
+  // 4) 迁移后：A02–A10 的签名逐镜不变，失效计划只有 A01 整镜重渲（样本分母：下游 9 镜）
+  for (const s of wonderx.shots.slice(1)) assert.equal(shotSignature(retimed, s.id, ctx(post)), shotSignature(wonderx, s.id, ctx(post)), s.id);
+  const plan = planIncrementalInvalidation(wonderx, retimed, ctx(post), ctx(post));
+  assert.deepEqual(plan.fullRebuildShots, ['A01']);
+  assert.deepEqual(plan.reusedShots, wonderx.shots.slice(1).map(s => s.id));
+  assert.deepEqual(plan.overlayOnlyShots, []);
+
+  // 5) 原点是镜头内容：改它必须失效
+  const reorigin = structuredClone(wonderx);
+  reorigin.shots[4].clockOriginFrame += 1;
+  assert.notEqual(shotSignature(reorigin, 'A05', ctx(post)), shotSignature(wonderx, 'A05', ctx(post)));
+  assert.deepEqual(planIncrementalInvalidation(wonderx, reorigin, ctx(post), ctx(post)).fullRebuildShots, ['A05']);
+
+  // 6) 零视觉：原点等于入点，页面拿到的镜头时钟与它一直传入的全局秒逐帧逐位相同（样本分母：全部 7,776 帧）
+  const timing = pageTiming(wonderx);
+  for (let f = 0; f < wonderx.output.frameCount; f++) assert.equal(timing.at(f / timing.fps).clockT, f / timing.fps, `第 ${f} 帧`);
+});
+
+test('正测 2：在前面增 / 删镜头，采用镜头时钟的下游镜头签名不变；新镜头整镜重渲（样本分母：下游 10 镜 / 9 镜）', () => {
+  const wonderx = readJson(path.join(wonderxDir, 'film.json'));
+  const c = { shotSources: wonderxSources(wonderx) };
+  // 增：最前面插一镜 A00（48 帧），其余镜头与事件整体后移；各镜的时钟原点不动
+  const inserted = structuredClone(wonderx);
+  for (const s of inserted.shots) { s.in += 48; s.out += 48; }
+  for (const e of inserted.events) { e.frame += 48; if (e.end !== undefined) e.end += 48; }
+  inserted.shots.unshift({ id: 'A00', name: '新增片头', module: 'main.js', evaluation: 'absolute', in: 0, out: 48 });
+  inserted.output.frameCount += 48;
+  const ins = planIncrementalInvalidation(wonderx, inserted, c, c);
+  assert.deepEqual(ins.fullRebuildShots, ['A00']);
+  assert.deepEqual(ins.reusedShots, wonderx.shots.map(s => s.id));
+  for (const s of wonderx.shots) assert.equal(shotSignature(inserted, s.id, c), shotSignature(wonderx, s.id, c), s.id);
+  // 删：去掉 A02（720 帧），之后的镜头与事件整体前移
+  const removed = structuredClone(wonderx);
+  removed.shots.splice(1, 1);
+  for (const s of removed.shots.slice(1)) { s.in -= 720; s.out -= 720; }
+  removed.events = removed.events.filter(e => e.shot !== 'A02')
+    .map(e => (removed.shots.findIndex(s => s.id === e.shot) >= 1 ? { ...e, frame: e.frame - 720, end: e.end === undefined ? undefined : e.end - 720 } : e));
+  removed.output.frameCount -= 720;
+  const rem = planIncrementalInvalidation(wonderx, removed, c, c);
+  assert.deepEqual(rem.fullRebuildShots, []);
+  assert.deepEqual(rem.reusedShots, wonderx.shots.map(s => s.id).filter(id => id !== 'A02'));
+});
+
+test('负测 1（必红）：镜头误标 clock: local 而页面仍把全局时间交给 update、或时钟来源被改动时，证明不成立、镜头保持 global，ripple 后整镜重渲', () => {
+  const c = { shotSources: { S2: proofPage() } };
+  // 合规基线：证明成立，S2 是 local，S1 延长 12 帧后 S2 复用
+  assert.equal(resolveShotDependencies(proofFilm(), 'S2', c).clock, 'local');
+  const rippled = retimeShot(proofFilm(), 'S1', { out: 60 }, { mode: 'ripple' }).film;
+  assert.deepEqual(planIncrementalInvalidation(proofFilm(), rippled, c, c).reusedShots, ['S2']);
+  // 配平不被字面量里的括号、引号带偏：正则与模板插值里都有不成对的括号
+  const literals = proofPage(undefined, "  const re = /[(\"']/g; const s = `${')'} ${'('}`;");
+  assert.equal(proveShotLocalClock(literals).proven, true, JSON.stringify(proveShotLocalClock(literals)));
+  // 守卫 1：update 读的是全局时间却只声明不证明（迁移前的真实写法）
+  const lies = [
+    ['timing.at 的入参是函数调用', withEntry(e => e.replace('timing.at(t)', 'timing.at(now())')), 'not a plain identifier'],
+    ['timing.at 另有一处调用（等价时间源 input.t）', proofPage(undefined, 'const other = timing.at(input.t);'), 'timing rebound'],
+    ['页面把全局时间 t 交给 update', proofPage('activeAct.update(progress, t, pointer)'), 'clock argument is not clockT'],
+    ['页面把 localFrame 之外的东西当 progress', proofPage(undefined, '', '', 'const progress = t / 4;'), 'escapes timing.at() and parameter lists'],
+    ['update 的其余实参直接带上页面时间', proofPage('activeAct.update(progress, clockT, { at: t })'), 'receives page-global time'],
+    ['页面时间经间接别名进入实参', proofPage('activeAct.update(progress, clockT, pointer)', 'const tt = t; const pointer = [tt, 0];'), 'escapes timing.at() and parameter lists'],
+    ['页面时间被写进已有的变量', proofPage('activeAct.update(progress, clockT, pointer)', 'pointer[0] = t;'), 'escapes timing.at() and parameter lists'],
+    ['页面时间被写进对象属性', proofPage('activeAct.update(progress, clockT, pointer)', 'const pointer = {}; pointer.x = t;'), 'escapes timing.at() and parameter lists'],
+    ['页面时间经函数返回值进入实参', proofPage('activeAct.update(progress, clockT, pointer)', 'const pointer = pick(t);'), 'escapes timing.at() and parameter lists'],
+    ['页面时间被转交给以它为形参的函数', proofPage(undefined, 'function relay(t) { return relay2(t); } relay(t);'), 'escapes timing.at() and parameter lists'],
+    ['别的形参的默认值读了页面时间', proofPage(undefined, 'function g(x = t) {}'), 'escapes timing.at() and parameter lists'],
+    ['页面时间进了对象字面量', proofPage(undefined, 'const look = { at: t };'), 'escapes timing.at() and parameter lists'],
+    ['页面时间进了三元分支', proofPage(undefined, 'const look = { at: flag ? t : 0 };'), 'escapes timing.at() and parameter lists'],
+    ['三层函数调用也追不到的写法：页面时间被存进形参', proofPage(undefined, 'function stash(p) { p[0] = t; } stash(pointer);'), 'escapes timing.at() and parameter lists'],
+    ['clockT 被重新赋值', proofPage(undefined, 'clockT = t;'), 'rebound'],
+    ['clockT 在别处被解构重命名', proofPage(undefined, 'const { x: clockT } = other;'), 'rebound'],
+    ['clockT 被当作形参', proofPage(undefined, 'function warm(clockT) { return clockT; }'), 'rebound'],
+    ['localFrame 被重新赋值', proofPage(undefined, 'localFrame = 0;'), 'rebound'],
+    ['timing 被重新绑定', proofPage(undefined, 'let timing = null;'), 'rebound'],
+    ['页面有第二处 timing.at() 解构', proofPage(undefined, 'const { clockT: again } = timing.at(t);'), 'exactly once'],
+    ['timing 不是 pageTiming 的返回值', withEntry(e => e.replace('const timing = pageTiming(film);', 'const timing = { at: (x) => ({ localFrame: 0, clockT: x }) };')), 'exactly once'],
+    ['update 之外的函数把 t 绑给 shader', proofPage(undefined, '', 'function warm(t) { mat.uniforms.uTime.value = t; }'), 'shader uTime bound outside update() body'],
+    ['update 被当值引用', proofPage(undefined, 'const alias = activeAct.update;'), 'referenced outside a proven call site'],
+    ['update 被裸调用', proofPage(undefined, 'function run(update) { update(progress, clockT); }'), 'referenced outside a proven call site'],
+    ['页面入口把 update 当简写属性转出去', proofPage(undefined, 'const exported = { update };'), 'referenced outside a proven call site'],
+    ['没有成员调用点', proofPage(''), 'no update() call site'],
+    ['update 是带括号的箭头函数', proofPage(undefined, '', 'const other = { update: (progress, t) => Math.sin(t) };'), 'arrow-function update'],
+    ['update 是单参箭头函数', proofPage(undefined, '', 'const other = { update: x => Math.sin(x) };'), 'arrow-function update'],
+    ['update 是 async 箭头函数', proofPage(undefined, '', 'const other = { update: async (progress, t) => Math.sin(t) };'), 'arrow-function update'],
+    ['update 体内括号配不平', proofPage(undefined, '', '', '', 'function update(progress, t) { mat.uniforms.uTime.value = t; const broken = ((('), 'unbalanced-source'],
+    ['调用点之后的代码括号配不平', proofPage(undefined, 'const dangling = ((((;'), 'unbalanced-source'],
+  ];
+  for (const [name, source, reason] of lies) {
+    const proof = proveShotLocalClock(source);
+    assert.equal(proof.proven, false, `${name}：证明必须不成立`);
+    assert.ok(proof.reasons[0].includes(reason), `${name}：原因是 ${proof.reasons[0]}，应含 ${reason}`);
+    const deps = resolveShotDependencies(proofFilm(), 'S2', { shotSources: { S2: source } });
+    assert.equal(deps.clock, 'global', `${name}：镜头必须保持 global`);
+    assert.ok(deps.clockProof.startsWith('unproven('), `${name}：${deps.clockProof}`);
+    const lied = planIncrementalInvalidation(proofFilm(), rippled, { shotSources: { S2: source } }, { shotSources: { S2: source } });
+    assert.deepEqual(lied.reusedShots, [], `${name}：ripple 后不得复用`);
+    assert.deepEqual(lied.fullRebuildShots, ['S1', 'S2'], `${name}：ripple 后 S2 必须整镜重渲（S1 是被改长度的那镜）`);
+  }
+  // 守卫 2：读时钟形参的镜头没有声明固定原点（或原点不是非负整数帧）也不翻——原点默认等于入点，时钟跟着位置走
+  for (const origin of [undefined, -1, 3.5, '48']) {
+    const noOrigin = proofFilm();
+    if (origin === undefined) delete noOrigin.shots[1].clockOriginFrame; else noOrigin.shots[1].clockOriginFrame = origin;
+    const deps = resolveShotDependencies(noOrigin, 'S2', c);
+    assert.equal(deps.clock, 'global', `clockOriginFrame=${String(origin)}`);
+    assert.equal(deps.clockProof, 'unproven(clock-origin-missing)');
+  }
+  // 守卫 3：源码缺失、读不到时 local 一律降级（真实链对没有 module 的镜头给的就是 null）
+  const noSource = proofFilm();
+  assert.equal(resolveShotDependencies(noSource, 'S2', { shotSources: {} }).clock, 'global');
+  assert.equal(resolveShotDependencies(noSource, 'S2', { shotSources: { S2: null } }).clock, 'global');
+  // 守卫 4：审计原因是「页面把 t 放进 render params」等不可证明的类别时，即便源码其余部分合规也不翻
+  const paramsLie = [proofPage().entry, 'function drawLook(t) { const params = { exposure: 1, t, fog: false }; look.render(scene, camera, params); }'].join('\n');
+  assert.equal(resolveShotDependencies(proofFilm(), 'S2', { shotSources: { S2: paramsLie } }).clock, 'global');
+  // 守卫 5：有前序状态耦合的镜头即使证明成立也保持 global
+  const sequential = proofFilm();
+  sequential.shots[1].evaluation = 'sequential';
+  const coupled = resolveShotDependencies(sequential, 'S2', c);
+  assert.equal(coupled.clock, 'global');
+  assert.equal(coupled.clockProof, 'none', '有前序耦合的镜头不进证明通道');
+  // 证明缓存透明：同一份源码反复问，结果相同
+  assert.deepEqual(proveShotLocalClock(proofPage()), proveShotLocalClock(proofPage()));
 });
 
 test('负测 2：未声明依赖的镜头默认 Fail-Closed（ripple 必失效），仅显式 local 且无耦合才允许平移复用', () => {
@@ -415,7 +562,7 @@ test('负测 13（P1-2）：3 节点依赖环 S1->S2->S3->S1 环截断向上传�
   assert.deepEqual(plan.reusedShots, [], '环上任意节点改动应使整环全失效');
 });
 
-test('负测 14（P1-3 + P2-2）：生产 pageTrees 与 frames.mjs 缓存键接入 shotSources 审计，误标 A05 local 后 ripple 必失效，且覆盖全部 JS 语法与 fail-closed', () => {
+test('负测 14（P1-3 + P2-2）：生产 pageTrees 与 frames.mjs 缓存键接入 shotSources 审计；wonderx 迁移后下游摘要不随 ripple 变，页面改传全局 t 则降级失效；覆盖全部 JS 语法与 fail-closed', async () => {
   // 1) auditShotSourceClock 语法与 fail-closed 覆盖
   assert.equal(auditShotSourceClock('function update(progress, $t) { return Math.sin($t); }').usesGlobalTime, true);
   assert.equal(auditShotSourceClock('function update(progress, _t) { return `${_t}`; }').usesGlobalTime, true);
@@ -438,15 +585,12 @@ test('负测 14（P1-3 + P2-2）：生产 pageTrees 与 frames.mjs 缓存键接�
   });
   assert.equal(resolveShotDependencies(localFilm, 'S1', { shotSources: {} }).clock, 'global');
 
-  // 3) 生产路径 pageTrees & pageFrameCacheKey：WonderX A05 误标 local 后 ripple A01 720->732，A05 摘要与缓存键必变化
-  const wonderxDir = path.join(REPO, 'films', 'wonderx');
+  // 3) 生产路径 pageTrees & pageFrameCacheKey：迁移后 A05 是 local，A01 ripple 720->732 时下游 9 镜摘要与缓存键都不变；
+  //    把页面调用点改回传全局 t（源码撒谎）后审计降级为 global，A05 摘要与缓存键必变化
   const beforeRaw = readJson(path.join(wonderxDir, 'film.json'));
-  beforeRaw.shots.find(s => s.id === 'A05').dependencies = { clock: 'local', randomStream: 'local' };
   const afterRaw = retimeShot(beforeRaw, 'A01', { out: 732 }, { mode: 'ripple' }).film;
-  afterRaw.shots.find(s => s.id === 'A05').dependencies = { clock: 'local', randomStream: 'local' };
-
-  const mkCtx = raw => ({
-    film: { dir: wonderxDir, pageDir: wonderxDir, raw },
+  const mkCtx = (raw, dir = wonderxDir) => ({
+    film: { dir, pageDir: dir, raw },
     width: 1920,
     height: 1080,
     fps: 24,
@@ -458,11 +602,25 @@ test('负测 14（P1-3 + P2-2）：生产 pageTrees 与 frames.mjs 缓存键接�
   });
   const treesBefore = pageTrees(mkCtx(beforeRaw));
   const treesAfter = pageTrees(mkCtx(afterRaw));
-  const a05Before = treesBefore.incremental.find(s => s.id === 'A05');
-  const a05After = treesAfter.incremental.find(s => s.id === 'A05');
-  assert.equal(a05Before.clock, 'global', 'pageTrees 必须读入 act05_tsunami 源码并将误标 local 的 A05 强制降级为 global');
-  assert.notEqual(a05After.composite, a05Before.composite, 'A01 ripple 后 A05 composite 摘要必须失效');
-  assert.notEqual(pageFrameCacheKey(mkCtx(afterRaw)), pageFrameCacheKey(mkCtx(beforeRaw)), 'frames.mjs 缓存键必须随 A05 失效而变化');
+  assert.equal(treesBefore.incremental.find(s => s.id === 'A05').clock, 'local', 'pageTrees 读入真实源码后 A05 靠镜头时钟证明判为 local');
+  assert.deepEqual(treesAfter.incremental.slice(1), treesBefore.incremental.slice(1), 'A01 ripple 后下游 9 镜的增量摘要必须逐位不变');
+  assert.notEqual(treesAfter.incremental[0].composite, treesBefore.incremental[0].composite, 'A01 自己的长度变了必须失效');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-wonderx-liar-'));
+  try {
+    fs.writeFileSync(path.join(tmp, 'film.json'), JSON.stringify(beforeRaw));
+    const needle = 'activeAct.update(progress, clockT, pointer, merged, camera)';
+    const main = fs.readFileSync(path.join(wonderxDir, 'main.js'), 'utf8');
+    assert.equal(main.split(needle).length, 2, 'wonderx main.js 的 update 调用点必须唯一');
+    fs.writeFileSync(path.join(tmp, 'main.js'), main.replace(needle, 'activeAct.update(progress, t, pointer, merged, camera)'));
+    const liarBefore = pageTrees(mkCtx(beforeRaw, tmp));
+    const liarAfter = pageTrees(mkCtx(afterRaw, tmp));
+    assert.equal(liarBefore.incremental.find(s => s.id === 'A05').clock, 'global', '页面传全局 t 时 A05 必须被降级为 global');
+    assert.ok(liarBefore.incremental.every(s => s.clock === 'global'));
+    assert.notEqual(liarAfter.incremental.find(s => s.id === 'A05').composite, liarBefore.incremental.find(s => s.id === 'A05').composite, 'A01 ripple 后 A05 composite 摘要必须失效');
+    assert.notEqual(pageFrameCacheKey(mkCtx(afterRaw, tmp)), pageFrameCacheKey(mkCtx(beforeRaw, tmp)), 'frames.mjs 缓存键必须随 A05 失效而变化');
+  } finally {
+    await fsRetryRm(tmp, { recursive: true, force: true });
+  }
 });
 
 test('负测 15（P1-4 + P2-5）：E1 基准脚本空 edits、脏复用止损与 E25/E26 强制复用下游必报 exit 4 / ok=false，且报告不含硬编码通过与负 CI', async () => {
@@ -512,5 +670,520 @@ test('负测 15（P1-4 + P2-5）：E1 基准脚本空 edits、脏复用止损与
     assert.ok(okRes.summary.edits[0].timing.overlayFirstReviewMs.ci95.lo >= 0, 'overlayFirstReviewMs 95% CI 下界不得为负');
   } finally {
     await fsRetryRm(tmp, { recursive: true, force: true });
+  }
+});
+
+test('update 读时钟形参的写法——比较、分号、换行、typeof / await / in / of / 三元分支都算读取；只有属性访问、对象键、赋值目标不算（双空白与换行后的 == / === / !== 也照抓）', () => {
+  const reads = ['1 < t', '2 > t', 'x <= t', 'x >= t', 'x == t', 'x != t', 'x === t', 't  === 1', 't  == 1', 't\n == 1', 't   !== 0', 't\t=== 0', '; t && x', '\n  t\n', 'typeof t', 'void t', 'await t',
+    'delete t.a', "'a' in t", 'for (const x of t) {}', 'x instanceof t', 'return [t]', 'throw t', 'x ?? t', 'x ??= t', 'cond ? t : x', 'x ? y : t', 'case t:', 'x = `${t}`'];
+  for (const body of reads) {
+    assert.equal(auditShotSourceClock(`function update(progress, t) { const x = 1; ${body}; }`).usesGlobalTime, true, body);
+    assert.equal(auditShotSourceClock(`function update(progress, _t) { const x = 1; ${body.replace(/\bt\b/g, '_t')}; }`).usesGlobalTime, true, `${body}（别名 _t）`);
+  }
+  const notReads = ['obj.t', 'obj?.t', 'obj?.t.x', 'const o = { t: 1, u: 2 };', 'const o = { a: 1, t: 2 };', 't = 1', 't  = 0', 'obj.t = 1', 'x = "a t b"'];
+  for (const body of notReads) {
+    assert.equal(auditShotSourceClock(`function update(progress, t) { ${body}; return progress; }`).usesGlobalTime, false, body);
+  }
+  // 比较写法读到时钟形参时，声明 local 且带原点也不翻转，判 global
+  const film = minimalFilm({ shots: [{ id: 'S1', in: 0, out: 48, clockOriginFrame: 0, dependencies: { clock: 'local' } }] });
+  for (const cmp of ['t  === 1', 't  == 1', 't\n == 1', 't   !== 0']) {
+    const source = `function update(progress, t) { if (${cmp}) return 1; return Math.sin(t); }`;
+    assert.equal(auditShotSourceClock(source).usesGlobalTime, true, cmp);
+    assert.equal(resolveShotDependencies(film, 'S1', { shotSources: { S1: source } }).clock, 'global', `比较写法 ${cmp} 必须判 global`);
+  }
+});
+
+test('负测 17（BE-PR424-R2-P2-4）：overlayIsolated 的镜头，叠加层事件上挂的音频 / 节拍 cue 变了要整镜重渲，不能判成只重做叠加层', () => {
+  const mk = cue => minimalFilm({
+    events: [{ id: 'title.bei', frame: 12, shot: 'S1', domain: 'text', ...cue }],
+    shots: [{ id: 'S1', in: 0, out: 48, subtitles: ['北冥'], dependencies: { clock: 'local', randomStream: 'local', overlayIsolated: true } }],
+  });
+  const plan = (a, b) => planIncrementalInvalidation(a, b);
+  assert.deepEqual(plan(mk({ audio: 'bei.a' }), mk({ audio: 'bei.b' })).fullRebuildShots, ['S1'], '改音频 cue 必须整镜重渲');
+  assert.deepEqual(plan(mk({ beat: 3 }), mk({ beat: 4 })).fullRebuildShots, ['S1'], '改节拍 cue 必须整镜重渲');
+  assert.deepEqual(plan(mk({ audio: 'bei.a' }), mk({})).fullRebuildShots, ['S1'], '摘掉音频 cue 必须整镜重渲');
+  // 只改叠加层自己的字段：仍然只重做叠加层；不带 cue 的文本事件照旧完全交给叠加层
+  const text = mk({ visual: '标题' }), text2 = mk({ visual: '标题·二行' });
+  assert.deepEqual(plan(text, text2).overlayOnlyShots, ['S1']);
+  assert.deepEqual(plan(text, text2).fullRebuildShots, []);
+});
+
+test('WonderX 声明 randomStream: local 的依据：场景里 createRng 的种子全是数字字面量（或固定默认值），没有任何 Math.random', () => {
+  const files = ['main.js', 'hud.js', 'scenes/acts_01_04.js', 'scenes/acts_06_10.js', 'scenes/act05_tsunami.js', 'scenes/shared.js'];
+  for (const rel of files) {
+    const src = fs.readFileSync(path.join(wonderxDir, rel), 'utf8');
+    assert.equal(/Math\.random\s*\(/.test(src), false, `${rel} 不得用 Math.random`);
+    for (const m of src.matchAll(/create(?:Rng|BrushedMetalTexture|GridFloorTexture)\(([^)]*)\)/g)) {
+      assert.match(m[1], /^\s*(?:\d+|seed(?: = \d+)?)?\s*$/, `${rel}: 种子必须是数字字面量，收到 ${m[0]}`);
+    }
+  }
+  for (const s of readJson(path.join(wonderxDir, 'film.json')).shots) {
+    assert.equal(s.dependencies.randomStream, 'local', s.id);
+    assert.equal(s.clockOriginFrame, s.in, `${s.id} 的时钟原点等于入点，当前成片逐位不变`);
+  }
+});
+
+test('E1 基准按真实源码审计口径：迁移前后两种口径都 0 次脏缓存命中、逐位一致；wonderx 的 E22 从 10 镜全重渲降为 1 重渲 9 复用，与独立冷重编逐位一致', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-e1-clock-'));
+  try {
+    const res = runBenchmark({ outDir: tmp, silent: true, edits: build30Edits().filter(e => ['E22', 'E01', 'E25', 'E27'].includes(e.id)) });
+    const { baselines, migrationEffects, wonderxClockMigrationBitExact } = res.summary.clockAudit;
+    assert.equal(res.summary.overallVerdict !== 'STOP_LOSS_TRIGGERED', true, res.summary.stopLossReasons.join('；'));
+    assert.equal(baselines.preMigrationRealAudit.dirtyCacheHits, 0);
+    assert.equal(baselines.postMigrationRealAudit.dirtyCacheHits, 0);
+    assert.equal(baselines.preMigrationRealAudit.bitExact, `40/40`);
+    assert.equal(baselines.postMigrationRealAudit.bitExact, `40/40`);
+    assert.equal(wonderxClockMigrationBitExact, '10/10');
+    assert.deepEqual(baselines.pr424InjectedDeclarations, { gitHead: 'e6258a48b44fed5438dc699a8199e99b01c6cabe', equalFilm_C_vs_A: 2.702, gpuWeighted_C_vs_A: 3.394, dirtyCacheHits: 0, bitExact: '240/240' });
+    assert.deepEqual(migrationEffects.map(x => [x.id, x.pre.fullRebuild, x.post.fullRebuild, x.post.reused]), [['E22', 10, 1, 9]]);
+    assert.equal(res.summary.edits.find(e => e.id === 'E22').shots.reused, 9);
+    assert.match(res.reportMd, /② 真实审计口径 · 迁移前/);
+    assert.match(res.reportMd, /③ 真实审计口径 · 本 PR 迁移后/);
+  } finally {
+    await fsRetryRm(tmp, { recursive: true, force: true });
+  }
+});
+
+test('负测 18（Codex #5111555272，必红）：时钟实参以外的实参经初始化式带进页面时间（const pointer = [t, 0]）时证明不成立，镜头判 global，ripple 后整镜重渲', () => {
+  const lying = proofPage('activeAct.update(progress, clockT, pointer)', 'const pointer = [t, 0];');
+  const proof = proveShotLocalClock(lying);
+  assert.equal(proof.proven, false, JSON.stringify(proof));
+  assert.match(proof.reasons[0], /page time 't' escapes timing\.at\(\) and parameter lists/);
+  const ctx = { shotSources: { S2: lying } };
+  const deps = resolveShotDependencies(proofFilm(), 'S2', ctx);
+  assert.equal(deps.clock, 'global');
+  assert.ok(deps.clockProof.startsWith('unproven('), deps.clockProof);
+  const rippled = retimeShot(proofFilm(), 'S1', { out: 60 }, { mode: 'ripple' }).film;
+  const plan = planIncrementalInvalidation(proofFilm(), rippled, ctx, ctx);
+  assert.deepEqual(plan.reusedShots, [], '页面时间经 pointer 进了 update，S2 的画面随位置变，不得复用');
+  assert.deepEqual(plan.fullRebuildShots, ['S1', 'S2'], 'S2 必须整镜重渲');
+  // 对照：同一页面只把初始化式换成不含页面时间的写法，证明就成立、S2 复用
+  const honest = { shotSources: { S2: proofPage('activeAct.update(progress, clockT, pointer)', 'const pointer = [0, 0];') } };
+  assert.equal(resolveShotDependencies(proofFilm(), 'S2', honest).clock, 'local');
+  assert.deepEqual(planIncrementalInvalidation(proofFilm(), rippled, honest, honest).reusedShots, ['S2']);
+});
+
+test('负测 19（Codex #5111555281，必红）：timing.at 的入参认不出（timing.at(t + 0)）而 progress 读页面时间时证明不成立，镜头判 global，ripple 后整镜重渲', () => {
+  const lying = withEntry(e => e.replace('timing.at(t)', 'timing.at(t + 0)'), undefined, '', '', 'const progress = t / 48;');
+  const proof = proveShotLocalClock(lying);
+  assert.equal(proof.proven, false, JSON.stringify(proof));
+  assert.equal(proof.reasons[0], 'timing.at() argument is not a plain identifier');
+  const ctx = { shotSources: { S2: lying } };
+  const deps = resolveShotDependencies(proofFilm(), 'S2', ctx);
+  assert.equal(deps.clock, 'global');
+  assert.ok(deps.clockProof.startsWith('unproven('), deps.clockProof);
+  const rippled = retimeShot(proofFilm(), 'S1', { out: 60 }, { mode: 'ripple' }).film;
+  const plan = planIncrementalInvalidation(proofFilm(), rippled, ctx, ctx);
+  assert.deepEqual(plan.reusedShots, [], 'progress 随页面时间变，S2 的画面随位置变，不得复用');
+  assert.deepEqual(plan.fullRebuildShots, ['S1', 'S2'], 'S2 必须整镜重渲');
+  // 对照：入参是纯标识符时同样的 progress 写法照样被抓住，原因是页面时间名出现在形参表与 timing.at 之外
+  const plain = proofPage(undefined, '', '', 'const progress = t / 48;');
+  assert.match(proveShotLocalClock(plain).reasons[0], /escapes timing\.at\(\) and parameter lists/);
+});
+
+// P1-1：timing.at 解构键与 timing 成员访问的白名单（不含 local：t - s.in/fps 存在浮点舍入漂移）
+test('证明只认 timing.at 解构的 shot / localFrame / clockT 与 timing 的 fps / width / height：local、全局位置字段、未知键、rest、计算键、默认值都判不证明，ripple 后不复用', () => {
+  const goodDestr = 'const { shot: id, localFrame, clockT } = timing.at(t);';
+  const destrLies = [
+    ['解构 local', 'const { shot: id, localFrame, clockT, local } = timing.at(t);'],
+    ['解构 frame', 'const { shot: id, localFrame, clockT, frame } = timing.at(t);'],
+    ['解构 index', 'const { shot: id, localFrame, clockT, index } = timing.at(t);'],
+    ['解构 ...rest', 'const { shot: id, localFrame, clockT, ...rest } = timing.at(t);'],
+    ['解构未知键', 'const { shot: id, localFrame, clockT, other } = timing.at(t);'],
+    ['解构计算键', 'const { shot: id, localFrame, clockT, [k]: v } = timing.at(t);'],
+    ['解构默认值', 'const { shot: id, localFrame, clockT = 0 } = timing.at(t);'],
+  ];
+  for (const [name, bad] of destrLies) {
+    const lying = withEntry(e => e.replace(goodDestr, bad));
+    assert.equal(proveShotLocalClock(lying).proven, false, `${name}：证明必须不成立`);
+    const ctx = { shotSources: { S2: lying } };
+    assert.equal(resolveShotDependencies(proofFilm(), 'S2', ctx).clock, 'global', `${name}：必须判 global`);
+    const rippled = retimeShot(proofFilm(), 'S1', { out: 60 }, { mode: 'ripple' }).film;
+    const plan = planIncrementalInvalidation(proofFilm(), rippled, ctx, ctx);
+    assert.deepEqual(plan.reusedShots, [], `${name}：ripple 后不得复用`);
+    assert.deepEqual(plan.fullRebuildShots, ['S1', 'S2'], `${name}：S2 必须整镜重渲`);
+  }
+  const readLies = [
+    ['timing.DUR', 'const all = timing.DUR;'],
+    ['timing.frameCount', 'const n = timing.frameCount;'],
+    ['timing.shots', 'const list = timing.shots;'],
+    ['timing 动态下标 timing["frameCount"]', "const n = timing['frameCount'];"],
+    ['timing.at 再调一次', 'const again = timing.at(t);'],
+    ['timing.dur 未知属性', 'const d = timing.dur;'],
+  ];
+  for (const [name, extra] of readLies) {
+    const lying = proofPage(undefined, extra);
+    assert.equal(proveShotLocalClock(lying).proven, false, `${name}：证明必须不成立`);
+    const ctx = { shotSources: { S2: lying } };
+    assert.equal(resolveShotDependencies(proofFilm(), 'S2', ctx).clock, 'global', `${name}：必须判 global`);
+    const rippled = retimeShot(proofFilm(), 'S1', { out: 60 }, { mode: 'ripple' }).film;
+    assert.deepEqual(planIncrementalInvalidation(proofFilm(), rippled, ctx, ctx).reusedShots, [], `${name}：ripple 后不得复用`);
+  }
+  // 正测对照：三个安全键（含重命名）与 fps / width / height 放行
+  const renamed = withEntry(
+    e => e.replace(goodDestr, 'const { shot: id, localFrame: lf, clockT } = timing.at(t);'),
+    undefined, '', '', 'const progress = clamp(lf / Math.max(1, 24), 0, 1);',
+  );
+  assert.equal(proveShotLocalClock(renamed).proven, true, JSON.stringify(proveShotLocalClock(renamed)));
+  const safeReads = proofPage(undefined, 'const info = [timing.fps, timing.width, timing.height];');
+  assert.equal(proveShotLocalClock(safeReads).proven, true, JSON.stringify(proveShotLocalClock(safeReads)));
+});
+
+// P1-2：比较写法读到时钟形参必须判 global（见上方读时钟形参用例），这里再钉住双空白续接与真实赋值的对照
+test('双空白续接的比较（t  == 1 / t  === 1 / t\n == 1 / t   !== 0）算读取并判 global；真实赋值 t  = 0 不误报', () => {
+  for (const cmp of ['t  === 1', 't  == 1', 't\n == 1', 't   !== 0']) {
+    assert.equal(auditShotSourceClock(`function update(progress, t) { if (${cmp}) return 1; return progress; }`).usesGlobalTime, true, cmp);
+  }
+  assert.equal(auditShotSourceClock('function update(progress, t) { t  = 0; return progress; }').usesGlobalTime, false);
+  const film = minimalFilm({ shots: [{ id: 'S1', in: 0, out: 48, clockOriginFrame: 0, dependencies: { clock: 'local' } }] });
+  assert.equal(resolveShotDependencies(film, 'S1', { shotSources: { S1: 'function update(progress, t) { t  = 0; return Math.sin(t); }' } }).clock, 'global', '赋值之后仍读 t 判 global');
+});
+
+// P1-3：形参遮蔽与对象属性值 / 简写泄漏
+test('证明拒绝 clockT / localFrame / timing 出现在函数与方法形参、解构重命名形参、rest、默认值、对象属性值、简写、数组元素、实参与赋值右值里', () => {
+  const lies = [
+    ['多参函数声明的形参遮蔽 clockT', 'function helper(clockT, extra) { activeAct.update(progress, clockT, extra); }'],
+    ['对象方法形参遮蔽 clockT', 'const obj = { run(clockT, x) { return x; } };'],
+    ['解构重命名形参遮蔽 clockT', '(({ x: clockT }) => { activeAct.update(progress, clockT, pointer); })({ x: 99 });'],
+    ['解构重命名形参遮蔽 localFrame', '(({ y: localFrame }) => localFrame)({ y: 1 });'],
+    ['rest 形参 clockT', 'function rest(...clockT) { return clockT; }'],
+    ['默认值形参 clockT', 'function dflt(x = clockT) { return x; }'],
+    ['对象属性值泄漏 timing', 'const leaky = { tm: timing };'],
+    ['对象简写泄漏 timing', 'const leaky2 = { timing };'],
+    ['数组元素泄漏 timing', 'const leaky3 = [timing];'],
+    ['实参泄漏 timing', 'helper(timing);'],
+    ['赋值右值泄漏 timing', 'let leaked; leaked = timing;'],
+  ];
+  for (const [name, extra] of lies) {
+    const lying = proofPage(undefined, extra);
+    const proof = proveShotLocalClock(lying);
+    assert.equal(proof.proven, false, `${name}：证明必须不成立`);
+    const ctx = { shotSources: { S2: lying } };
+    assert.equal(resolveShotDependencies(proofFilm(), 'S2', ctx).clock, 'global', `${name}：必须判 global`);
+    const rippled = retimeShot(proofFilm(), 'S1', { out: 60 }, { mode: 'ripple' }).film;
+    assert.deepEqual(planIncrementalInvalidation(proofFilm(), rippled, ctx, ctx).reusedShots, [], `${name}：ripple 后不得复用`);
+  }
+  // 对照：clockT / localFrame 作为值读取（对象值、数组元素）不被拒
+  const values = proofPage(undefined, 'const okObj = { t: clockT }; const okArr = [clockT, localFrame];');
+  assert.equal(proveShotLocalClock(values).proven, true, JSON.stringify(proveShotLocalClock(values)));
+});
+
+// P1-4：词法感知去注释与入口边界
+test('去注释按词法判定：字符串 / 模板里的注释符号不吞代码；入口自带内部边界标记直接拒证，单字符串入参也安全', () => {
+  const call = '  activeAct.update(progress, clockT, pointer);';
+  const between = withEntry(e => e.replace(call, `${call}\n  const a = "src/*";\n  activeAct.update(progress, t);\n  const b = "*/index.js";`));
+  assert.equal(proveShotLocalClock(between).proven, false, '两个字符串之间的 activeAct.update(progress, t) 不得被当注释删掉');
+  assert.equal(resolveShotDependencies(proofFilm(), 'S2', { shotSources: { S2: between } }).clock, 'global');
+  assert.equal(auditShotSourceClock([between.entry, ...between.imports].join('\n')).usesGlobalTime, true);
+  const sin = withEntry(e => e.replace(call, `${call}\n  const a = "src/*";\n  const y = Math.sin(t);\n  const b = "*/index.js";`));
+  assert.equal(proveShotLocalClock(sin).proven, false);
+  assert.match(proveShotLocalClock(sin).reasons[0], /page time 't' escapes timing\.at\(\) and parameter lists/);
+  assert.equal(auditShotSourceClock([sin.entry, ...sin.imports].join('\n')).usesGlobalTime, true);
+  const tpl = withEntry(e => e.replace(call, `${call}\n  const a = \`/*\` + activeAct.update(progress, t) + \`*/\`;`));
+  assert.equal(proveShotLocalClock(tpl).proven, false, '模板字面量里的 /* */ 是文本，不吞它两侧的代码');
+  assert.equal(proveShotLocalClock(proofPage(undefined, 'const note = `/* 注释字样 */`;')).proven, true, '纯模板文本里出现注释符号不影响正常页面');
+  // 入口自身带内部边界标记：一律拒证，不被截断绕过
+  for (const extra of [
+    `const m = "${SHOT_SOURCE_FILE_MARK}"; const y = Math.sin(t);`,
+    `const m = "${SHOT_SOURCE_FILE_MARK}"; const y = 1;`,
+    `// 字样外的标记也拦：${SHOT_SOURCE_FILE_MARK}\n  activeAct.update(progress, t);`,
+  ]) {
+    const lying = proofPage(undefined, extra);
+    assert.equal(proveShotLocalClock(lying).proven, false, extra);
+    assert.match(proveShotLocalClock(lying).reasons[0], /internal boundary marker/);
+    assert.equal(resolveShotDependencies(proofFilm(), 'S2', { shotSources: { S2: lying } }).clock, 'global');
+  }
+  // 单字符串入参：整段当入口；带边界标记直接拒证；自洽的单文件入口仍可通过
+  assert.equal(proveShotLocalClock(proofPage(undefined, `const m = "${SHOT_SOURCE_FILE_MARK}";`).entry).proven, false);
+  const selfContained = [
+    "import { pageTiming } from '../../engine/production/timeline.js';",
+    "const film = await (await fetch('./film.json')).json();",
+    'const timing = pageTiming(film);',
+    'function render(t, input = {}) {',
+    '  const { shot: id, localFrame, clockT } = timing.at(t);',
+    '  const progress = clamp(localFrame / Math.max(1, 24), 0, 1);',
+    '  activeAct.update(progress, clockT, pointer);',
+    '}',
+    'const activeAct = { update: function update(progress, t) { mat.uniforms.uTime.value = t; return Math.sin(t * 0.4) + progress; } };',
+  ].join('\n');
+  assert.equal(proveShotLocalClock(selfContained).proven, true, JSON.stringify(proveShotLocalClock(selfContained)));
+});
+
+// 单向只写 sink：TIMELINE 只许导出到 window，不许读、不许换键、不许换目标
+test('TIMELINE 只允许单向只写导出到 window：读 window.TIMELINE / TIMELINE / 换键 / 换目标 / 放进别的对象 / import 里读都拒证，ripple 后不复用', () => {
+  assert.equal(proveShotLocalClock(proofPage(undefined, 'Object.assign(window, { render, TIMELINE: timing, FPS: timing.fps });')).proven, true);
+  assert.equal(proveShotLocalClock(proofPage(undefined, 'window.TIMELINE = timing;')).proven, true);
+  const lies = [
+    ['写后再读 window.TIMELINE.DUR', 'Object.assign(window, { TIMELINE: timing }); const d = window.TIMELINE.DUR;'],
+    ['写后再读 TIMELINE.DUR', 'Object.assign(window, { TIMELINE: timing }); const d = TIMELINE.DUR;'],
+    ['写 window.TIMELINE = timing 后再读', 'window.TIMELINE = timing; const x = window.TIMELINE;'],
+    ['换键 OTHER: timing', 'Object.assign(window, { OTHER: timing });'],
+    ['换目标 Object.assign(obj, { TIMELINE: timing })', 'Object.assign(obj, { TIMELINE: timing });'],
+    ['放进别的对象 const x = { TIMELINE: timing }', 'const x = { TIMELINE: timing };'],
+    ['字符串键读 window["TIMELINE"]', 'const d = window["TIMELINE"];'],
+    ['简写 { TIMELINE }', 'const o = { TIMELINE };'],
+  ];
+  for (const [name, extra] of lies) {
+    const lying = proofPage(undefined, extra);
+    assert.equal(proveShotLocalClock(lying).proven, false, `${name}：证明必须不成立`);
+    const ctx = { shotSources: { S2: lying } };
+    assert.equal(resolveShotDependencies(proofFilm(), 'S2', ctx).clock, 'global', `${name}：必须判 global`);
+    const rippled = retimeShot(proofFilm(), 'S1', { out: 60 }, { mode: 'ripple' }).film;
+    assert.deepEqual(planIncrementalInvalidation(proofFilm(), rippled, ctx, ctx).reusedShots, [], `${name}：ripple 后不得复用`);
+  }
+  const imported = proofPage(undefined, '', 'const d = TIMELINE.DUR;');
+  assert.equal(proveShotLocalClock(imported).proven, false);
+  assert.match(proveShotLocalClock(imported).reasons[0], /imported module/);
+});
+
+// P1-A（Codex #5112491832，必红）：按扫描器实际产生的模板键 token 拦截 TIMELINE 读取；window[...] 动态键无法证明非 TIMELINE 时拒证
+test('负测 20（Codex #5112491832，必红）：window[`TIMELINE`] 模板键读取与 window[...] 动态键在任何位置都拒证，镜头判 global，ripple +12f 后 S2 不得复用', () => {
+  const trap = proofPage('activeAct.update(progress + window[`TIMELINE`].DUR, clockT)', 'window.TIMELINE = timing; const d = window[`TIMELINE`].DUR;');
+  const lies = [
+    ['模板键读取 window[`TIMELINE`]', trap, /TIMELINE is read via a string key/],
+    ['先写后读 window[`TIMELINE`]', proofPage(undefined, 'window.TIMELINE = timing; const d = window[`TIMELINE`];'), /TIMELINE is read via a string key/],
+    ['import 里读 window[`TIMELINE`]', proofPage(undefined, '', 'const d = window[`TIMELINE`].DUR;'), /imported module/],
+    ['动态下标 window[key]', proofPage(undefined, 'const key = `DUR`; const d = window[key];'), /computed key cannot be proven not TIMELINE/],
+    ['插值模板下标 window[`${key}`]', proofPage(undefined, 'const key = `DUR`; const d = window[`${key}`];'), /computed key cannot be proven not TIMELINE/],
+  ];
+  const rippled = (() => { const film = proofFilm(); return retimeShot(film, 'S1', { out: 60 }, { mode: 'ripple' }).film; })();
+  for (const [name, source, reason] of lies) {
+    const proof = proveShotLocalClock(source);
+    assert.equal(proof.proven, false, `${name}：证明必须不成立`);
+    assert.match(proof.reasons[0], reason, `${name}：原因是 ${proof.reasons[0]}`);
+    const ctx = { shotSources: { S2: source } };
+    const deps = resolveShotDependencies(proofFilm(), 'S2', ctx);
+    assert.equal(deps.clock, 'global', `${name}：镜头必须保持 global`);
+    assert.ok(deps.clockProof.startsWith('unproven('), `${name}：${deps.clockProof}`);
+    const plan = planIncrementalInvalidation(proofFilm(), rippled, ctx, ctx);
+    assert.deepEqual(plan.reusedShots, [], `${name}：ripple 后不得复用`);
+    assert.deepEqual(plan.fullRebuildShots, ['S1', 'S2'], `${name}：S2 必须整镜重渲`);
+  }
+  // 对照：静态可证明非 TIMELINE 的字面量键与合规单向导出照常放行
+  assert.equal(proveShotLocalClock(proofPage(undefined, 'window.TIMELINE = timing; const d = window[`DUR`];')).proven, true);
+  assert.equal(proveShotLocalClock(proofPage(undefined, 'window.TIMELINE = timing; const d = window["FPS"];')).proven, true);
+  assert.equal(proveShotLocalClock(trap).proven, false);
+});
+
+// P1-B（Codex #5112491833，必红）：TIMELINE 导出赋值 / Object.assign 的返回值被消费（赋值、传参、返回、成员访问、括号、逗号、箭头）一律拒证
+test('负测 21（Codex #5112491833，必红）：TIMELINE 写入表达式结果被赋值 / 传参 / 返回 / 成员访问 / 括号 / 逗号 / 箭头消费都拒证，镜头判 global，ripple 后 S2 整镜重渲', () => {
+  const leakedAssign = proofPage('activeAct.update(leaked.DUR, clockT)', 'const leaked = (window.TIMELINE = timing);');
+  const leakedObjAssign = proofPage('activeAct.update(leaked.DUR, clockT)', 'const leaked = Object.assign(window, { TIMELINE: timing });');
+  const lies = [
+    ['括号包住赋值再绑定 const leaked = (window.TIMELINE = timing)', leakedAssign],
+    ['chained const leaked = window.TIMELINE = timing', proofPage(undefined, 'const leaked = window.TIMELINE = timing;')],
+    ['const leaked = Object.assign(window, { TIMELINE: timing })', leakedObjAssign],
+    ['独立括号语句 (window.TIMELINE = timing);', proofPage(undefined, '(window.TIMELINE = timing);')],
+    ['逗号表达式 window.TIMELINE = timing, helper();', proofPage(undefined, 'window.TIMELINE = timing, helper();')],
+    ['传参 helper(window.TIMELINE = timing);', proofPage(undefined, 'helper(window.TIMELINE = timing);')],
+    ['作为返回值 return window.TIMELINE = timing;', proofPage(undefined, 'function relay() { return window.TIMELINE = timing; }')],
+    ['成员访问 (window.TIMELINE = timing).DUR', proofPage(undefined, 'const d = (window.TIMELINE = timing).DUR;')],
+    ['Object.assign 链式成员访问', proofPage(undefined, 'const d = Object.assign(window, { TIMELINE: timing }).DUR;')],
+    ['箭头简洁体 () => window.TIMELINE = timing', proofPage(undefined, 'const f = () => window.TIMELINE = timing;')],
+    ['数组元素 [window.TIMELINE = timing]', proofPage(undefined, 'const arr = [window.TIMELINE = timing];')],
+  ];
+  const rippled = retimeShot(proofFilm(), 'S1', { out: 60 }, { mode: 'ripple' }).film;
+  for (const [name, source] of lies) {
+    const proof = proveShotLocalClock(source);
+    assert.equal(proof.proven, false, `${name}：证明必须不成立`);
+    assert.match(proof.reasons[0], /TIMELINE export must be a standalone statement whose value is unused/, `${name}：原因是 ${proof.reasons[0]}`);
+    const ctx = { shotSources: { S2: source } };
+    const deps = resolveShotDependencies(proofFilm(), 'S2', ctx);
+    assert.equal(deps.clock, 'global', `${name}：镜头必须保持 global`);
+    assert.ok(deps.clockProof.startsWith('unproven('), `${name}：${deps.clockProof}`);
+    const plan = planIncrementalInvalidation(proofFilm(), rippled, ctx, ctx);
+    assert.deepEqual(plan.reusedShots, [], `${name}：ripple 后不得复用`);
+    assert.deepEqual(plan.fullRebuildShots, ['S1', 'S2'], `${name}：S2 必须整镜重渲`);
+  }
+  // 对照：独立表达式语句的单向只写导出仍成立，S2 复用
+  for (const ok of ['window.TIMELINE = timing;', 'Object.assign(window, { render, TIMELINE: timing, FPS: timing.fps });']) {
+    const source = proofPage(undefined, ok);
+    assert.equal(proveShotLocalClock(source).proven, true, ok);
+    const ctx = { shotSources: { S2: source } };
+    assert.equal(resolveShotDependencies(proofFilm(), 'S2', ctx).clock, 'local', ok);
+    assert.deepEqual(planIncrementalInvalidation(proofFilm(), rippled, ctx, ctx).reusedShots, ['S2'], ok);
+  }
+});
+
+// P1-C（Codex #5112491837，必红）：update 体内页面时间名只有被所属 update 形参或更内层形参 / 块级局部声明遮蔽才豁免
+test('负测 22（Codex #5112491837，必红）：update 闭包捕获 render 的页面时间 t 且未被形参 / 局部声明遮蔽时拒证，镜头判 global，ripple 后 S2 整镜重渲', () => {
+  const swapAct = body => withEntry(
+    e => e.replace('const activeAct = makeScene();', body),
+    'activeAct.update(localFrame, clockT)',
+  );
+  const captured = swapAct('const activeAct = { update(progress, shotT) { return t + shotT + progress; } };');
+  const lies = [
+    ['闭包捕获 render(t) 直接读取', captured],
+    ['闭包捕获后经函数转发', swapAct('const activeAct = { update(progress, shotT) { return helper(t) + shotT + progress; } };')],
+    ['闭包捕获后绑定局部变量', swapAct('const activeAct = { update(progress, shotT) { const x = t; return x + shotT + progress; } };')],
+    ['内层块声明不遮蔽外层使用', swapAct('const activeAct = { update(progress, shotT) { { const t = 1; helper(t); } return t + shotT + progress; } };')],
+    ['内层函数表达式名不遮蔽外层', swapAct('const activeAct = { update(progress, shotT) { const f = function t() {}; return t + shotT + progress; } };')],
+  ];
+  const rippled = retimeShot(proofFilm(), 'S1', { out: 60 }, { mode: 'ripple' }).film;
+  for (const [name, source] of lies) {
+    const proof = proveShotLocalClock(source);
+    assert.equal(proof.proven, false, `${name}：证明必须不成立`);
+    assert.match(proof.reasons[0], /page time 't' is read inside update\(\) without a shadowing binding/, `${name}：原因是 ${proof.reasons[0]}`);
+    const ctx = { shotSources: { S2: source } };
+    const deps = resolveShotDependencies(proofFilm(), 'S2', ctx);
+    assert.equal(deps.clock, 'global', `${name}：镜头必须保持 global`);
+    assert.ok(deps.clockProof.startsWith('unproven('), `${name}：${deps.clockProof}`);
+    const plan = planIncrementalInvalidation(proofFilm(), rippled, ctx, ctx);
+    assert.deepEqual(plan.reusedShots, [], `${name}：ripple 后不得复用`);
+    assert.deepEqual(plan.fullRebuildShots, ['S1', 'S2'], `${name}：S2 必须整镜重渲`);
+  }
+  // 对照：确实被 update 形参 / 更内层形参 / 块级局部声明遮蔽的写法照常证明成立并复用
+  const shadowed = [
+    ['update 形参 t（基线）', proofPage()],
+    ['update 体内 const t = shotT', swapAct('const activeAct = { update(progress, shotT) { const t = shotT; return t + progress; } };')],
+    ['内层箭头形参 (t)', swapAct('const activeAct = { update(progress, shotT) { const f = (t) => { return t + shotT; }; return f(1) + progress; } };')],
+    ['块级 if 内 const t', swapAct('const activeAct = { update(progress, shotT) { if (progress > 0) { const t = shotT; helper(t); } return shotT + progress; } };')],
+    ['catch (t)', swapAct('const activeAct = { update(progress, shotT) { try { helper(); } catch (t) { helper(t); } return shotT + progress; } };')],
+    ['内层 function 形参', swapAct('const activeAct = { update(progress, shotT) { function f(t) { return t + shotT; } return f(1) + progress; } };')],
+  ];
+  for (const [name, source] of shadowed) {
+    assert.equal(proveShotLocalClock(source).proven, true, `${name}：${JSON.stringify(proveShotLocalClock(source))}`);
+    const ctx = { shotSources: { S2: source } };
+    assert.equal(resolveShotDependencies(proofFilm(), 'S2', ctx).clock, 'local', name);
+    assert.deepEqual(planIncrementalInvalidation(proofFilm(), rippled, ctx, ctx).reusedShots, ['S2'], name);
+  }
+});
+
+// 负测 23（Codex P1 #5112639645，必红）：影片级全片时序配置污点闭集拦截
+test('负测 23（Codex #5112639645，必红）：render / update / import 内读取 frameCount / totalFrames / durationSec / totalDuration / *.shots / 单独 shot.in|out 或传 film / film.output 一律拒证（global）', () => {
+  const outer = decl => withEntry(e => e.replace('const timing = pageTiming(film);', `const timing = pageTiming(film);\n${decl}`), 'activeAct.update(total, clockT)');
+  const lies = [
+    ['A1 直接传 film.output.frameCount', proofPage('activeAct.update(film.output.frameCount, clockT)')],
+    ['A2 局部别名 const total = film.output.frameCount', proofPage('activeAct.update(total, clockT)', 'const total = film.output.frameCount;')],
+    ['A2 外层别名 const total = film.output.frameCount', outer('const total = film.output.frameCount;')],
+    ['解构 { frameCount } = film.output', proofPage('activeAct.update(frameCount, clockT)', 'const { frameCount } = film.output;')],
+    ['解构重命名 { frameCount: total } = film.output', proofPage('activeAct.update(total, clockT)', 'const { frameCount: total } = film.output;')],
+    ['外层解构 { output: { frameCount: total } } = film', outer('const { output: { frameCount: total } } = film;')],
+    ["引号键 film.output['frameCount']", proofPage("activeAct.update(film.output['frameCount'], clockT)")],
+    ['模板键 film.output[`frameCount`]', proofPage('activeAct.update(film.output[`frameCount`], clockT)')],
+    ['可选链 totalFrames', proofPage('activeAct.update(x, clockT)', 'const x = film.output?.totalFrames ?? 0;')],
+    ['durationSec / totalDuration', proofPage('activeAct.update(d, clockT)', 'const d = film.output.durationSec + film.totalDuration;')],
+    ['film.shots.length 流入 update', proofPage('activeAct.update(film.shots.length, clockT)')],
+    ['film.shots[0] 直接传入 update', proofPage('activeAct.update(film.shots[0], clockT)')],
+    ['单独读取 shot.in（非 shot.out - shot.in）', proofPage('activeAct.update(shot.in, clockT)', 'const shot = shotSpec.get(id) ?? film.shots[0];')],
+    ['单独读取 shot.out', proofPage('activeAct.update(shot.out, clockT)', 'const shot = shotSpec.get(id) ?? film.shots[0];')],
+    ['运算优先级破坏配对差值 2 * shot.out - shot.in', proofPage('activeAct.update(2 * shot.out - shot.in, clockT)', 'const shot = shotSpec.get(id) ?? film.shots[0];')],
+    ['直接传 film 或 film.output 给 update', proofPage('activeAct.update(film.output, clockT)')],
+    ['直接传 film 给 update', proofPage('activeAct.update(film, clockT)')],
+    ['pageTiming(cfg) 改名配置对象传入 update', withEntry(e => e.replace('const film =', 'const cfg =').replace('pageTiming(film)', 'pageTiming(cfg)'), 'activeAct.update(cfg, clockT)')],
+    ['pageTiming(cfg) 改名配置对象读 cfg.output', withEntry(e => e.replace('const film =', 'const cfg =').replace('pageTiming(film)', 'pageTiming(cfg)'), 'activeAct.update(cfg.output, clockT)')],
+    ['import 模块内读取 frameCount', proofPage(undefined, '', 'const n = cfg.frameCount;')],
+  ];
+  const rippled = retimeShot(proofFilm(), 'S1', { out: 60 }, { mode: 'ripple' }).film;
+  for (const [name, source] of lies) {
+    const proof = proveShotLocalClock(source);
+    assert.equal(proof.proven, false, `${name}：证明必须不成立`);
+    const ctx = { shotSources: { S2: source } };
+    const deps = resolveShotDependencies(proofFilm(), 'S2', ctx);
+    assert.equal(deps.clock, 'global', `${name}：镜头必须保持 global`);
+    assert.ok(deps.clockProof.startsWith('unproven('), `${name}：${deps.clockProof}`);
+    const plan = planIncrementalInvalidation(proofFilm(), rippled, ctx, ctx);
+    assert.deepEqual(plan.reusedShots, [], `${name}：ripple 后不得复用`);
+    assert.deepEqual(plan.fullRebuildShots, ['S1', 'S2'], `${name}：S2 必须整镜重渲`);
+  }
+  // 对照：render 之外的播放器/导出读取（未流入 render/update）与配对时长差 shot.out - shot.in 照常放行
+  const safePage = withEntry(
+    e => e.replace('const timing = pageTiming(film);', 'const timing = pageTiming(film);\nconst shotSpec = new Map(film.shots.map(s => [s.id, s]));')
+      + '\nObject.assign(window, { DUR: film.output.frameCount / timing.fps });\nfunction onScrub() { const totalFrames = film.output?.frameCount ?? 0; return totalFrames; }',
+    'activeAct.update(progress, clockT, pointer)',
+    '',
+    '',
+    'const shot = shotSpec.get(id) ?? film.shots[0];\n  const progress = clamp(localFrame / Math.max(1, shot.out - shot.in), 0, 1);',
+  );
+  assert.equal(proveShotLocalClock(safePage).proven, true, JSON.stringify(proveShotLocalClock(safePage)));
+  assert.equal(resolveShotDependencies(proofFilm(), 'S2', { shotSources: { S2: safePage } }).clock, 'local');
+});
+
+// 负测 24（Codex #5112639637，必红）：移除 local 解构，浮点舍入漂移必须 fail-closed
+test('负测 24（Codex #5112639637，必红）：timing.at(t) 解构 local 一律 fail-closed 拒证，镜头判 global，ripple 后 S2 整镜重渲', () => {
+  const lying = withEntry(
+    e => e.replace('const { shot: id, localFrame, clockT } = timing.at(t);', 'const { shot: id, localFrame, local, clockT } = timing.at(t);'),
+    'activeAct.update(Math.floor(local * 24), clockT)',
+    '',
+    '',
+    'const progress = 0;',
+  );
+  const proof = proveShotLocalClock(lying);
+  assert.equal(proof.proven, false, JSON.stringify(proof));
+  assert.match(proof.reasons[0], /timing\.at\(\) destructure/);
+  const ctx = { shotSources: { S2: lying } };
+  const deps = resolveShotDependencies(proofFilm(), 'S2', ctx);
+  assert.equal(deps.clock, 'global');
+  assert.ok(deps.clockProof.startsWith('unproven('), deps.clockProof);
+  const rippled = retimeShot(proofFilm(), 'S1', { out: 60 }, { mode: 'ripple' }).film;
+  const plan = planIncrementalInvalidation(proofFilm(), rippled, ctx, ctx);
+  assert.deepEqual(plan.reusedShots, [], '解构 local 后 S2 随位置出现浮点舍入漂移，不得复用');
+  assert.deepEqual(plan.fullRebuildShots, ['S1', 'S2']);
+});
+
+// 负测 25（Codex #5112859603，必红）：safe-span 豁免仅限已证 current-shot 绑定，绝不放行 film.shots[0] 或未证明/遮蔽查找
+test('负测 25（Codex #5112859603，必红）：intro = film.shots[0] 等非 current-shot / 遮蔽重绑的一律 fail-closed 拒证，ripple 后 S2 整镜重渲', () => {
+  const withMap = (decl, call, prog) => withEntry(
+    e => e.replace('const timing = pageTiming(film);', `const timing = pageTiming(film);\n${decl}`),
+    call, '', '', prog,
+  );
+  const lies = [
+    ['const intro = film.shots[0]', proofPage('activeAct.update(localFrame / (intro.out - intro.in), clockT)', '', '', 'const intro = film.shots[0];')],
+    ['const shot = film.shots[0]', proofPage('activeAct.update(localFrame / (shot.out - shot.in), clockT)', '', '', 'const shot = film.shots[0];')],
+    ['未声明 shotSpec.get(id)', proofPage('activeAct.update(localFrame / (shot.out - shot.in), clockT)', '', '', 'const shot = shotSpec.get(id) ?? film.shots[0];')],
+    ['shotSpec.get 常量 ID "S1"', withMap('const shotSpec = new Map(film.shots.map(s => [s.id, s]));', 'activeAct.update(localFrame / (shot.out - shot.in), clockT)', "const shot = shotSpec.get('S1') ?? film.shots[0];")],
+    ['假 map 对象 { get: () => film.shots[0] }', withMap('const shotSpec = { get: () => film.shots[0] };', 'activeAct.update(localFrame / (shot.out - shot.in), clockT)', 'const shot = shotSpec.get(id) ?? film.shots[0];')],
+    ['render 内遮蔽 id 绑定', withMap('const shotSpec = new Map(film.shots.map(s => [s.id, s]));', 'activeAct.update(localFrame / (shot.out - shot.in), clockT)', 'const shot = shotSpec.get(id) ?? film.shots[0]; if (false) { const id = "S1"; }')],
+    ['shotSpec.set 篡改', withMap('const shotSpec = new Map(film.shots.map(s => [s.id, s]));\nshotSpec.set("S2", film.shots[0]);', 'activeAct.update(localFrame / (shot.out - shot.in), clockT)', 'const shot = shotSpec.get(id) ?? film.shots[0];')],
+  ];
+  const rippled = retimeShot(proofFilm(), 'S1', { out: 60 }, { mode: 'ripple' }).film;
+  for (const [name, source] of lies) {
+    const proof = proveShotLocalClock(source);
+    assert.equal(proof.proven, false, `${name}：证明必须不成立`);
+    assert.equal(resolveShotDependencies(proofFilm(), 'S2', { shotSources: { S2: source } }).clock, 'global', name);
+    const plan = planIncrementalInvalidation(proofFilm(), rippled, { shotSources: { S2: source } }, { shotSources: { S2: source } });
+    assert.deepEqual(plan.reusedShots, [], `${name}：ripple 后不得复用`);
+    assert.deepEqual(plan.fullRebuildShots, ['S1', 'S2'], `${name}：S2 必须整镜重渲`);
+  }
+  const byFind = proofPage('activeAct.update(localFrame / (shot.out - shot.in), clockT)', '', '', 'const shot = film.shots.find(s => s.id === id) ?? film.shots[0];');
+  assert.equal(proveShotLocalClock(byFind).proven, true, JSON.stringify(proveShotLocalClock(byFind)));
+});
+
+// 负测 26（Codex #5112859607，必红）：safe-span 正向运算符边界，拒绝一元/左结合破坏减法
+test('负测 26（Codex #5112859607，必红）：-shot.out - shot.in 及 x - shot.out - shot.in 等一元/左结合写法一律拒证，对照 (shot.out - shot.in) 仍放行', () => {
+  const mk = expr => withEntry(
+    e => e.replace('const timing = pageTiming(film);', 'const timing = pageTiming(film);\nconst shotSpec = new Map(film.shots.map(s => [s.id, s]));'),
+    `activeAct.update(${expr}, clockT)`,
+    '',
+    '',
+    'const x = 1;\n  const shot = shotSpec.get(id) ?? film.shots[0];',
+  );
+  const lies = [
+    ['一元负号 -shot.out - shot.in', '-shot.out - shot.in'],
+    ['左结合减法 x - shot.out - shot.in', 'x - shot.out - shot.in'],
+    ['一元加号 +shot.out - shot.in', '+shot.out - shot.in'],
+    ['按位取反 ~shot.out - shot.in', '~shot.out - shot.in'],
+    ['逻辑非 !shot.out - shot.in', '!shot.out - shot.in'],
+    ['前置自增 ++shot.out - shot.in', '++shot.out - shot.in'],
+    ['前置自减 --shot.out - shot.in', '--shot.out - shot.in'],
+    ['typeof shot.out - shot.in', 'typeof shot.out - shot.in'],
+    ['void shot.out - shot.in', 'void shot.out - shot.in'],
+    ['右结合高优先级 shot.out - shot.in * 2', 'shot.out - shot.in * 2'],
+  ];
+  const rippled = retimeShot(proofFilm(), 'S1', { out: 60 }, { mode: 'ripple' }).film;
+  for (const [name, expr] of lies) {
+    const source = mk(expr);
+    const proof = proveShotLocalClock(source);
+    assert.equal(proof.proven, false, `${name}：证明必须不成立`);
+    assert.equal(resolveShotDependencies(proofFilm(), 'S2', { shotSources: { S2: source } }).clock, 'global', name);
+    const plan = planIncrementalInvalidation(proofFilm(), rippled, { shotSources: { S2: source } }, { shotSources: { S2: source } });
+    assert.deepEqual(plan.reusedShots, [], `${name}：ripple 后不得复用`);
+    assert.deepEqual(plan.fullRebuildShots, ['S1', 'S2'], `${name}：S2 必须整镜重渲`);
+  }
+  for (const [name, expr] of [['括起差值 (shot.out - shot.in)', '(shot.out - shot.in)'], ['clamp 参数内', 'clamp(localFrame / Math.max(1, shot.out - shot.in), 0, 1)']]) {
+    const source = mk(expr);
+    assert.equal(proveShotLocalClock(source).proven, true, `${name}：${JSON.stringify(proveShotLocalClock(source))}`);
+    assert.equal(resolveShotDependencies(proofFilm(), 'S2', { shotSources: { S2: source } }).clock, 'local', name);
+    assert.deepEqual(planIncrementalInvalidation(proofFilm(), rippled, { shotSources: { S2: source } }, { shotSources: { S2: source } }).reusedShots, ['S2'], name);
   }
 });

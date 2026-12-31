@@ -70,7 +70,7 @@ const FIELDS = {
     'audio', 'deliveries', 'style', 'assets', 'credits', 'aigc', 'gates', 'native', 'pathtrace', 'cuecheck', 'qa', 'posterFrame', 'docs', 'methodRefs', 'mirror', 'next', 'notes', 'globalParams', 'seed'],
   compat: ['dur', 'fps', 'size'],
   output: ['profile', 'width', 'height', 'fps', 'frameCount'],
-  shot: ['id', 'in', 'out', 'name', 'purpose', 'module', 'backend', 'evaluation', 'lookPreset', 'transition', 'tracks', 'actorClockOrigin',
+  shot: ['id', 'in', 'out', 'name', 'purpose', 'module', 'backend', 'evaluation', 'lookPreset', 'transition', 'tracks', 'actorClockOrigin', 'clockOriginFrame',
     'dependencies', 'overlay', 'subtitles', 'prices', 'seed', 'framing', 'angle', 'camera', 'sound', 'desc', 'note'],
   event: ['id', 'frame', 'shot', 'end', 'audio', 'visual', 'domain', 'sync', 'beat', 'source', 'desc', 'note'],
   timeline: ['sections', 'beats', 'bars', 'meter', 'start', 'id', 'note'],
@@ -603,6 +603,7 @@ export function validateFilm(input, opts = {}) {
         known(tr, ['id', 'step', 'note'], `${p}.tracks[${k}]`);
       });
     }
+    if (s.clockOriginFrame !== undefined && !nonNegInt(s.clockOriginFrame)) err('shot-clock-origin-invalid', `${p}.clockOriginFrame`, '镜头时钟原点必须是非负整数帧');
     const origins = s.actorClockOrigin;
     if (origins !== undefined) {
       if (!isObj(origins)) err('shot-origin-invalid', `${p}.actorClockOrigin`, 'actorClockOrigin 是 { 轨道 id: 全局起点帧 }');

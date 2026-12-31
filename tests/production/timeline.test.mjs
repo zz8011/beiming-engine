@@ -259,7 +259,7 @@ test('pageTiming：页面从 film.json 读出 DUR、镜头起止秒、事件秒�
   assert.equal(p.DUR, 10);
   assert.equal(Math.round(p.DUR * p.fps), p.frameCount);   // 页面约定 v1（附录 C5）
   assert.deepEqual(p.shots.map(s => [s.id, s.t0, s.t1]), [['A', 0, 3], ['B', 3, 5], ['C', 5, 10]]);
-  assert.deepEqual(p.at(3), { shot: 'B', index: 1, local: 0, localFrame: 0, frame: 72 });
+  assert.deepEqual(p.at(3), { shot: 'B', index: 1, local: 0, localFrame: 0, frame: 72, clockT: 3 });
   assert.equal(p.at(2.999).shot, 'A');
   assert.equal(p.at(10).frame, 239);   // 末尾夹到最后一帧
   assert.equal(p.event('hud.scan').t, 131 / 24);
@@ -294,4 +294,35 @@ test('timeline.js 是页面直接 import 的模块：它和它静态 import 到�
   walk(join(REPO, 'engine', 'production', 'timeline.js'));
   // 闭包里确实走到了依赖分析与摘要这两个模块（它们各自单独改成碰 Node 内置模块时，上面照样拦）
   for (const rel of ['engine/core/tempo.js', 'engine/production/incremental.js', 'engine/core/hash.js']) assert.ok(seen.includes(join(REPO, ...rel.split('/'))), `闭包里应有 ${rel}`);
+});
+
+test('镜头时钟 clockT：原点等于入点时与页面传入的 t 逐位相等；声明 clockOriginFrame 后与镜头位置无关；ripple 不动原点，roll 让贴切点的原点跟切点走', () => {
+  const raw = beiming();
+  const p = pageTiming(raw);
+  for (let f = 0; f < p.frameCount; f++) assert.equal(p.at(f / p.fps).clockT, f / p.fps, `第 ${f} 帧`);
+  assert.equal(pageTiming(raw).at(3).clockT, 3, '没有原点的镜头：clockT 就是 t');
+  // 声明原点：镜头 B 的时钟从第 1000 帧起算
+  const shifted = structuredClone(raw);
+  shifted.shots[1].clockOriginFrame = 1000;
+  const q = pageTiming(shifted);
+  assert.equal(q.at(3).clockT, 1000 / 24);
+  assert.equal(q.at(4.5).clockT, 1036 / 24);
+  assert.equal(q.at(3).localFrame, 0);
+  // ripple：A 延长 12 帧，B、C 整体后移，原点不动
+  const rip = retime(shifted, 'A', { out: 84 }).film;
+  assert.equal(rip.shots[1].in, 84);
+  assert.equal(rip.shots[1].clockOriginFrame, 1000);
+  assert.equal(rip.shots[2].clockOriginFrame, undefined);
+  assert.deepEqual(pageTiming(rip).at(4).clockT, 1012 / 24);
+  // roll：C 的原点正好是旧切点，跟着新切点走，并记进 moved.clockOrigins；原点不在切点上的不动
+  const onCut = structuredClone(raw);
+  onCut.shots[2].clockOriginFrame = 120;
+  const roll = retimeShot(onCut, 'B', { out: 123 }, { mode: 'roll' });
+  assert.equal(roll.film.shots[2].clockOriginFrame, 123);
+  assert.deepEqual(roll.moved.clockOrigins, [{ shot: 'C', from: 120, to: 123 }]);
+  const offCut = structuredClone(raw);
+  offCut.shots[2].clockOriginFrame = 100;
+  const kept = retimeShot(offCut, 'B', { out: 123 }, { mode: 'roll' });
+  assert.equal(kept.film.shots[2].clockOriginFrame, 100);
+  assert.deepEqual(kept.moved.clockOrigins, []);
 });

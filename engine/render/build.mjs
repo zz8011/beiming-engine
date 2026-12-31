@@ -52,7 +52,7 @@ function readShotSourceText(baseDirs, relPath) {
 }
 
 /**
- * 收集镜头源码映射供 auditShotSourceClock 做时钟域静态审计（仅 Node 侧执行，不进入浏览器模块图）。
+ * 收集镜头源码 { [镜头 id]: { entry, imports } | null } 供时钟域审计（仅 Node 侧，不进浏览器模块图）：entry 是 module 入口，imports 是一层关联子模块，分开传，入口伪造不了边界。
  * 优先读取 shot.module / shot.file；若该入口仅做分发并导入相对子模块（如 main.js → scenes/act05_tsunami.js），
  * 按相对路径在作品目录边界内读取一层关联子模块，确保读全局时间 t 的镜头即使误标 clock:'local' 也会被 fail-closed 降级为 global。
  */
@@ -71,7 +71,7 @@ export function collectShotSources(ctx) {
       sources[s.id] = null;
       continue;
     }
-    const chunks = [loaded.code];
+    const imports = [];
     const baseAbs = path.resolve(loaded.base);
     const baseReal = fs.existsSync(baseAbs) ? fs.realpathSync(baseAbs) : baseAbs;
     const idLower = String(s.id).toLowerCase();
@@ -93,9 +93,9 @@ export function collectShotSources(ctx) {
     }
     const extraFiles = matchedImports.length > 0 ? matchedImports : allImports;
     for (const fp of extraFiles) {
-      try { chunks.push(fs.readFileSync(fp, 'utf8')); } catch { /* 不可读时按主源码审计 */ }
+      try { imports.push(fs.readFileSync(fp, 'utf8')); } catch { /* 不可读时按主源码审计 */ }
     }
-    sources[s.id] = chunks.join('\n');
+    sources[s.id] = { entry: loaded.code, imports };
   }
   return sources;
 }

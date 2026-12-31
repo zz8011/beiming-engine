@@ -20,6 +20,7 @@ import {
   retimeShot,
   stableStringify,
 } from '../../engine/production/timeline.js';
+import { collectShotSources } from '../../engine/render/build.mjs';
 
 const clone = v => JSON.parse(JSON.stringify(v));
 
@@ -28,7 +29,6 @@ const ROOT = path.resolve(HERE, '../..');
 const ROUNDS = 5;
 
 const readJson = rel => JSON.parse(fs.readFileSync(path.join(ROOT, rel), 'utf8'));
-const readText = rel => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 const sha256 = buf => createHash('sha256').update(buf).digest('hex');
 
 function readGitProvenance() {
@@ -108,11 +108,13 @@ function oraclePriorStateDigest(film, shotId, ctx, visiting = new Set()) {
  * 确定性无损帧合成器（64×36 RGBA 像素缓冲区，精确模拟 base 3D 帧 + overlay 2D 叠加层合成）。
  * 用于在固定确定性环境下验证：增量复用 + 局部叠加层重合成输出 与 独立全量冷重建逐位一致（SHA-256 严格相等）。
  */
-function renderDeterministicBaseFrame(film, shot, localFrame, ctx, usesGlobalTime) {
+function renderDeterministicBaseFrame(film, shot, localFrame, ctx) {
   const buf = Buffer.allocUnsafe(64 * 36 * 4);
-  const globalFrame = shot.in + localFrame;
-  const t = globalFrame / film.output.fps;
-  const camX = usesGlobalTime ? Math.sin(t * 0.22) * 2.2 : Math.sin((localFrame / Math.max(1, shot.out - shot.in)) * Math.PI);
+  // 时钟域取自真实源码审计（resolveShotDependencies）。全局时钟：时钟帧跟着全局位置走；镜头时钟：镜头内帧 + 固定原点，原点等于入点时与全局口径逐位相同；
+  // 不读时钟的纯 progress 镜头：按镜头内归一化进度
+  const clock = resolveShotDependencies(film, shot.id, ctx).clock;
+  const t = (clock === 'local' ? localFrame + shot.clockOriginFrame : shot.in + localFrame) / film.output.fps;
+  const camX = clock === 'local' && shot.clockOriginFrame === undefined ? Math.sin((localFrame / Math.max(1, shot.out - shot.in)) * Math.PI) : Math.sin(t * 0.22) * 2.2;
   const priorStateDigest = oraclePriorStateDigest(film, shot.id, ctx);
   const seedStr = stableStringify({
     shotId: shot.id,
@@ -152,62 +154,41 @@ function compositeOverlay(baseBuf, film, shot, ctx) {
 
 /**
  * 加载 4 类真实作品，并为其标注可验证的依赖声明（不改动任何作品艺术视觉语义）：
- * 1. wonderx（10 镜 7,776 帧：全局 t 交互舞台，A05 读取全局 t，HUD 叠加层隔离）
- * 2. wonderx-m0（10 镜 8,640 帧：局部时钟舞台 + 独立 2D 文字叠加层）
- * 3. beiming-10s（3 镜 240 帧：叙事短片，镜头独立局部时钟）
- * 4. calibration-ring（1 镜 168 帧：物理/产品量测单镜，叠加层隔离）
+ * 1. wonderx（10 镜 7,776 帧：交互舞台，已迁到镜头时钟 clockT，HUD 叠加层隔离）
+ * 2. wonderx-m0（12 镜 8,640 帧：局部 progress 舞台 + 独立 2D 文字叠加层）
+ * 3. beiming-10s（3 镜 240 帧：叙事短片，源码在只读目录、读全局时间）
+ * 4. calibration-ring（1 镜 168 帧：物理/产品量测单镜，没有 module）
+ * options.wonderxMigrated === false 回放迁移前的 wonderx（没声明局部时钟与原点，页面把全局 t 交给场景）；
  */
-function loadRealFilms() {
-  const act05Src = readText('films/wonderx/scenes/act05_tsunami.js');
+function loadRealFilms(options = {}) {
   const wonderx = readJson('films/wonderx/film.json');
   const wonderxM0 = readJson('films/wonderx-m0/film.json');
   const beiming10s = readJson('films/beiming-10s/film.json');
   const calibRing = readJson('films/calibration-ring/film.json');
 
-  // 为 C 组显式声明真实依赖契约（符合各片真实代码语义：wonderx 读全局 t，其余三片局部时钟/叠加层隔离）
+  // 真实源码：与渲染链同一份 collectShotSources（镜头 module + 一层 import），时钟域交给源码审计判定
+  const realSources = (rel, raw) => { const dir = path.join(ROOT, rel); return collectShotSources({ film: { dir, pageDir: dir, raw } }); };
+  // 为 C 组补上依赖声明（随机流 / 音频 / 全局参数 / 叠加层隔离 / 共享资产）；wonderx 的 clock、randomStream、clockOriginFrame 只认 film.json 里写的
   const prepareForC = (raw, mode) => {
     const f = clone(raw);
     f.globalParams = { exposure: 1.0, palette: f.style?.id ?? 'default' };
     f.seed = 2026;
     for (const s of f.shots) {
       if (mode === 'wonderx') {
-        // WonderX main.js:279 & :305 传全局 t，A05 明确读取全局 t；2D HUD 叠加层隔离
-        s.dependencies = {
-          clock: 'global',
-          randomStream: 'global',
-          audio: true,
-          globalParams: true,
-          overlayIsolated: true,
-          sharedAssets: ['model:compute-core@v1', 'font:wx-display@v1'],
-        };
+        // WonderX 已迁到镜头时钟（film.json 声明 clock: local + clockOriginFrame，源码过 proveShotLocalClock）；2D HUD 叠加层隔离
+        if (options.wonderxMigrated === false) {
+          // 迁移前回放：当时 wonderx 没有声明局部时钟、固定原点与局部随机流
+          s.dependencies = {};
+          delete s.clockOriginFrame;
+        }
+        s.dependencies = { ...s.dependencies, audio: true, globalParams: true, overlayIsolated: true, sharedAssets: ['model:compute-core@v1', 'font:wx-display@v1'] };
       } else if (mode === 'wonderx-m0') {
         // WonderX M0 world.update 仅用局部 progress，2D overlay 独立绘制
-        s.dependencies = {
-          clock: 'local',
-          randomStream: 'local',
-          audio: true,
-          globalParams: true,
-          overlayIsolated: true,
-          sharedAssets: ['plate:paper', 'font:wx-text@v1'],
-        };
+        s.dependencies = { ...s.dependencies, randomStream: 'local', audio: true, globalParams: true, overlayIsolated: true, sharedAssets: ['plate:paper', 'font:wx-text@v1'] };
       } else if (mode === 'beiming-10s') {
-        s.dependencies = {
-          clock: 'local',
-          randomStream: 'local',
-          audio: true,
-          globalParams: true,
-          overlayIsolated: true,
-          sharedAssets: f.assets ?? ['model:kun@v1'],
-        };
+        s.dependencies = { ...s.dependencies, randomStream: 'local', audio: true, globalParams: true, overlayIsolated: true, sharedAssets: f.assets ?? ['model:kun@v1'] };
       } else {
-        s.dependencies = {
-          clock: 'local',
-          randomStream: 'local',
-          audio: true,
-          globalParams: true,
-          overlayIsolated: true,
-          sharedAssets: ['mesh:calibration-ring@v1'],
-        };
+        s.dependencies = { ...s.dependencies, randomStream: 'local', audio: true, globalParams: true, overlayIsolated: true, sharedAssets: ['mesh:calibration-ring@v1'] };
       }
     }
     return f;
@@ -219,12 +200,11 @@ function loadRealFilms() {
       category: 'interactive-keynote',
       film: prepareForC(wonderx, 'wonderx'),
       baseCtx: {
-        shotSources: { A05: act05Src },
+        shotSources: realSources('films/wonderx', wonderx),
         assetHashes: { 'model:compute-core@v1': 'h-core-v1', 'font:wx-display@v1': 'h-font-v1' },
         audioDigest: 'audio-wx-v1',
         fontsDigest: 'fonts-wx-v1',
       },
-      usesGlobalTime: () => true,
       // 校准单帧渲染耗时（秒/帧，WebGL/WebGPU 1080p 中等复杂度单卡口径）
       gpuSecPerFrame: 0.045,
       overlaySecPerFrame: 0.0004,
@@ -235,11 +215,11 @@ function loadRealFilms() {
       category: 'product-stage',
       film: prepareForC(wonderxM0, 'wonderx-m0'),
       baseCtx: {
+        shotSources: realSources('films/wonderx-m0', wonderxM0),
         assetHashes: { 'plate:paper': 'h-paper-v1', 'font:wx-text@v1': 'h-m0-font-v1' },
         audioDigest: 'audio-m0-v1',
         fontsDigest: 'fonts-m0-v1',
       },
-      usesGlobalTime: () => false,
       gpuSecPerFrame: 0.040,
       overlaySecPerFrame: 0.0004,
       costUsdPerGpuSec: 0.0006,
@@ -249,11 +229,11 @@ function loadRealFilms() {
       category: 'short-film',
       film: prepareForC(beiming10s, 'beiming-10s'),
       baseCtx: {
+        shotSources: realSources('films/beiming-10s', beiming10s),
         assetHashes: { 'model:kun@v1': 'h-kun-v1', 'character:girl@v1': 'h-girl-v1' },
         audioDigest: 'audio-bm-v1',
         fontsDigest: 'fonts-bm-v1',
       },
-      usesGlobalTime: () => false,
       gpuSecPerFrame: 0.065,
       overlaySecPerFrame: 0.0005,
       costUsdPerGpuSec: 0.0006,
@@ -263,11 +243,11 @@ function loadRealFilms() {
       category: 'physical-product',
       film: prepareForC(calibRing, 'calibration-ring'),
       baseCtx: {
+        shotSources: realSources('films/calibration-ring', calibRing),
         assetHashes: { 'mesh:calibration-ring@v1': 'h-ring-v1' },
         audioDigest: 'audio-cr-v1',
         fontsDigest: 'fonts-cr-v1',
       },
-      usesGlobalTime: () => false,
       gpuSecPerFrame: 0.030,
       overlaySecPerFrame: 0.0003,
       costUsdPerGpuSec: 0.0006,
@@ -308,9 +288,9 @@ function build30Edits() {
     { id: 'E21', filmId: 'beiming-10s', type: 'global_exposure', desc: '北冥 10s 全局曝光微调', apply: (f, c) => { f.globalParams.exposure = 0.92; return [f, c]; } },
 
     // 5. 首镜延长 12 帧 ripple retime（3 个，含 WonderX A05 真雷用例）
-    { id: 'E22', filmId: 'wonderx', type: 'ripple_12f', desc: 'WonderX 首镜 A01 ripple +12f（A05 读全局 t）', apply: (f, c) => [retimeShot(f, 'A01', { out: f.shots[0].out + 12 }, { mode: 'ripple' }).film, c] },
-    { id: 'E23', filmId: 'wonderx-m0', type: 'ripple_12f', desc: 'WonderX M0 首镜 A01 ripple +12f（纯局部时钟安全平移复用）', apply: (f, c) => [retimeShot(f, 'A01', { out: f.shots[0].out + 12 }, { mode: 'ripple' }).film, c] },
-    { id: 'E24', filmId: 'beiming-10s', type: 'ripple_12f', desc: '北冥 10s 首镜 A ripple +12f（纯局部时钟安全平移复用）', apply: (f, c) => [retimeShot(f, 'A', { out: f.shots[0].out + 12 }, { mode: 'ripple' }).film, c] },
+    { id: 'E22', filmId: 'wonderx', type: 'ripple_12f', desc: 'WonderX 首镜 A01 ripple +12f（10 镜已迁镜头时钟，下游 9 镜复用）', apply: (f, c) => [retimeShot(f, 'A01', { out: f.shots[0].out + 12 }, { mode: 'ripple' }).film, c] },
+    { id: 'E23', filmId: 'wonderx-m0', type: 'ripple_12f', desc: 'WonderX M0 首镜 A01 ripple +12f（update 第 2 位是局部 progress，审计器按 Fail-Closed 当全局时间，全片重渲）', apply: (f, c) => [retimeShot(f, 'A01', { out: f.shots[0].out + 12 }, { mode: 'ripple' }).film, c] },
+    { id: 'E24', filmId: 'beiming-10s', type: 'ripple_12f', desc: '北冥 10s 首镜 A ripple +12f（源码只读且读全局时间，全片重渲）', apply: (f, c) => [retimeShot(f, 'A', { out: f.shots[0].out + 12 }, { mode: 'ripple' }).film, c] },
 
     // 6. 粒子初态 / 前序状态变更（2 个；依赖声明置于 beforeFilm 与 afterFilm 两侧，验证上游改动强制级联失效）
     {
@@ -346,13 +326,7 @@ function build30Edits() {
   ];
 }
 
-export function runBenchmark(options = {}) {
-  const outDir = options.outDir ? path.resolve(options.outDir) : HERE;
-  const silent = options.silent === true;
-  const planner = typeof options.planner === 'function' ? options.planner : planIncrementalInvalidation;
-  const films = loadRealFilms();
-  const edits = Array.isArray(options.edits) ? options.edits : build30Edits();
-  const provenance = readGitProvenance();
+function measure(films, edits, planner) {
   const editResults = [];
 
   let totalHardConstraintDiffs = 0;
@@ -377,7 +351,7 @@ export function runBenchmark(options = {}) {
     const cachedBaseFrames = new Map();
     for (const s of beforeFilm.shots) {
       const midLocal = Math.floor((s.out - s.in) / 2);
-      cachedBaseFrames.set(s.id, renderDeterministicBaseFrame(beforeFilm, s, midLocal, beforeCtx, entry.usesGlobalTime(s)));
+      cachedBaseFrames.set(s.id, renderDeterministicBaseFrame(beforeFilm, s, midLocal, beforeCtx));
     }
 
     // 5 轮配对测量：测量真实依赖分析开销 + 叠加层重合成真实墙钟延迟
@@ -413,7 +387,7 @@ export function runBenchmark(options = {}) {
     for (const d of finalPlan.details) {
       const sAfter = afterFilm.shots.find(x => x.id === d.id);
       const midLocal = Math.floor((sAfter.out - sAfter.in) / 2);
-      const fullBase = renderDeterministicBaseFrame(afterFilm, sAfter, midLocal, afterCtx, entry.usesGlobalTime(sAfter));
+      const fullBase = renderDeterministicBaseFrame(afterFilm, sAfter, midLocal, afterCtx);
       const fullFinalHash = sha256(compositeOverlay(fullBase, afterFilm, sAfter, afterCtx));
 
       let cFinalHash;
@@ -500,6 +474,32 @@ export function runBenchmark(options = {}) {
       },
     });
   }
+  return { editResults, counts: { totalHardConstraintDiffs, totalBitExactChecks, totalBitExactMatches, groupCSilentDirtyHits, legacyUnsafeSilentDirtyHits, localTextReviewMsAll } };
+}
+
+const headline = ({ editResults, counts }) => {
+  const sum = xs => xs.reduce((a, x) => a + x.gpuSec.A, 0) / (xs.reduce((a, x) => a + x.gpuSec.C, 0) || 1);
+  const perFilm = [...new Set(editResults.map(e => e.filmId))].map(fid => sum(editResults.filter(e => e.filmId === fid)));
+  return { equalFilm_C_vs_A: +(perFilm.reduce((a, b) => a + b, 0) / (perFilm.length || 1)).toFixed(3), gpuWeighted_C_vs_A: +sum(editResults).toFixed(3), dirtyCacheHits: counts.groupCSilentDirtyHits, bitExact: `${counts.totalBitExactMatches}/${counts.totalBitExactChecks}` };
+};
+const shotCounts = x => `整镜重渲 ${x.fullRebuild} / 仅叠加 ${x.overlayOnly} / 复用 ${x.reused}`;
+const ROW_LABEL = { pr424InjectedDeclarations: '① PR #424 历史注入口径', preMigrationRealAudit: '② 真实审计口径 · 迁移前', postMigrationRealAudit: '③ 真实审计口径 · 本 PR 迁移后' };
+const PR424_INJECTED = { gitHead: 'e6258a48b44fed5438dc699a8199e99b01c6cabe', equalFilm_C_vs_A: 2.702, gpuWeighted_C_vs_A: 3.394, dirtyCacheHits: 0, bitExact: '240/240' };
+
+export function runBenchmark(options = {}) {
+  const outDir = options.outDir ? path.resolve(options.outDir) : HERE;
+  const silent = options.silent === true;
+  const planner = typeof options.planner === 'function' ? options.planner : planIncrementalInvalidation;
+  const edits = Array.isArray(options.edits) ? options.edits : build30Edits();
+  const provenance = readGitProvenance();
+  const post = measure(loadRealFilms(), edits, planner);
+  const pre = measure(loadRealFilms({ wonderxMigrated: false }), edits, planner);
+  const { editResults, counts: { totalHardConstraintDiffs, totalBitExactChecks, totalBitExactMatches, groupCSilentDirtyHits, legacyUnsafeSilentDirtyHits, localTextReviewMsAll } } = post;
+  const wxPost = loadRealFilms().wonderx, wxPre = loadRealFilms({ wonderxMigrated: false }).wonderx;
+  // 迁移零视觉：wonderx 每镜中间帧在镜头时钟下与迁移前的全局时钟逐位相同，不同就触发止损
+  const migrationFrames = wxPost.film.shots.length, migrationBitExact = wxPost.film.shots.filter(s => { const mid = Math.floor((s.out - s.in) / 2); return sha256(renderDeterministicBaseFrame(wxPost.film, s, mid, wxPost.baseCtx)) === sha256(renderDeterministicBaseFrame(wxPre.film, wxPre.film.shots.find(x => x.id === s.id), mid, wxPre.baseCtx)); }).length;
+  // 迁移前后两种口径都不许出现静默脏缓存命中
+  const allDirtyHits = groupCSilentDirtyHits + pre.counts.groupCSilentDirtyHits;
 
   // 四权重汇总（强制报告样本分母；空样本 fail-closed）
   const activeFilmIds = [...new Set(editResults.map(e => e.filmId))];
@@ -545,29 +545,32 @@ export function runBenchmark(options = {}) {
     nonEmptySample: !emptySample,
     hardConstraintDiffsZero: !emptySample && totalHardConstraintDiffs === 0,
     bitExactLossless: !emptySample && totalBitExactMatches === totalBitExactChecks,
-    zeroSilentDirtyHitsC: !emptySample && groupCSilentDirtyHits === 0,
+    zeroSilentDirtyHitsC: !emptySample && allDirtyHits === 0,
     speedupVsA_ge_10x_eventMean: !emptySample && w2_mean_vs_A >= 10,
     speedupVsA_ge_10x_gpuWeighted: !emptySample && w3_vs_A >= 10,
     speedupVsB_ge_3x_eventMean: !emptySample && w2_mean_vs_B >= 3,
     speedupVsB_ge_3x_gpuWeighted: !emptySample && w3_vs_B >= 3,
     localTextP95_le_2s: !emptySample && localTextP95Ms <= 2000,
     stopLoss_emptySample: emptySample,
-    stopLoss_anyDirtyHit: groupCSilentDirtyHits > 0,
+    stopLoss_anyDirtyHit: allDirtyHits > 0,
     stopLoss_vsB_lt_1_5x_gpuWeighted: !emptySample && w3_vs_B < 1.5,
     stopLoss_maintOverhead_gt_30pct: !emptySample && maintOverheadRatio > 0.30,
   };
 
   const stopLossReasons = [];
   if (gates.stopLoss_emptySample) stopLossReasons.push(`样本为空（edits=${edits.length}, checks=${totalBitExactChecks}）`);
-  if (gates.stopLoss_anyDirtyHit) stopLossReasons.push(`存在静默脏缓存错误复用（${groupCSilentDirtyHits} 次）`);
+  if (gates.stopLoss_anyDirtyHit) stopLossReasons.push(`存在静默脏缓存错误复用（迁移前后两种口径合计 ${allDirtyHits} 次）`);
+  if (migrationBitExact !== migrationFrames) stopLossReasons.push(`wonderx 镜头时钟迁移改了画面（逐位一致 ${migrationBitExact}/${migrationFrames}）`);
   if (gates.stopLoss_vsB_lt_1_5x_gpuWeighted) stopLossReasons.push(`GPU 秒加权相对 B = ${w3_vs_B.toFixed(3)}× < 1.5×`);
   if (gates.stopLoss_maintOverhead_gt_30pct) stopLossReasons.push(`缓存维护开销占节省计算 ${(maintOverheadRatio * 100).toFixed(2)}% > 30%`);
 
+  const corePassAll = gates.hardConstraintDiffsZero && gates.bitExactLossless && gates.zeroSilentDirtyHitsC && migrationBitExact === migrationFrames
+    && gates.localTextP95_le_2s && gates.speedupVsA_ge_10x_eventMean && gates.speedupVsA_ge_10x_gpuWeighted && gates.speedupVsB_ge_3x_eventMean && gates.speedupVsB_ge_3x_gpuWeighted;
   const stopLossTriggered = stopLossReasons.length > 0;
   let overallVerdict = 'PASS';
   if (stopLossTriggered) {
     overallVerdict = 'STOP_LOSS_TRIGGERED';
-  } else if (!gates.speedupVsA_ge_10x_gpuWeighted || !gates.speedupVsB_ge_3x_gpuWeighted) {
+  } else if (!corePassAll) {
     overallVerdict = 'PARTIAL_PASS_NEEDS_LOCAL_CLOCK_MIGRATION';
   }
   const ok = !stopLossTriggered;
@@ -604,6 +607,12 @@ export function runBenchmark(options = {}) {
       perGpuSecond: { denominator: `${sumGpuA.toFixed(2)}s baseline GPU-sec`, sumGpuA: +sumGpuA.toFixed(2), sumGpuB: +sumGpuB.toFixed(2), sumGpuC: +sumGpuC.toFixed(2), C_vs_A: +w3_vs_A.toFixed(3), C_vs_B: +w3_vs_B.toFixed(3) },
       perDeliveryCost: { denominator: `$${sumCostA.toFixed(4)} baseline USD`, sumCostA: +sumCostA.toFixed(4), sumCostB: +sumCostB.toFixed(4), sumCostC: +sumCostC.toFixed(4), C_vs_A: +w4_vs_A.toFixed(3), C_vs_B: +w4_vs_B.toFixed(3) },
     },
+    clockAudit: {
+      wonderxClockMigrationBitExact: `${migrationBitExact}/${migrationFrames}`,
+      baselines: { pr424InjectedDeclarations: PR424_INJECTED, preMigrationRealAudit: headline(pre), postMigrationRealAudit: headline(post) },
+      migrationEffects: edits.map((ed, i) => ({ id: ed.id, filmId: ed.filmId, type: ed.type, desc: ed.desc, pre: pre.editResults[i].shots, post: post.editResults[i].shots }))
+        .filter(x => x.pre.fullRebuild !== x.post.fullRebuild),
+    },
     gates,
     stopLossTriggered,
     stopLossReasons,
@@ -614,8 +623,6 @@ export function runBenchmark(options = {}) {
   fs.mkdirSync(outDir, { recursive: true });
   fs.writeFileSync(path.join(outDir, 'results.json'), `${JSON.stringify(summary, null, 2)}\n`, 'utf8');
 
-  const corePassAll = gates.hardConstraintDiffsZero && gates.bitExactLossless && gates.zeroSilentDirtyHitsC
-    && gates.localTextP95_le_2s && gates.speedupVsA_ge_10x_eventMean && gates.speedupVsB_ge_3x_eventMean;
   const stopLossLine = stopLossTriggered
     ? `- **止损线核查**：**已触发止损线（FAILED, exitCode=${exitCode}）** — ${stopLossReasons.join('；')}。`
     : `- **止损线核查**：未触发任何止损线（0 次错误复用；GPU 秒加权相对 B = ${w3_vs_B.toFixed(3)}× ≥ 1.5×；缓存维护开销 = ${summary.correctness.cacheMaintenanceOverheadPctOfSavedCompute}% ≪ 30%）。`;
@@ -624,7 +631,7 @@ export function runBenchmark(options = {}) {
     : `  - 核心通过线存在未达标项：硬约束差异 = ${totalHardConstraintDiffs}、无损帧逐位一致 = ${totalBitExactMatches}/${totalBitExactChecks}、局部文字 P95（64×36 合成缓冲基准）= ${localTextP95Ms.toFixed(3)} ms、事件均值 C vs A = ${w2_mean_vs_A.toFixed(2)}×、C vs B = ${w2_mean_vs_B.toFixed(2)}×。`;
   const ceilingLine = stopLossTriggered
     ? `  - **结论**：因触发止损线（\`${overallVerdict}\`），本次基准不放行（\`ok=false\`，\`exitCode=${exitCode}\`）。`
-    : `  - **诚实暴露天花板**：按 GPU 秒 / 交付成本加权（口径 ③④），C vs B = **${w3_vs_B.toFixed(3)}×**（${gates.speedupVsB_ge_3x_gpuWeighted ? '已达 ≥3× 通过线' : '低于 3× 通过线'}），C vs A = **${w3_vs_A.toFixed(3)}×**（${gates.speedupVsA_ge_10x_gpuWeighted ? '已达 ≥10× 通过线' : '尚未达到 10×，位于通过线与止损线之间'}）。根因完全透明：全局曝光（E19–E21）、共享资产变更（E27–E28）、音频包络变更（E29–E30）以及 \`wonderx\` 全片读取全局时间 \`t\` 导致 E22 ripple +12f 必须保守全量重渲（占总 GPU 秒权重的大头）。这恰恰印证了红队审计的判断——**保守正确性优先，下一步唯有把 \`wonderx\` 场景从全局 \`t\` 迁移到显式局部时钟并拆分全局参数/资产粒度，才能在 GPU 秒加权口径进一步逼近 10×**。`;
+    : `  - **诚实暴露天花板**：按 GPU 秒 / 交付成本加权（口径 ③④），C vs B = **${w3_vs_B.toFixed(3)}×**（${gates.speedupVsB_ge_3x_gpuWeighted ? '已达 ≥3× 通过线' : '低于 3× 通过线'}），C vs A = **${w3_vs_A.toFixed(3)}×**（${gates.speedupVsA_ge_10x_gpuWeighted ? '已达 ≥10× 通过线' : '尚未达到 10×，位于通过线与止损线之间'}）。还没迁到镜头时钟的镜头，ripple 后仍全片重渲：wonderx-m0 的 update 第 2 位是局部 progress，审计器按 Fail-Closed 当作全局时间；beiming-10s 的源码在只读目录 films/beiming-10s/src/ 且确实读全局时间；calibration-ring 没有镜头 module。全局曝光（E19–E21）、共享资产（E27–E28）、音频包络（E29–E30）是真实的全局依赖，如实按全量重渲计。`;
 
   const md = [
     '# E1 预注册最小科学实验报告：增量编译正确性与四权重改稿收益基准',
@@ -669,6 +676,19 @@ export function runBenchmark(options = {}) {
     passSummaryLine,
     ceilingLine,
     '',
+    '## 四、时钟口径修正与迁移效果（三口径并列）',
+    '',
+    '- 时钟域取自真实源码审计（collectShotSources 读镜头 module 与一层 import → resolveShotDependencies），基准不再自行写入 clock 声明。① 是 PR #424 落盘的历史数字：clock 声明由基准注入、不审计源码，合成器像素由同一个开关决定；②③ 是本次同机实跑，只差 wonderx 的时钟与随机流声明。',
+    '',
+    '| 口径 | 作品等权 C vs A | GPU 秒加权 C vs A | 脏缓存命中 | 逐位一致 |',
+    '|---|---:|---:|---:|---:|',
+    ...Object.entries(summary.clockAudit.baselines).map(([k, v]) => `| ${ROW_LABEL[k]} | ${v.equalFilm_C_vs_A}× | ${v.gpuWeighted_C_vs_A}× | ${v.dirtyCacheHits} | ${v.bitExact} |`),
+    '',
+    `- wonderx 迁移零视觉：${migrationFrames} 镜中间帧在镜头时钟下与迁移前的全局时钟逐位一致 ${summary.clockAudit.wonderxClockMigrationBitExact}；动作发生变化的改稿 ${summary.clockAudit.migrationEffects.length} 条。`,
+    ...(summary.clockAudit.migrationEffects.length
+      ? ['| 改稿 | 类型 | 迁移前 | 迁移后 |', '|---|---|---|---|', ...summary.clockAudit.migrationEffects.map(x => `| ${x.id} ${x.desc} | ${x.type} | ${shotCounts(x.pre)} | ${shotCounts(x.post)} |`)]
+      : []),
+    '',
   ].join('\n');
 
   fs.writeFileSync(path.join(outDir, 'REPORT.md'), md, 'utf8');
@@ -682,6 +702,7 @@ export function runBenchmark(options = {}) {
       stopLossTriggered,
       stopLossReasons,
       correctness: summary.correctness,
+      clockAudit: summary.clockAudit,
       fourWeights: summary.fourWeights,
       gates,
     }, null, 2));
