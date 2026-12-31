@@ -505,7 +505,7 @@
     },
     "core/foundation/config.mjs": {
       "loc": 315,
-      "tokens": 3552
+      "tokens": 3515
     },
     "core/foundation/ffmpeg.mjs": {
       "loc": 52,

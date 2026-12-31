@@ -1024,10 +1024,57 @@
     {
       "name": "CARGO_TARGET_DIR",
       "group": "B 路线（北冥原生 · BNE）",
-      "purpose": "Cargo 编译缓存目录；engine/native/runtime.mjs build 未传 --target-dir 时读取，未设则落到仓库外缓存 <缓存>/beiming/r3d/target",
-      "default": "<缓存>/beiming/r3d/target",
+      "purpose": "Cargo 编译缓存目录；engine/native/r3d-target.mjs 在未传 --target-dir 且未设 BEIMING_R3D_TARGET_DIR 时读取，未设时 Linux 优先探测 /mnt/data2 共享目录，否则回退 <缓存>/beiming/r3d-target",
+      "default": "Linux 优先 /mnt/data2/r3d-target 或 /mnt/data2/beiming-render/r3d-target，否则 <缓存>/beiming/r3d-target",
       "readBy": [
-        "engine/native/runtime.mjs"
+        "engine/native/r3d-target.mjs"
+      ],
+      "external": "Cargo"
+    },
+    {
+      "name": "BEIMING_R3D_TARGET_DIR",
+      "group": "B 路线（北冥原生 · BNE）",
+      "purpose": "B 路线 r3d 构建与 cargo test 的共享 Cargo target 目录覆写（优先级高于 CARGO_TARGET_DIR，低于 --target-dir）",
+      "default": "不设（回退 CARGO_TARGET_DIR / Linux /mnt/data2 / <缓存>/beiming/r3d-target）",
+      "readBy": [
+        "engine/native/r3d-target.mjs"
+      ]
+    },
+    {
+      "name": "BEIMING_SHOWCASE_DIR",
+      "group": "B 路线（北冥原生 · BNE）",
+      "purpose": "显式指定 showcase 目录以启用 r3d-target-guard 防污染门禁校验（未设时沿 cwd 自动向上探测 beiming-showcase）",
+      "default": "不设",
+      "readBy": [
+        "engine/native/r3d-target.mjs"
+      ]
+    },
+    {
+      "name": "BEIMING_R3D_KEEP_DEBUG",
+      "group": "B 路线（北冥原生 · BNE）",
+      "purpose": "设为 1/true 时在 Linux 上保留 Cargo release debuginfo（关闭默认减重策略，便于需要线表排障时按需开启）",
+      "default": "不设（Linux 默认注入 CARGO_PROFILE_RELEASE_DEBUG=0 与 CARGO_PROFILE_RELEASE_STRIP=debuginfo）",
+      "readBy": [
+        "engine/native/r3d-target.mjs"
+      ]
+    },
+    {
+      "name": "CARGO_PROFILE_RELEASE_DEBUG",
+      "group": "B 路线（北冥原生 · BNE）",
+      "purpose": "Cargo release profile 的 debuginfo 级别覆写；未显式设置时 engine/native/r3d-target.mjs 在 Linux 默认注入 0 以减少 ext4 磁盘占用",
+      "default": "Linux 默认 0（其他平台不注入）",
+      "readBy": [
+        "engine/native/r3d-target.mjs"
+      ],
+      "external": "Cargo"
+    },
+    {
+      "name": "CARGO_PROFILE_RELEASE_STRIP",
+      "group": "B 路线（北冥原生 · BNE）",
+      "purpose": "Cargo release profile 的 strip 策略覆写；未显式设置时 engine/native/r3d-target.mjs 在 Linux 默认注入 debuginfo（不触碰 macOS 以保留 JIT entitlement）",
+      "default": "Linux 默认 debuginfo（其他平台不注入）",
+      "readBy": [
+        "engine/native/r3d-target.mjs"
       ],
       "external": "Cargo"
     },
