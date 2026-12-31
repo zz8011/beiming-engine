@@ -491,6 +491,7 @@
     "engine/pathtrace/runtime.mjs",
     "engine/pathtrace/title.mjs",
     "engine/production/README.md",
+    "engine/production/asymmetric-assembler.mjs",
     "engine/production/brief.js",
     "engine/production/cli.js",
     "engine/production/determinism-scan.mjs",
