@@ -10,7 +10,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
-const KEEP = 2;
+export const KEEP = 2;   // 每步只留最近这么多份；film prune 清缓存按同一个数（frames 逐帧缓存留 KEEP + 1 份，见 frameCacheDir）
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 const HASH_CHUNK_BYTES = 1024 * 1024;
 

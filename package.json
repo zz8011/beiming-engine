@@ -780,6 +780,7 @@
     "tools/film/commands/new.mjs",
     "tools/film/commands/paint.mjs",
     "tools/film/commands/plan.mjs",
+    "tools/film/commands/prune.mjs",
     "tools/film/commands/qa.mjs",
     "tools/film/commands/review.mjs",
     "tools/film/commands/stats.mjs",
