@@ -302,7 +302,7 @@ export function routeChanges(blocking, { gitNull = false, tiaGraph = null } = {}
   let usedFileTia = false;
   for (const raw of blocking) {
     const p = normalizeRepoPath(raw, { gitNull });
-    const area = p && ROUTABLE_AREAS.find(a => p.startsWith(a));
+    const area = p && ROUTABLE_AREAS.find(a => (a.endsWith('/') ? p.startsWith(a) : p === a));
     if (p && DISCOVERED_TEST_RE.test(p)) {
       if (TEST_ALWAYS_FULL_RE.test(p) || TESTS_READ_BY_OTHERS.includes(p)) return null;
       domains.add(domainOf(p));

@@ -122,6 +122,29 @@ test('精确命中：可分流区域（含 golden/smoke 闭包门控）与「只
   assert.equal(bMix.route.needSmoke, true);
   assert.ok(!bMix.plan.render.some(l => l.part === 'golden'));
   assert.ok(bMix.plan.render.some(l => l.part === 'smoke'));
+
+  // 仅改 tools/compliance/allowlist.json：命中 comp 路由、跳过 golden/smoke 与 env-smoke；
+  // 改 tools/compliance/lib/reuse.mjs 或同目录其他 .json 仍 Fail-Closed 全量；
+  // 与 engine/render/lib/page-qa.mjs 同改时仍保留 run_env_smoke=true（触发 Windows c-final 冒烟）
+  const allowOnly = classifyCiPaths(['tools/compliance/allowlist.json'], { gitNull: true });
+  assert.equal(allowOnly.plan.full, false);
+  assert.ok(allowOnly.route.domains.includes('comp'));
+  assert.ok(allowOnly.plan.unit.some(l => l.part === 'tests-rest-c'));
+  assert.ok(allowOnly.plan.render.some(l => l.part === 'tests-rest-b'));
+  assert.ok(allowOnly.plan.windows.some(l => l.part === 'tests-core-media-a'));
+  assert.equal(allowOnly.plan.need_golden, false);
+  assert.equal(allowOnly.plan.need_smoke, false);
+  assert.equal(allowOnly.run_env_smoke, false);
+  for (const fc of ['tools/compliance/lib/reuse.mjs', 'tools/compliance/other.json']) {
+    const r = classifyCiPaths([fc], { gitNull: true });
+    assert.equal(r.route, null, `${fc} 必须保住 Fail-Closed 边界`);
+    assert.equal(r.plan.full, true, `${fc} 必须全量`);
+    assert.equal(r.run_env_smoke, true, `${fc} 必须保留 env-smoke`);
+  }
+  const withPageQa = classifyCiPaths(['tools/compliance/allowlist.json', 'engine/render/lib/page-qa.mjs'], { gitNull: true });
+  assert.equal(withPageQa.route, null);
+  assert.equal(withPageQa.plan.full, true);
+  assert.equal(withPageQa.run_env_smoke, true);
 });
 
 test('新架构稳定目录精确分流（目录级与 --tia 文件级）：core/* 与 packages/audio 零漏域、跳过 golden/smoke、run_rust=false，并打印真实矩阵路数', () => {
