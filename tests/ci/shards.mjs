@@ -432,6 +432,8 @@ export const ROUTABLE = {
   'routes/d-pathtrace/': { domains: [...ROUTE_COMMON_DOMAINS, 'golden', 'pathtrace'].sort(), halves: ['b', 'c'], golden: false, smoke: true },
   '.claude/skills/': { domains: ['agent-layer'], fileRe: /\.md$/i, golden: false, smoke: true },
   'tools/repo-check/rules/agent/': { domains: ['agent-layer', 'c-style', 'env', 'golden', 'governance', 'native', 'production', 'style'], golden: false, smoke: false },
+  // 仅精确放行合规豁免白名单（不放行 tools/compliance/lib/reuse.mjs 或其他 .json）：全套 comp / check 与所有引用它的测试域照常运行，跳过无关 env-smoke / golden / smoke。
+  'tools/compliance/allowlist.json': { domains: ['agent-layer', 'ci', 'cli', 'comp', 'env', 'qa', 'tools'], fileRe: /^tools\/compliance\/allowlist\.json$/, golden: false, smoke: false },
 };
 
 // 测试域（domains）与 beiming 分片（halves：null = 两片都跑）→ 某个矩阵要跑的路：认领了这些域的每一片；有域没有任何一片认领、也不在兜底片的

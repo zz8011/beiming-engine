@@ -93,17 +93,6 @@
       "added": "2026-11-10"
     },
     {
-      "rule": "comp.aigc",
-      "path": "site/index.html",
-      "match": "手绘底板",
-      "kind": "pending",
-      "reason": "审计 COMP-04：作品站「景」一步写「手绘底板分层摆进三维空间」（图片 alt 也写「手绘的黄昏天空」）；建议改为「绘画底板（AI 生成后整理）分层摆进三维空间」，改后跑 tools/site-qa.mjs",
-      "owner": "site-session",
-      "added": "2026-11-10",
-      "expires": "2026-12-31",
-      "ref": "P01 汇报 cross_package_requests：作品站 site/index.html"
-    },
-    {
       "rule": "comp.fsl-boundary",
       "path": "tests/cli/registry.test.mjs",
       "match": "1.1-ALv2",
