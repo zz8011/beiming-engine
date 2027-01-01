@@ -1,3 +1,0 @@
-- 镜头时钟：镜头可写 `clockOriginFrame`（非负整数帧）声明固定的时钟原点，页面经 `pageTiming(json).at(t).clockT` 取镜头时钟秒交给场景的 `update`。配合 `dependencies.clock: "local"` 与源码审计（`proveShotLocalClock`），`update` 读了时钟形参的镜头只有声明了原点、且证明成立才算局部时钟：页面入口把 `clockT` 交给 `update`，时钟实参以外的实参不含页面时间名，页面时间名（`timing.at(…)` 的入参，必须是一个纯标识符）在页面入口里只能交给 `timing.at` 或当函数形参；前面的镜头改长度、增删镜头，本镜的画面与缓存键都不再跟着变（`retime` 的 ripple 不动原点，roll 让贴切点的原点跟切点走）。
-- `films/wonderx` 十个镜头迁到镜头时钟：`main.js` 把 `clockT` 交给场景、后处理与 HUD，`film.json` 声明 `clock: "local"`、`randomStream: "local"`（各镜是固定种子的 `createRng`）与等于入点的 `clockOriginFrame`。当前时间轴下画面逐位不变；首镜 ripple 后下游九镜的增量摘要不变。
-- E1 基准改按真实源码审计口径（`collectShotSources` 读真实源码，交给 `resolveShotDependencies` 判时钟域），`REPORT.md` 并列 PR #424 的注入声明口径、迁移前与迁移后的实测。

@@ -1,1 +1,0 @@
-- 修复 `tests/production/incremental-cache.test.mjs` 在 Node 22 `node --test` 子进程 V8 序列化通道下因测试内直接 `console.log` 写 `stdout` 及 `spawnSync` 继承 `NODE_TEST_CONTEXT` / `NODE_TEST_IPC` 触发 `#processRawBuffer` 反序列化崩溃的问题：全部 11 处测试日志改走 `t.diagnostic(...)` 并为子进程显式剥离 `NODE_TEST_CONTEXT` 与 `NODE_TEST_IPC`，对作品画面无影响。
