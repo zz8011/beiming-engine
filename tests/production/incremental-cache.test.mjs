@@ -12,6 +12,7 @@ import { sha256Hex } from '../../engine/core/hash.js';
 import {
   SHOT_SOURCE_FILE_MARK,
   auditShotSourceClock,
+  classifyImportSpec,
   proveShotLocalClock,
 } from '../../engine/production/shot-clock-audit.mjs';
 import {
@@ -1095,10 +1096,10 @@ test('负测 23（必红）：render / update / import 内读取 frameCount / to
     assert.deepEqual(plan.reusedShots, [], `${name}：ripple 后不得复用`);
     assert.deepEqual(plan.fullRebuildShots, ['S1', 'S2'], `${name}：S2 必须整镜重渲`);
   }
-  // 对照：render 之外的播放器/导出读取（未流入 render/update）与配对时长差 shot.out - shot.in 照常放行
+  // 对照：页面契约 DUR 导出、无头守卫保护的交互回调里的 film 读与配对时长差 shot.out - shot.in 照常放行
   const safePage = withEntry(
     e => e.replace('const timing = pageTiming(film);', 'const timing = pageTiming(film);\nconst shotSpec = new Map(film.shots.map(s => [s.id, s]));')
-      + '\nObject.assign(window, { DUR: film.output.frameCount / timing.fps });\nfunction onScrub() { const totalFrames = film.output?.frameCount ?? 0; return totalFrames; }',
+      + '\nlet onScrub = null;\nObject.assign(window, { DUR: film.output.frameCount / timing.fps });\nconst interactive = !window.__RENDER;\nif (interactive) { onScrub = () => film.output?.frameCount ?? 0; }',
     'activeAct.update(progress, clockT, pointer)',
     '',
     '',
@@ -2945,4 +2946,192 @@ test('负测 39（必红）：计算属性取窗、敏感根方法调用返回�
   } finally {
     await fsRetryRm(tmp, { recursive: true, force: true });
   }
+});
+
+// ───────────── 整树读禁令：入口任意位置的非白名单 film 读一律拒证，不靠调用图追不追得到 ─────────────
+const clockPage = ({ top = '', call = 'activeAct.update(progress, clockT)', progress = 'const progress = clamp(localFrame / Math.max(1, 24), 0, 1);', scene = '' } = {}) => {
+  const p = proofPage(call, '', scene, progress);
+  if (top) p.entry = p.entry.replace('const timing = pageTiming(film);', `const timing = pageTiming(film);\n${top}`);
+  return p;
+};
+const rejectAll = (title, pages) => {
+  const rippled = retimeShot(proofFilm(), 'S1', { out: 60 }, { mode: 'ripple' }).film;
+  for (const [name, source] of pages) {
+    const proof = proveShotLocalClock(source);
+    assert.equal(proof.proven, false, `${name}：证明必须不成立`);
+    const ctx = { shotSources: { S2: source } };
+    assert.equal(resolveShotDependencies(proofFilm(), 'S2', ctx).clock, 'global', `${name}：镜头必须保持 global`);
+    assert.deepEqual(planIncrementalInvalidation(proofFilm(), rippled, ctx, ctx).reusedShots, [], `${name}：ripple 后不得复用`);
+  }
+  assert.ok(pages.length > 0);
+  console.log(`整树读禁令负样本 ${title}：${pages.length}/${pages.length} 拒证且 ripple 后零复用`);
+};
+const proveAll = (title, pages) => {
+  for (const [name, source] of pages) assert.equal(proveShotLocalClock(source).proven, true, `${name}：${JSON.stringify(proveShotLocalClock(source).reasons)}`);
+  assert.ok(pages.length > 0);
+  console.log(`整树读禁令正对照 ${title}：${pages.length}/${pages.length} 证明成立`);
+};
+
+test('时间入口里的 arguments 一律拒证（嵌套箭头继承、解构、Array.from、转手都算），嵌套非箭头函数自带的 arguments 不受影响', () => {
+  rejectAll('arguments', [
+    ['arguments[0] 直接传给 update', proofPage('activeAct.update(progress, clockT, arguments[0])')],
+    ['嵌套箭头里读 arguments', proofPage('activeAct.update(progress, clockT, [1].map(() => arguments[0])[0])')],
+    ['const [g] = arguments 解构', proofPage('const [g] = arguments;\n  activeAct.update(progress, clockT, g)')],
+    ['Array.from(arguments)', proofPage('activeAct.update(progress, clockT, Array.from(arguments)[0])')],
+    ['把 arguments 整个转手给全局', proofPage('activeAct.update(progress, clockT, globalThis.a = arguments)')],
+    ['嵌套箭头经 helper 间接读取', proofPage('const g = [1].map(x => pick(arguments, 0));\n  activeAct.update(progress, clockT, g[0])', '', 'function pick(a, i) { return a[i]; }')],
+  ]);
+  proveAll('arguments', [
+    ['嵌套非箭头函数自带 arguments', proofPage('const g = [1].map(function (x) { return arguments[0] + x; });\n  activeAct.update(progress, clockT, g[0])')],
+    ['箭头时间入口之外的普通函数读 arguments', withEntry(e => e.replace('function render(t, input = {}) {', 'const render = (t, input = {}) => {\nfunction other() { return arguments[0]; }'), 'activeAct.update(progress, clockT, other(1))')],
+  ]);
+});
+
+test('顶层 DOM / Canvas 副作用、控制流条件与 exotic callee 调用的辅助函数读 film：整树拒证，ripple 后不得复用', () => {
+  const readBack = key => `const total = Number(document.querySelector('#label').${key});\n  const progress = clamp(localFrame / Math.max(1, total), 0, 1);`;
+  const modeProgress = 'const progress = clamp(localFrame / Math.max(1, 24), 0, 1) + mode;';
+  const boxProgress = 'const progress = clamp(localFrame / Math.max(1, box.v), 0, 1);';
+  const boxCall = call => clockPage({ top: `const box = {};\nfunction fill(b) { b.v = film.output.frameCount; }\n${call[1]}`, call: `${call[0]}\n  activeAct.update(progress, clockT)`, progress: boxProgress });
+  rejectAll('顶层副作用与隐式控制流', [
+    ['顶层 dataset 写入、render 重新查询读回', clockPage({ top: "const label = document.querySelector('#label');\nlabel.dataset.total = film.output.frameCount;", progress: readBack('dataset.total') })],
+    ['顶层 setAttribute、render getAttribute 读回', clockPage({ top: "const label = document.querySelector('#label');\nlabel.setAttribute('data-total', String(film.output.frameCount));", progress: "const total = Number(document.querySelector('#label').getAttribute('data-total'));\n  const progress = clamp(localFrame / Math.max(1, total), 0, 1);" })],
+    ['顶层 textContent、render 读回', clockPage({ top: "const label = document.querySelector('#label');\nlabel.textContent = String(film.shots.length);", progress: readBack('textContent') })],
+    ['顶层 Canvas fillRect、render getImageData 读回', clockPage({ top: "const px = document.createElement('canvas').getContext('2d');\npx.fillStyle = `rgb(${film.shots.length},0,0)`;\npx.fillRect(0, 0, 1, 1);", progress: 'const r = px.getImageData(0, 0, 1, 1).data[0];\n  const progress = clamp(localFrame / Math.max(1, r), 0, 1);' })],
+    ['if 条件读 film.shots', clockPage({ top: 'let mode = 0;\nif (film.shots.length > 2) mode = 1;', progress: modeProgress })],
+    ['for-of 遍历 film.shots', clockPage({ top: 'let mode = 0;\nfor (const s of film.shots) mode += 1;', progress: modeProgress })],
+    ['while 条件读 film.shots.length', clockPage({ top: 'let mode = 0; let i = 0;\nwhile (i < film.shots.length) { mode += 1; i += 1; }', progress: modeProgress })],
+    ['switch 读 film.shots.length', clockPage({ top: 'let mode = 0;\nswitch (film.shots.length) { case 10: mode = 1; break; default: mode = 2; }', progress: modeProgress })],
+    ['三元条件读 film.output.frameCount', clockPage({ top: 'let mode = film.output.frameCount > 100 ? 1 : 0;', progress: modeProgress })],
+    ['逻辑短路读 film.events.length', clockPage({ top: 'let mode = 0;\nfilm.events.length > 2 && (mode = 1);', progress: modeProgress })],
+    ...[
+      ['(0, fill)(box)', '(0, fill)(box);', ''],
+      ['Promise.then(fill)', 'Promise.resolve().then(fill);', ''],
+      ['forEach(fill)', '[box].forEach(fill);', ''],
+      ['map(fill)', '[box].map(fill);', ''],
+      ['fill.bind(null)(box)', 'fill.bind(null)(box);', ''],
+      ['[fill][0](box)', '[fill][0](box);', ''],
+      ['new Wrapper(fill).run(box)', 'new Wrapper(fill).run(box);', 'const Wrapper = class { constructor(f) { this.f = f; } run(b) { this.f(b); } };'],
+      ['(() => sync())()', '(() => sync())();', 'function sync() { box.v = film.output.frameCount; }'],
+      ['getSync()()(box)', 'getSync()()(box);', 'function getSync() { return () => { box.v = film.output.frameCount; }; }'],
+      ['getSetter()(film.output.frameCount)', 'getSetter()(film.output.frameCount);', 'function getSetter() { return b => { box.v = b; }; }'],
+      ['Reflect.apply(fill, null, [box])', 'Reflect.apply(fill, null, [box]);', ''],
+      ['fill.call(null, box)', 'fill.call(null, box);', ''],
+    ].map(([name, call, helpers]) => [`非标识符 callee / 回调：${name}`, boxCall([call, helpers])]),
+  ]);
+});
+
+test('对抗语法全部拒证：标签模板、可选链、私有字段、static 块、计算属性名、类字段、默认参数、generator / async、Object.values / JSON.stringify、展开、解构、动态键、非输入事件与微任务回调', () => {
+  const boxProgress = 'const progress = clamp(localFrame / Math.max(1, box.v), 0, 1);';
+  rejectAll('对抗语法', [
+    ['标签模板', clockPage({ top: 'const box = {}; function tag(s, v) { box.v = v[0]; }', call: 'tag`x${film.output.frameCount}`;\n  activeAct.update(progress, clockT)', progress: boxProgress })],
+    ['可选链', proofPage('activeAct.update(film.output?.frameCount ?? 0, clockT)')],
+    ['私有字段初始值', clockPage({ top: 'const box = {}; class Holder { #v = film.output.frameCount; read() { return this.#v; } }\nconst h = new Holder();', call: 'box.v = h.read();\n  activeAct.update(progress, clockT)', progress: boxProgress })],
+    ['static 块', clockPage({ top: 'const box = {}; class Holder { static { box.v = film.output.frameCount; } }', progress: boxProgress })],
+    ['计算属性名', clockPage({ top: 'const box = {}; const o = { [film.shots.length]: 1 };', call: 'box.v = Object.keys(o)[0];\n  activeAct.update(progress, clockT)', progress: boxProgress })],
+    ['类字段初始值', clockPage({ top: 'const box = {}; class Holder { v = film.output.frameCount; } const h = new Holder();', call: 'box.v = h.v;\n  activeAct.update(progress, clockT)', progress: boxProgress })],
+    ['默认参数', clockPage({ top: 'const box = {};\nfunction pick(v = film.shots.length) { box.v = v; }\npick();', progress: boxProgress })],
+    ['generator', clockPage({ top: 'const box = {};\nfunction* g() { yield film.output.frameCount; }\nbox.v = g().next().value;', progress: boxProgress })],
+    ['async 函数', clockPage({ top: 'const box = {};\nasync function load() { box.v = film.output.frameCount; }\nload();', progress: boxProgress })],
+    ['Object.values(film)', clockPage({ top: 'const box = {}; Object.assign(box, { v: Object.values(film).length });', progress: boxProgress })],
+    ['JSON.stringify(film)', clockPage({ top: 'const box = {};\nfunction fill(b) { b.v = JSON.stringify(film).length; }\nfill(box);', progress: boxProgress })],
+    ['展开 { ...film }', clockPage({ top: 'const box = { ...film };', progress: boxProgress })],
+    ['解构 const { output } = film', clockPage({ top: 'const box = {};\nconst { output } = film;\nbox.v = output.frameCount;', progress: boxProgress })],
+    ['别名 const f = film', clockPage({ top: 'const box = {};\nconst f = film;\nbox.v = f.output.frameCount;', progress: boxProgress })],
+    ['动态键 film[k]', clockPage({ top: "const box = {};\nconst k = 'output';\nbox.v = film[k].frameCount;", progress: boxProgress })],
+    ['with (film)', clockPage({ top: 'const box = {};\nwith (film) { box.v = 1; }', progress: boxProgress })],
+    ["非输入事件的监听回调（load）读 film", clockPage({ top: "const box = {};\nwindow.addEventListener('load', () => { box.v = film.output.frameCount; });", progress: boxProgress })],
+    ['Promise.then 回调读 film', clockPage({ top: 'const box = {};\nPromise.resolve().then(() => { box.v = film.output.frameCount; });', progress: boxProgress })],
+    ['getter 藏 film 读', clockPage({ top: 'const src = { get v() { return film.output.frameCount; } };\nconst box = { get v() { return src.v; } };', progress: boxProgress })],
+    ['queueMicrotask 回调读 film', clockPage({ top: 'const box = {};\nqueueMicrotask(() => { box.v = film.output.frameCount; });', progress: boxProgress })],
+    ['具名回调注册为输入事件监听（函数体在守卫之外）', clockPage({ top: "const box = {};\nfunction onDown() { box.v = film.output.frameCount; }\ndocument.querySelector('#stage').addEventListener('pointerdown', onDown);", progress: boxProgress })],
+  ]);
+});
+
+test('整树读禁令的放行面：无头守卫分支、只由真实输入触发的内联监听、DUR 导出与引擎导入实参照常证明，越出这几处就读回拒证', () => {
+  const engineImport = "import { pageTiming } from '../../engine/production/timeline.js';";
+  const sinkPage = (top, call = 'activeAct.update(progress, clockT)', progress = 'const progress = clamp(localFrame / Math.max(1, 24), 0, 1);') => withEntry(
+    e => e.replace(engineImport, `${engineImport}\nimport { deckInit } from '../../engine/stage/deck.js';`).replace('const timing = pageTiming(film);', `const timing = pageTiming(film);\n${top}`),
+    call, '', '', progress,
+  );
+  proveAll('守卫分支 / 输入事件监听 / 可信汇', [
+    ['无头守卫保护的交互回调读 film', clockPage({ top: 'const interactive = !window.__RENDER;\nif (interactive) { onScrub = () => film.output?.frameCount ?? 0; }\nfunction onScrub() { return 0; }' })],
+    ['只由真实输入触发的内联监听读 film', clockPage({ top: "const stage = document.querySelector('#stage');\nstage.addEventListener('pointerdown', () => { const n = film.output?.frameCount ?? 0; });" })],
+    ['DUR 导出读 frameCount', clockPage({ top: 'Object.assign(window, { DUR: film.output.frameCount / timing.fps });' })],
+    ['引擎导入实参进可信汇、返回值再交给引擎', sinkPage('const model = deckInit({ shots: film.shots, events: film.events, fps: timing.fps, dur: film.output.frameCount / timing.fps });\nconst ui = deckInit({ model });')],
+  ]);
+  rejectAll('可信汇与放行面的边界', [
+    ['可信汇里的函数调用不是数据通路', sinkPage('let mode = 0;\nfunction wrap(n) { mode = n; }\nconst model = deckInit({ dur: wrap(film.output.frameCount) });', 'activeAct.update(progress, clockT)', 'const progress = clamp(localFrame / Math.max(1, 24), 0, 1) + mode;')],
+    ['可信汇实参里的赋值副作用', sinkPage('let mode = 0;\nconst model = deckInit({ dur: (mode = film.shots.length, 0) });', 'activeAct.update(progress, clockT)', 'const progress = clamp(localFrame / Math.max(1, 24), 0, 1) + mode;')],
+    ['可信汇实参里的隐式控制流', sinkPage('let mode = 0;\nconst model = deckInit({ dur: film.shots.length > 2 ? (mode = 1) && 0 : 0 });', 'activeAct.update(progress, clockT)', 'const progress = clamp(localFrame / Math.max(1, 24), 0, 1) + mode;')],
+    ['可信汇实参里的短路条件', sinkPage('let mode = 0;\nconst model = deckInit({ dur: film.shots.length > 2 && (mode = 1) });', 'activeAct.update(progress, clockT)', 'const progress = clamp(localFrame / Math.max(1, 24), 0, 1) + mode;')],
+    ['render 读引擎导入的返回值', sinkPage('const model = deckInit({ shots: film.shots });', 'activeAct.update(progress, clockT, model)')],
+    ['render 读回 window.DUR', clockPage({ top: 'Object.assign(window, { DUR: film.output.frameCount / timing.fps });', call: 'activeAct.update(localFrame / Math.max(1, DUR), clockT)' })],
+    ['从全局解构洗掉 DUR 的污点', clockPage({ top: 'Object.assign(window, { DUR: film.output.frameCount / timing.fps });\nconst { DUR: d } = window;', call: 'activeAct.update(localFrame / Math.max(1, d), clockT)' })],
+    ['引擎导入实参之外的同一条 film 读', sinkPage('const model = deckInit({ shots: film.shots });\nconst copy = { shots: film.shots };', 'activeAct.update(progress, clockT, copy)')],
+    ['作品目录里的本地导入不算可信汇', withEntry(e => e.replace(engineImport, `${engineImport}\nimport { helper } from './engine/helper.js';`).replace('const timing = pageTiming(film);', 'const timing = pageTiming(film);\nhelper({ dur: film.output.frameCount });'))],
+  ]);
+});
+
+test('跨模块口径与采集器同源：子目录入口导入 ../engine/helper.js 这类落在作品目录内的模块照样进跨模块审计；engine/ 之后回跳、显式与编码越界都不是可信引擎', () => {
+  assert.equal(classifyImportSpec('../../engine/stage/deck.js'), 'engine');
+  assert.equal(classifyImportSpec('../engine/sub/deck.js'), 'engine');
+  assert.equal(classifyImportSpec('../engine/../secret.js'), 'local');
+  assert.equal(classifyImportSpec('../../engine/a/../../x.js'), 'local');
+  const scene = proofPage().imports[0];
+  const helperSrc = 'let n = 0; export function helper(v) { if (v !== undefined) n = v; return n; }';
+  const subPage = (spec, extra = []) => ({
+    entryPath: 'sub/s2.js',
+    entry: ["import { pageTiming } from '../../engine/production/timeline.js';", "import { makeScene } from './scene.js';", `import { helper } from '${spec}';`,
+      "const film = await (await fetch('../film.json')).json();", 'const timing = pageTiming(film);', 'const activeAct = makeScene();',
+      'helper(film.output.frameCount);',
+      'function render(t) {', '  const { shot: id, localFrame, clockT } = timing.at(t);', '  const progress = clamp(localFrame / Math.max(1, helper()), 0, 1);',
+      '  activeAct.update(progress, clockT);', '}'].join('\n'),
+    imports: [{ path: 'sub/scene.js', source: scene }, ...extra],
+  });
+  const inFilmDir = subPage('../engine/helper.js', [{ path: 'engine/helper.js', source: helperSrc }]);
+  assert.equal(proveShotLocalClock(inFilmDir).proven, false, JSON.stringify(proveShotLocalClock(inFilmDir).reasons));
+  assert.match(proveShotLocalClock(inFilmDir).reasons[0], /passed to imported function/);
+  const cleanHelper = { ...subPage(), entry: subPage().entry.replace('helper(film.output.frameCount);', 'helper(24);'), imports: [{ path: 'sub/scene.js', source: scene }, { path: 'engine/helper.js', source: helperSrc }] };
+  assert.equal(proveShotLocalClock(cleanHelper).proven, true, JSON.stringify(proveShotLocalClock(cleanHelper).reasons));
+  assert.equal(proveShotLocalClock(subPage('%2e%2e/engine/helper.js', [{ path: 'engine/helper.js', source: helperSrc }])).proven, false, '编码过的路径不许进跨模块审计以外的通道');
+  const ctx = { shotSources: { S2: inFilmDir } };
+  assert.equal(resolveShotDependencies(proofFilm(), 'S2', ctx).clock, 'global');
+  assert.deepEqual(planIncrementalInvalidation(proofFilm(), retimeShot(proofFilm(), 'S1', { out: 60 }, { mode: 'ripple' }).film, ctx, ctx).reusedShots, []);
+
+  const topPage = (spec, extra = []) => ({ ...proofPage(), entry: proofPage().entry.replace("import { makeScene } from './scene.js';", `import { makeScene } from './scene.js';\nimport { evil } from '${spec}';`).replace('const timing = pageTiming(film);', 'const timing = pageTiming(film);\nevil(film.output.frameCount);'), imports: [{ path: 'scene.js', source: scene }, ...extra] });
+  const reasons = spec => proveShotLocalClock(topPage(spec, [{ path: 'evil.js', source: helperSrc.replace(/helper/g, 'evil') }])).reasons;
+  assert.match(reasons('../engine/../evil.js')[0], /missing imported module source/);
+  assert.match(reasons('../../outside.js')[0], /missing imported module source/);
+  assert.match(reasons('%2e%2e/outside.js')[0], /missing imported module source/);
+  assert.match(reasons('%2e%2e%2foutside.js')[0], /missing imported module source/);
+  console.log('跨模块同源口径与导入越界：拒证 5 条、放行对照 1 条');
+});
+
+test('字符串动态代码执行通道拒证：字符串 / 模板 / 追不到的定时器回调、script 元素、on* 事件属性；函数字面量与具名回调、canvas 与普通属性照常放行', () => {
+  rejectAll('动态代码执行通道', [
+    ['字符串 setTimeout', clockPage({ top: 'setTimeout("1", 0);' })],
+    ['模板字符串 setInterval', clockPage({ top: 'setInterval(`1`, 10);' })],
+    ['window.setTimeout 字符串', clockPage({ top: "window.setTimeout('1', 0);" })],
+    ['调用结果的定时器回调', clockPage({ top: 'setTimeout(getFn(), 0);\nfunction getFn() { return () => 1; }' })],
+    ['createElement(script)', clockPage({ top: "const s = document.createElement('script'); document.body.appendChild(s);" })],
+    ["createElement('SCRIPT')", clockPage({ top: "const s = document.createElementNS('http://www.w3.org/1999/xhtml', 'SCRIPT'); document.body.appendChild(s);" })],
+    ["setAttribute('onclick')", clockPage({ top: "const b = document.createElement('button'); b.setAttribute('onclick', '1'); document.body.appendChild(b);" })],
+    ["setAttributeNS('onpointerdown')", clockPage({ top: "const b = document.createElement('button'); b.setAttributeNS(null, 'onpointerdown', '1'); document.body.appendChild(b);" })],
+  ]);
+  proveAll('动态代码执行通道', [
+    ['具名回调 / 箭头回调 / 帧回调', clockPage({ top: 'let n = 0;\nfunction init() { n = 1; }\nsetTimeout(init, 0);\nsetTimeout(() => { n = 2; }, 0);\nrequestAnimationFrame(render);' })],
+    ['canvas 与普通属性', clockPage({ top: "const c = document.createElement('canvas'); c.setAttribute('aria-label', 'x'); c.setAttribute('position', '1'); document.body.appendChild(c);" })],
+  ]);
+});
+
+test('编码过的非 JS 资源路径也要源码：原样不带编码的静态资源才免源码，编码过的一律按模块要源码、拿不到就拒证', () => {
+  for (const [spec, expected] of [['./a.b.c.png', 'asset'], ['./a.b%2Ec.png', 'module'], ['./a%2Eb.png', 'module'], ['./a.png%2F..%2Fc.png', 'module'], ['./fonts%2Fx.woff2', 'module'], ['./x.JSON', 'asset']]) {
+    assert.equal(classifyLocalImport(spec), expected, `classifyLocalImport(${spec})`);
+  }
+  const imported = withEntry(e => e.replace("import { makeScene } from './scene.js';", "import { makeScene } from './scene.js';\nimport url from './a.b%2Ec.png';").replace('const timing = pageTiming(film);', "const timing = pageTiming(film);\nvoid url;"));
+  const proof = proveShotLocalClock(imported);
+  assert.equal(proof.proven, false, JSON.stringify(proof));
+  assert.match(proof.reasons[0], /imported module source/);
+  const plain = withEntry(e => e.replace("import { makeScene } from './scene.js';", "import { makeScene } from './scene.js';\nimport url from './a.b.c.png';").replace('const timing = pageTiming(film);', "const timing = pageTiming(film);\nvoid url;"));
+  assert.equal(proveShotLocalClock(plain).proven, true, JSON.stringify(proveShotLocalClock(plain).reasons));
 });

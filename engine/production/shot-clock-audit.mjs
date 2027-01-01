@@ -1,7 +1,10 @@
 // 北冥引擎 · 镜头时钟 L1 AST 静态证明器（纯 Node 侧，严禁被浏览器模块图静态 import）
 // 使用标准 MIT 解析器 acorn 替代手写词法器与黑名单补丁：
 //   - 正向安全属性白名单（仅放行静态非时序 film.* 与已证 current-shot 的 shot.out - shot.in）
-//   - 完整词法作用域树 + 调用图可达性（render / update 可达与顶层无条件执行全量 fail-closed；非无头交互/基准入口精确隔离）
+//   - 完整词法作用域树 + 不动点污点传播（属性写 / 调用传参 / 集合变更全量 fail-closed）
+//   - 整树读禁令：入口任意位置读非白名单 film.*、film 本身或受污全局键一律拒证，不依赖调用图是否完备；
+//     只放行无头不执行的守卫分支与事件回调、已校验的 safe 读、只流向可信汇（引擎导入实参 / DUR 导出）的读。
+//     带污绑定只在 render 可达代码与 update 实参处拒（污点源头已被上面的读禁令拒掉）
 //   - 属性写 / 数组与集合变更 / 逆序函数声明 / 解构与形参默认值 / class 静态 getter / 转义键与全局动态键统一闭环
 // 按需加载 MIT 解析器 acorn：无 node_modules 独立目录运行 film.js 时不抛 ERR_MODULE_NOT_FOUND；
 // 真正调用审计/证明而缺少 acorn 时一律 fail-closed（acorn-unavailable），绝不回退手写词法器。
@@ -67,10 +70,15 @@ const BENCH_GLOBAL_KEYS = new Set(['URLSearchParams', 'location', 'history', 'ha
 const REFLECTIVE_MUTATORS = new Set(['defineProperty', 'defineProperties', 'assign', 'setPrototypeOf', 'set', 'deleteProperty']);
 const TIMELINE_REFL_METHODS = new Set([...REFLECTIVE_MUTATORS, 'get', 'getOwnPropertyDescriptor', 'getOwnPropertyDescriptors', 'values', 'entries']);
 const STRICT_UI_RENDER_EVENTS = new Set(['click', 'webglcontextrestored']);
+// 只能由真实输入触发的监听事件：DOM 没有任何方法会派发它们，全树又禁了 dispatchEvent / click / loseContext / restoreContext，无头渲染期回调不会执行
+const INPUT_ONLY_EVENT_RE = /^(?:pointer(?:down|up|move|enter|leave|over|out|cancel)|mouse(?:down|up|move|enter|leave|over|out)|key(?:down|up|press)|wheel|touch(?:start|move|end|cancel))$/;
 const PROGRAMMATIC_ACTIVATION_KEYS = new Set(['dispatchEvent', 'loseContext', 'restoreContext']);
 const isUnshadowedGlobal = (node, scopes, names = GLOBAL_OBJECTS) =>
   node?.type === 'Identifier' && names.has(node.name) && (!scopes || scopes.resolve(node, node.name) === null);
 const MUTATOR_METHODS = new Set(['push', 'unshift', 'splice', 'fill', 'copyWithin', 'set', 'add']);
+// 定时器全局：首参是字符串就当脚本求值。下面这几个不带实参时只是空登记，不是求值通道
+const TIMER_GLOBALS = new Set(['setTimeout', 'setInterval', 'setImmediate', 'requestIdleCallback', 'requestAnimationFrame']);
+const TIMER_NO_STRING_OK = new Set(['requestAnimationFrame', 'requestIdleCallback', 'setImmediate']);
 const SAFE_TIMING_PROPS = new Set(['fps', 'width', 'height']);
 const ALLOWED_AT_KEYS = new Set(['shot', 'localFrame', 'clockT']);
 
@@ -471,8 +479,11 @@ function findReflectiveUpdateViolation(ast, reflTracker = null) {
 
 export function classifyImportSpec(spec) {
   if (typeof spec !== 'string' || !spec || spec.startsWith('/') || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(spec)) return 'protocol';
-  if (!spec.startsWith('.')) return 'bare';
-  return /^(?:\.\.\/)+engine\//.test(spec) ? 'engine' : 'local';
+  // 开头的百分号编码点段（%2e / %2e%2e）在 URL 解析里等同 . / ..，是相对路径；带编码的「裸包名」不是合法包名，一律按本地模块要源码
+  if (!spec.startsWith('.') && !/^(?:\.|%2e){1,2}(?:[/?#]|$)/i.test(spec)) return spec.includes('%') ? 'local' : 'bare';
+  // 只有一路向上、进 engine/ 之后不再回跳的才是引擎模块：../engine/../x.js 回跳出去了，按本地模块处理（必须有源码）
+  const engine = /^((?:\.\.\/)+engine\/)(.*)$/.exec(spec);
+  return engine && !engine[2].split('/').includes('..') ? 'engine' : 'local';
 }
 
 // ───────────────────────── 本地导入的 URL 规范化（Server-Aligned，Fail-Closed）─────────────────────────
@@ -633,6 +644,25 @@ function findDynamicCodeViolation(ast, sc = null) {
     if (node.type === 'MemberExpression' && staticKey(node.property, node.computed) === 'eval') {
       err = 'dynamic code execution (eval) is not provable';
       return false;
+    }
+    // 定时器只接受函数字面量或具名回调：字符串首参会被当脚本求值，其余形态（取属性、调用的返回值）追不到是不是函数
+    if (node.type === 'CallExpression') {
+      const callee = unwrapChain(node.callee);
+      const timerName = callee?.type === 'Identifier' && scopes.resolve(callee, callee.name) === null && TIMER_GLOBALS.has(callee.name) ? callee.name
+        : (callee?.type === 'MemberExpression' && !callee.computed && isUnshadowedGlobal(unwrapChain(callee.object), scopes) && TIMER_GLOBALS.has(callee.property?.name) ? callee.property.name : null);
+      if (timerName && !(node.arguments.length === 0 && TIMER_NO_STRING_OK.has(timerName))) {
+        const cb = unwrapChain(node.arguments[0] ?? { type: 'Empty' });
+        if (cb.type === 'Identifier' || cb.type === 'ArrowFunctionExpression' || cb.type === 'FunctionExpression') return;
+        err = cb.type === 'Literal' || cb.type === 'TemplateLiteral' ? `string ${timerName} callback is dynamic code execution` : `${timerName} callback is not a provable function`;
+        return false;
+      }
+      const calleeKey = callee?.type === 'MemberExpression' ? staticKey(callee.property, callee.computed) : null;
+      const attrIdx = calleeKey === 'createElement' ? 0 : (calleeKey === 'createElementNS' || calleeKey === 'setAttributeNS' ? 1 : (calleeKey === 'setAttribute' ? 0 : -1));
+      if (attrIdx >= 0) {
+        const tag = staticKey(node.arguments[attrIdx] ?? null, true);
+        if (tag !== null && calleeKey.startsWith('createElement') && tag.toLowerCase() === 'script') { err = 'script element injection is dynamic code execution'; return false; }
+        if (tag !== null && calleeKey.startsWith('setAttribute') && /^on[a-z]/i.test(tag)) { err = `event handler attribute '${tag}' is dynamic code execution`; return false; }
+      }
     }
     if (node.type === 'CallExpression' || node.type === 'NewExpression') {
       const callee = unwrapChain(node.callee);
@@ -990,7 +1020,7 @@ function collectNonProgrammaticRenderCallbacks(entryCtx, importCtxs, renderReach
     if (staticKey(node.callee.property, node.callee.computed) !== 'addEventListener') return;
     const evKey = staticKey(node.arguments[0], true);
     const listener = node.arguments[1];
-    if (!evKey || !STRICT_UI_RENDER_EVENTS.has(evKey) || !isFnNode(listener)) return;
+    if (!evKey || !(STRICT_UI_RENDER_EVENTS.has(evKey) || INPUT_ONLY_EVENT_RE.test(evKey)) || !isFnNode(listener)) return;
     if (insideRenderReachable(listener)) return;
     if (isTrustedDomEventTarget(unwrapChain(node.callee.object), scopes, domElementBindings)) {
       callbacks.add(listener);
@@ -1434,14 +1464,16 @@ function proveUncached(input) {
   }
 
   const makeCtx = ast => { const sc = buildScopes(ast), globalTracker = collectGlobalAliases(ast, sc); return { ast, scopes: sc, parents: collectParents(ast), globalTracker, reflTracker: collectReflectionAliases(ast, sc, globalTracker) }; };
+  const entryKey = typeof input.entryPath === 'string' ? input.entryPath : 'entry.js';
   const entryCtx = makeCtx(entryAst), importCtxs = importAsts.map(makeCtx);
+  entryCtx.entryKey = entryKey;
   const { scopes, parents } = entryCtx;
 
   // 1) 收集入口与所有 import 的 update 定义，禁止动态执行、非法 import 图与反射定义 update，并校核 shader uTime 绑定
   // 纯字符串源码没有可识别路径：只要有人需要本地导入源码就拒证，不存在「传 1 个冒充 N 个」的通道
   const graphErr = findImportGraphViolation(entryAst, importAsts)
-    || resolveUnidentifiedImports(entryAst, importAsts, legacyAsts, records, typeof input.entryPath === 'string' ? input.entryPath : 'entry.js')
-    || findImportCoverageViolation(entryAst, records, typeof input.entryPath === 'string' ? input.entryPath : 'entry.js');
+    || resolveUnidentifiedImports(entryAst, importAsts, legacyAsts, records, entryKey)
+    || findImportCoverageViolation(entryAst, records, entryKey);
   if (graphErr) return fail(graphErr);
   const dynErr = findDynamicCodeViolation(entryAst, scopes) || findReflectiveUpdateViolation(entryAst, entryCtx.reflTracker)
     || importCtxs.map(c => findDynamicCodeViolation(c.ast, c.scopes) || findReflectiveUpdateViolation(c.ast, c.reflTracker)).find(Boolean);
@@ -1670,6 +1702,15 @@ function proveUncached(input) {
     return fail('timing.at() must take the first parameter of the function that owns it');
   }
   const pageTimeNames = new Set([atArgName]);
+  // 非箭头时间入口里的 arguments 就是页面实参表（嵌套箭头继承外层，嵌套的非箭头函数自带）：任何未遮蔽的引用都读得到页面时间，拒证
+  if (renderFn.type !== 'ArrowFunctionExpression') {
+    let readsArguments = false;
+    walk(renderFn, node => {
+      if (node !== renderFn && (node.type === 'FunctionDeclaration' || node.type === 'FunctionExpression')) return false;
+      if (node.type === 'Identifier' && node.name === 'arguments' && scopes.resolve(node, 'arguments') === null) { readsArguments = true; return false; }
+    });
+    if (readsArguments) return fail("'arguments' is not provable in the time entry (page time may be read implicitly)");
+  }
 
   // 7) 入口中所有 update 调用点校验 + 页面时间名逃逸校验
   const entryUpdateFnNodes = new Set(entryUpdateDefs.map(d => d.fn));
@@ -1852,8 +1893,77 @@ function checkGlobalRenderBindings(entryCtx, importCtxs, renderFn) {
   return null;
 }
 
+// 整树读禁令的两处「只出不进」可信汇：把影片级数据交给可信引擎导入函数的实参，以及页面契约 DUR 导出项的值
+//（window.DUR 随后被当成受污全局键，别处读回照样拒证）。只有纯数据通路上的读才随数据进汇：成员、属性值、数组元素、展开、
+// 纯运算、条件与短路运算、逗号末项；条件一侧带读的条件 / 短路运算、计算键、调用、new、赋值、函数字面量都不是通路，照常审计。
+// 接收者已被污染的 film 读不在此列
+function collectSinkReads(entryAst, scopes, parents, entryKey, filmRoots, tainted, winTainted, unres, isGlobalObj) {
+  const sink = new Set();
+  const named = new Set(), namespaces = new Set();
+  for (const st of entryAst.body) {
+    if (st.type !== 'ImportDeclaration' || classifyImportSpec(st.source?.value) !== 'engine' || requiredModuleKey(entryKey, st.source?.value) !== null) continue;
+    for (const sp of st.specifiers) { const b = scopes.resolve(sp.local, sp.local.name); if (b) (sp.type === 'ImportNamespaceSpecifier' ? namespaces : named).add(b); }
+  }
+  // film.a.b 这类成员链上的每一节都是对 film 的读；根绑定已被污染时不算（接收者保污的规则照常生效）
+  const filmChainRoot = c => {
+    let cur = c;
+    while (cur?.type === 'MemberExpression' || cur?.type === 'OptionalMemberExpression') cur = unwrapChain(cur.object);
+    return cur?.type === 'Identifier' && filmRoots.has(cur.name) ? cur : null;
+  };
+  const isTaintedRead = node => {
+    const c = unwrapChain(node);
+    if (c?.type === 'MemberExpression' || c?.type === 'OptionalMemberExpression') {
+      const r = filmChainRoot(c);
+      if (r) { const b = scopes.resolve(r, r.name); return !(b && tainted.has(b)); }
+      const obj = unwrapChain(c.object), k = staticKey(c.property, c.computed);
+      return Boolean(k && isGlobalObj(obj) && winTainted.has(k));
+    }
+    if (c?.type !== 'Identifier') return false;
+    const p = parents.get(c);
+    if (isNonReadIdent(c, p) || isPatternTarget(c, p, parents) || (p?.type === 'MemberExpression' && p.object === c)) return false;
+    const b = scopes.resolve(c, c.name);
+    return filmRoots.has(c.name) || (b ? tainted.has(b) : (unres.has(c.name) || winTainted.has(c.name)));
+  };
+  // 条件与短路运算的「条件」一侧读到的数据会决定另一侧是否执行，那一侧的副作用就是隐式流：条件里带读时整条表达式不算通路
+  const taintedInside = expr => { let found = false; walk(expr, n => { if (found) return false; if (isTaintedRead(n)) { found = true; return false; } }); return found; };
+  const mark = root => {
+    const stack = [root];
+    while (stack.length) {
+      const n = unwrapChain(stack.pop());
+      if (!n || sink.has(n)) continue;
+      if (isTaintedRead(n)) { sink.add(n); continue; }
+      const t = n.type;
+      if (t === 'SpreadElement' || t === 'UnaryExpression' || t === 'AwaitExpression') stack.push(n.argument);
+      else if ((t === 'MemberExpression' || t === 'OptionalMemberExpression') && !n.computed) stack.push(n.object);
+      else if (t === 'Property' && !n.computed) stack.push(n.value);
+      else if (t === 'ArrayExpression') { for (const el of n.elements) if (el) stack.push(el); }
+      else if (t === 'ObjectExpression') { for (const p of n.properties) stack.push(p.type === 'SpreadElement' ? p.argument : p); }
+      else if (t === 'BinaryExpression') { stack.push(n.left, n.right); }
+      else if (t === 'LogicalExpression') { if (!taintedInside(n.left)) stack.push(n.left, n.right); }
+      else if (t === 'ConditionalExpression') { if (!taintedInside(n.test)) stack.push(n.test, n.consequent, n.alternate); }
+      else if (t === 'SequenceExpression' && n.expressions.length) stack.push(n.expressions.at(-1));
+      else if (t === 'TemplateLiteral') { for (const e of n.expressions) stack.push(e); }
+    }
+  };
+  walk(entryAst, node => {
+    if (node.type !== 'CallExpression') return;
+    const callee = unwrapChain(node.callee);
+    const calleeBinding = callee?.type === 'Identifier' ? scopes.resolve(callee, callee.name)
+      : (callee?.type === 'MemberExpression' && !callee.computed && callee.object?.type === 'Identifier' ? scopes.resolve(callee.object, callee.object.name) : null);
+    if (calleeBinding && (named.has(calleeBinding) || namespaces.has(calleeBinding))) { for (const a of node.arguments) mark(a); return; }
+    if (callee?.type !== 'MemberExpression' || callee.computed || !isUnshadowedGlobal(unwrapChain(callee.object), scopes, OBJECT_GLOBAL)
+      || staticKey(callee.property, false) !== 'assign' || !isUnshadowedGlobal(unwrapChain(node.arguments[0]), scopes, WINDOW_OBJECTS)) return;
+    for (const arg of node.arguments.slice(1)) {
+      if (arg?.type !== 'ObjectExpression') continue;
+      for (const p of arg.properties) if (p.type === 'Property' && !p.computed && !p.method && staticKey(p.key, false) === 'DUR') mark(p.value);
+    }
+  });
+  return sink;
+}
+
 function checkFilmTaint(entryCtx, importCtxs, renderFn, callArgNodes, filmRoots, safeNodes, guardedSafeGroups, skippedSubtrees, timingDecl) {
   const { ast: entryAst, scopes, parents, globalTracker: entryGlobalTracker } = entryCtx;
+  const entryKey = typeof entryCtx.entryKey === 'string' ? entryCtx.entryKey : 'entry.js';
   const taintedBindings = new Set();
   const taintedWindowProps = new Set();
   const unresolvedTainted = new Set();
@@ -2002,11 +2112,13 @@ function checkFilmTaint(entryCtx, importCtxs, renderFn, callArgNodes, filmRoots,
   const entryAliasParents = buildAliasParents(entryAst, scopes, entryFnsByBinding, skippedSubtrees);
 
   // 正向白名单判定：表达式是否读取了未放行的 film.* 或受污染绑定（绝不因安全属性白名单丢弃 receiver 已有污点）
-  const exprHit = (root, sc, safeSet, localTainted, winTainted, unresTainted, globalTracker, astParents) => {
+  // ignoreLocalTaint：整树终检用——带污绑定本身不在入口的读禁令里（污点源头是非白名单读，源头已被拒；引擎导入调用的返回值是可信汇的产物，
+  // 只在 render 可达与 update 实参处按原规则拒）
+  const exprHit = (root, sc, safeSet, localTainted, winTainted, unresTainted, globalTracker, astParents, extraSkip = null, ignoreLocalTaint = false) => {
     let hit = null;
     const isGlobalObj = globalTracker ? globalTracker.isGlobalRef : (n => isUnshadowedGlobal(n, sc));
     walk(root, (node, parent) => {
-      if (hit || safeSet?.has(node) || skippedSubtrees.has(node)) return false;
+      if (hit || safeSet?.has(node) || skippedSubtrees.has(node) || extraSkip?.has(node)) return false;
       if (node.type === 'MemberExpression') {
         const obj = unwrapChain(node.object);
         const k = staticKey(node.property, node.computed);
@@ -2037,7 +2149,7 @@ function checkFilmTaint(entryCtx, importCtxs, renderFn, callArgNodes, filmRoots,
       if (node.type !== 'Identifier' || isNonReadIdent(node, effectiveParent) || isPatternTarget(node, effectiveParent, astParents)) return;
       if (effectiveParent?.type === 'MemberExpression' && effectiveParent.object === node && filmRoots.has(node.name)) return;
       const b = sc.resolve(node, node.name);
-      if (b && localTainted.has(b)) { hit = node.name; return false; }
+      if (b && !ignoreLocalTaint && localTainted.has(b)) { hit = node.name; return false; }
       if (!b && (unresTainted.has(node.name) || winTainted?.has(node.name))) { hit = node.name; return false; }
       if (filmRoots.has(node.name)) { hit = node.name; return false; }
     });
@@ -2084,6 +2196,7 @@ function checkFilmTaint(entryCtx, importCtxs, renderFn, callArgNodes, filmRoots,
   };
 
   // 全作用域不动点污点传播（覆盖接收者保污 / 单语句 var 提升 / 成员解构目标 / for-in & for-of / 跨过程调用 / 对象别名回传 / generator yield / throw-catch / 属性与集合写 / class 静态块）
+  // 传播只决定「哪些绑定与全局键带污」，整树终检再按读禁令拒证；传播追不到的隐式流不构成放行理由
   const runPropagation = (ast, sc, safeSet, guardGroups, localTainted, winTainted, unresTainted, globalTracker, reflTracker, fnsByBinding, aliasParents, astParents, isEntry) => {
     const isGlobalObj = globalTracker ? globalTracker.isGlobalRef : (n => isUnshadowedGlobal(n, sc));
     const hit = expr => exprHit(expr, sc, safeSet, localTainted, winTainted, unresTainted, globalTracker, astParents);
@@ -2204,6 +2317,8 @@ function checkFilmTaint(entryCtx, importCtxs, renderFn, callArgNodes, filmRoots,
 
     const taintPattern = (pat, rhs, { forceTaint = false, allowCleanFilmDestruct = true } = {}) => {
       const rhsIsCleanFilm = allowCleanFilmDestruct && isUntaintedFilmRoot(rhs);
+      // 从全局对象解构等于读回它的键：键已被污点写过，解出来的绑定照样带污（换个别名读回不算洗掉）
+      const rhsIsGlobal = Boolean(rhs && isGlobalObj(unwrapChain(rhs)));
       const rhsTainted = forceTaint || Boolean(rhs && hit(rhs));
       const walkPat = (p, fromFilm, inheritedTaint) => {
         if (!p) return;
@@ -2223,7 +2338,8 @@ function checkFilmTaint(entryCtx, importCtxs, renderFn, callArgNodes, filmRoots,
             if (prop.type === 'RestElement') { walkPat(prop.argument, false, inheritedTaint || fromFilm); continue; }
             const keyTainted = prop.computed && Boolean(hit(prop.key));
             const k = staticKey(prop.key, prop.computed);
-            const propTainted = keyTainted || (fromFilm && !inheritedTaint ? !(k && SAFE_FILM_PROPS.has(k)) : (inheritedTaint || (k && TAINT_PROPS.has(k))));
+            const propTainted = keyTainted || Boolean(k && rhsIsGlobal && winTainted?.has(k))
+              || (fromFilm && !inheritedTaint ? !(k && SAFE_FILM_PROPS.has(k)) : (inheritedTaint || (k && TAINT_PROPS.has(k))));
             walkPat(prop.value, false, propTainted);
           }
         } else {
@@ -2453,7 +2569,8 @@ function checkFilmTaint(entryCtx, importCtxs, renderFn, callArgNodes, filmRoots,
   }
   // 入口 -> 本地 import 模块（含别名/解构/返回值/对象与数组包装不动点派生）调用的参数污点检查
   const localImp = new Set();
-  for (const st of entryAst.body ?? []) if (st.type === 'ImportDeclaration' && classifyImportSpec(st.source?.value) === 'local') for (const sp of st.specifiers) { const b = scopes.resolve(sp.local, sp.local.name); if (b) localImp.add(b); }
+  // 与采集器同源：解析后落在作品目录内的导入（含 ../engine/ 这种看着像引擎、其实在作品目录自造的目录）一律进跨模块审计
+  for (const st of entryAst.body ?? []) if (st.type === 'ImportDeclaration' && requiredModuleKey(entryKey, st.source?.value) !== null) for (const sp of st.specifiers) { const b = scopes.resolve(sp.local, sp.local.name); if (b) localImp.add(b); }
   const isLocalImp = expr => {
     const c = unwrapChain(expr);
     if (!c) return false;
@@ -2488,6 +2605,13 @@ function checkFilmTaint(entryCtx, importCtxs, renderFn, callArgNodes, filmRoots,
   });
   if (impArgErr) return impArgErr;
   for (const b of localImp) if (taintedBindings.has(b)) return `film timing source written to imported binding '${b.name}'`;
+
+  // 整树非白名单读禁令：入口里任何位置——顶层副作用、控制流条件、辅助函数、回调——读非白名单 film.*、film 本身或
+  // 受污全局键都拒证，不再依赖调用图与隐式控制流的污点传播是否完备。例外只有无头不执行的分支与事件回调、
+  // 已校验的 safe 读、以及只流向可信汇的读；带污绑定不在这条禁令里，由上面 render 可达与 update 实参的检查拒
+  const sinkReads = collectSinkReads(entryAst, scopes, parents, entryKey, filmRoots, taintedBindings, taintedWindowProps, unresolvedTainted, entryGlobalTracker.isGlobalRef);
+  const wholeHit = exprHit(entryAst, scopes, new Set([...safeNodes, ...sinkReads]), taintedBindings, taintedWindowProps, unresolvedTainted, entryGlobalTracker, parents, nonProgrammaticRenderCallbacks, true);
+  if (wholeHit) return `film timing source '${wholeHit}' read outside the shot-clock proof`;
 
   // 检查所有 import 模块（复用预构建 ctx，共享全局 window 属性污点集）
   for (const impCtx of importCtxs) {
