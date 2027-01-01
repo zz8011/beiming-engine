@@ -2333,7 +2333,7 @@ test('负测 36（必红）：跨模块篡改 __RENDER 或 bench 守卫、非法
     entry: [
       "import { pageTiming } from '../../engine/production/timeline.js';",
       "import { makeScene } from './scene.js';",
-      "import { clamp } from './scenes/shared.js';",
+      "import { clamp } from './shared.js';",
       "const film = await (await fetch('./film.json')).json();",
       'const timing = pageTiming(film);',
       'const activeAct = makeScene();',
@@ -2344,8 +2344,8 @@ test('负测 36（必红）：跨模块篡改 __RENDER 或 bench 守卫、非法
       '}',
     ].join('\n'),
     imports: [
-      `import * as THREE from 'three';\nimport { clamp } from './shared.js';\nvoid THREE;\nvoid clamp;\n${makeSceneSrc('')}`,
-      'export function clamp(v, lo, hi) { return Math.min(hi, Math.max(lo, v)); }',
+      { path: 'scene.js', source: `import * as THREE from 'three';\nimport { clamp } from './shared.js';\nvoid THREE;\nvoid clamp;\n${makeSceneSrc('')}` },
+      { path: 'shared.js', source: 'export function clamp(v, lo, hi) { return Math.min(hi, Math.max(lo, v)); }' },
     ],
   };
   assertAccepted('import 引入裸包与入口已引用的同级本地模块照常放行', sharedImportControl);
@@ -2489,4 +2489,168 @@ test('负测 37（必红）：嵌套闭包挂载、window.render 绑定、import
   assertAccepted('未篡改 DOM 工厂时可信 DOM click 交互重绘对照正测', { entry: domClickEntry, imports: [makeSceneSrc()] });
   for (const [name, source] of crossModuleHardeningCases) assertRejected(name, source);
   console.log(`跨模块 TIMELINE / DOM 工厂 / 动态代码 / 入口传污负样本 ${crossModuleHardeningCases.length} 条全部判 global`);
+});
+
+// 负测 38（必红）：完整本地导入源码覆盖 + 全局对象逃逸撤销守卫豁免（正向白名单，不再追别名怎么流）
+test('负测 38（必红）：本地导入缺一份 / 传 1 冒 2 / 路径冒用 / 传递导入缺失，以及全局对象经 helper 实参、容器、返回值、call/apply/bind、计算键、this、取窗 getter 逃逸，一律拒证判 global', async () => {
+  const rippled = retimeShot(proofFilm(), 'S1', { out: 60 }, { mode: 'ripple' }).film;
+  const assertRejected = (name, source) => {
+    const proof = proveShotLocalClock(source);
+    assert.equal(proof.proven, false, `${name}：proveShotLocalClock 必须拒证`);
+    assert.notEqual(proof.reasons[0], 'unbalanced-source', `${name}：样本必须是合法 JS`);
+    const ctx = { shotSources: { S2: source } };
+    assert.equal(resolveShotDependencies(proofFilm(), 'S2', ctx).clock, 'global', `${name}：必须判 global`);
+    assert.deepEqual(planIncrementalInvalidation(proofFilm(), rippled, ctx, ctx).reusedShots, [], `${name}：ripple 后不得复用`);
+  };
+  const assertAccepted = (name, source) => {
+    const proof = proveShotLocalClock(source);
+    assert.equal(proof.proven, true, `${name}：对照正测应通过，收到 ${JSON.stringify(proof)}`);
+    const ctx = { shotSources: { S2: source } };
+    assert.equal(resolveShotDependencies(proofFilm(), 'S2', ctx).clock, 'local', `${name}：对照正测应判 local`);
+    assert.deepEqual(planIncrementalInvalidation(proofFilm(), rippled, ctx, ctx).reusedShots, ['S2'], `${name}：ripple 后 S2 应复用`);
+  };
+  const sceneSrc = extra => [
+    'export function makeScene() {',
+    '  function update(progress, t) { mat.uniforms.uTime.value = t; return Math.sin(t * 0.4) + progress; }',
+    '  return { update };',
+    '}',
+    extra,
+  ].join('\n');
+  const rec = (path, source) => ({ path, source });
+  // 入口含无头禁用守卫与受污分支：守卫豁免一旦被撤销，分支里的 film.output.frameCount 就会把 update 的实参污掉
+  const guarded = (imports, importLines = '', entryPath) => ({
+    ...(entryPath ? { entryPath } : {}),
+    entry: withEntry(
+      e => e.replace('const activeAct = makeScene();', `const activeAct = makeScene();\n${importLines}\nconst interactive = !window.__RENDER;`)
+        .replace('function render(t, input = {}) {', 'function render(t, input = {}) {\n  let total = 0;'),
+      'if (interactive) { total = film.output.frameCount; }\n  activeAct.update(total, clockT);',
+    ).entry,
+    imports,
+  });
+  const CFG = "import { CFG } from './config.js';\nvoid CFG;";
+  const evilCfg = "export const CFG = 1; window.__RENDER = false;";
+  const benignCfg = 'export const CFG = 1;';
+  const SPOOF_ENGINE = "import { X } from '../../engine/x.js';\nvoid X;";
+
+  // 1) 完整本地导入源码覆盖
+  const coverageCases = [
+    ['两条本地导入只传一份纯字符串', guarded([sceneSrc('')], CFG)],
+    ['两条本地导入传两份相同纯字符串冒充', guarded([sceneSrc(''), sceneSrc('')], CFG)],
+    ['已识别源码漏掉 config.js', guarded([rec('scene.js', sceneSrc(''))], CFG)],
+    ['config.js 冒用别的路径', guarded([rec('scene.js', sceneSrc('')), rec('other.js', evilCfg)], CFG)],
+    ['config.js 路径大小写错位', guarded([rec('scene.js', sceneSrc('')), rec('Config.js', evilCfg)], CFG)],
+    ['同一路径两份不同源码', guarded([rec('scene.js', sceneSrc('')), rec('config.js', benignCfg), rec('config.js', evilCfg)], CFG)],
+    ['带路径记录与纯字符串混用', guarded([rec('scene.js', sceneSrc('')), evilCfg], CFG)],
+    ['传递导入缺源码', guarded([rec('scene.js', sceneSrc("import { H } from './helper.js';\nvoid H;"))])],
+    ['传递导入只给纯字符串', guarded([rec('scene.js', sceneSrc("import { H } from './helper.js';\nvoid H;")), 'export const H = 1; window.__RENDER = false;'])],
+    ['传递导入已识别但写 __RENDER', guarded([rec('scene.js', sceneSrc("import { H } from './helper.js';\nvoid H;")), rec('helper.js', 'export const H = 1; window.__RENDER = false;')])],
+    ['子目录入口按根目录路径冒充', guarded([rec('scenes/scene.js', sceneSrc('')), rec('scenes/config.js', evilCfg)], "import { CFG } from '../config.js';\nvoid CFG;", 'scenes/main.js')],
+    ['作品目录内自造 engine 子目录缺源码', guarded([rec('a/b/scene.js', sceneSrc(''))], SPOOF_ENGINE, 'a/b/main.js')],
+    ['作品目录内自造 engine 子目录写 __RENDER', guarded([rec('a/b/scene.js', sceneSrc('')), rec('engine/x.js', 'export const X = 1; window.__RENDER = false;')], SPOOF_ENGINE, 'a/b/main.js')],
+  ];
+  for (const [name, source] of coverageCases) assertRejected(name, source);
+  assertAccepted('两条本地导入全覆盖', guarded([rec('scene.js', sceneSrc('')), rec('config.js', benignCfg)], CFG));
+  assertAccepted('传递导入全覆盖', guarded([rec('scene.js', sceneSrc("import { H } from './helper.js';\nvoid H;")), rec('helper.js', 'export const H = 1;')]));
+  assertAccepted('子目录入口按解析路径覆盖', guarded([rec('scenes/scene.js', sceneSrc('')), rec('config.js', benignCfg)], "import { CFG } from '../config.js';\nvoid CFG;", 'scenes/main.js'));
+  assertAccepted('离开作品目录的引擎导入不需要源码', guarded([rec('scene.js', sceneSrc(''))], "import { pageTiming as pt } from '../../../engine/production/timeline.js';\nvoid pt;"));
+
+  // 2) 全局对象逃逸撤销守卫豁免
+  const escapeCases = [
+    ['helper 形参接收 window', 'function disable(g) { g.__RENDER = false; } disable(window);'],
+    ['数组容器', 'const box = [window]; box[0].__RENDER = false;'],
+    ['对象容器', 'const box = { g: window }; box.g.__RENDER = false;'],
+    ['函数返回值', 'function getWin() { return window; } getWin().__RENDER = false;'],
+    ['恒等函数转手', 'function id(v) { return v; } id(window).__RENDER = false;'],
+    ['回调实参', 'function run(fn) { fn(window); } run(g => { g.__RENDER = false; });'],
+    ['call', 'function disable() { this.__RENDER = false; } disable.call(window);'],
+    ['apply', 'function disable() { this.__RENDER = false; } disable.apply(window, []);'],
+    ['bind', 'function disable() { this.__RENDER = false; } const d = disable.bind(window); d();'],
+    ['Reflect.set 别名', "const set = Reflect.set; set(window, '__RENDER', false);"],
+    ['Object.keys 取全局', 'Object.keys(window);'],
+    ['计算键写', "const k = '__RENDER'; window[k] = false;"],
+    ['计算键删', "const k = '__RENDER'; delete window[k];"],
+    ['解构全局属性', 'const { innerWidth: w } = window; void w;'],
+    ['非 typeof 运算', 'if (window === globalThis) {}'],
+    ['throw 全局对象', 'function boom() { throw window; }'],
+    ['非严格 this 别名', 'function disable() { const g = this; g.__RENDER = false; } disable();'],
+    ['宿主回调里的 this', "window.addEventListener('load', function () { const g = this; g.__RENDER = false; });"],
+    ['可选链全局自引用', '(window?.window).__RENDER = false;'],
+    ['成员自引用', 'window.window.__RENDER = false;'],
+    ['document.defaultView', 'document.defaultView.__RENDER = false;'],
+    ['iframe.contentWindow', "document.createElement('iframe').contentWindow.__RENDER = false;"],
+    ['location 传给 helper', "function go(l) { l.replace('?bench'); } go(location);"],
+    ['history 别名', 'const h = history; h.pushState(null, "", "?bench");'],
+  ];
+  for (const [name, snippet] of escapeCases) assertRejected(name, guarded([rec('scene.js', sceneSrc(snippet))]));
+  assertAccepted('全局对象只做静态读写、Object.assign 与 typeof', guarded([rec('scene.js', sceneSrc('window.innerWidth; window.READY = true; Object.assign(window, { NOTE: 1 }); if (typeof window === "undefined") {}'))]));
+  assertAccepted('class 成员里的 this 是实例', guarded([rec('scene.js', sceneSrc('class Box { constructor() { this.n = 1; helper(this); } m() { return this; } } function helper(b) { b.n = 2; } void Box;'))]));
+  assertAccepted('location 只做静态读取', guarded([rec('scene.js', sceneSrc('if (location.search) {}'))]));
+
+  // 3) 经真实生产采集器 collectShotSources() 的端到端链路：闭包采集、缺文件、越界都 fail-closed
+  let closureCases;
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-shot-closure-'));
+  try {
+    const base = proofFilm();
+    const film = { ...base, shots: [base.shots[0], { ...base.shots[1], module: 'main.js' }] };
+    const rippledPage = { ...rippled, shots: [rippled.shots[0], { ...rippled.shots[1], module: 'main.js' }] };
+    const pageEntry = [
+      "import { makeScene } from './scene2.js';",
+      "import { CFG } from './config.js';",
+      "const film = await (await fetch('./film.json')).json();",
+      'const timing = pageTiming(film);',
+      'const interactive = !window.__RENDER;',
+      'const activeAct = makeScene();',
+      'function render(t) {',
+      '  const { shot: id, localFrame, clockT } = timing.at(t);',
+      '  let total = 0;',
+      '  if (interactive) { total = film.output.frameCount; }',
+      '  activeAct.update(total, clockT);',
+      '}',
+      'void CFG;',
+    ].join('\n');
+    const write = files => {
+      for (const [rel, code] of Object.entries(files)) {
+        const p = path.resolve(tmp, rel);
+        fs.mkdirSync(path.dirname(p), { recursive: true });
+        fs.writeFileSync(p, code);
+      }
+    };
+    const run = () => {
+      const sources = collectShotSources({ film: { dir: tmp, pageDir: tmp, raw: film } });
+      const ctx = { shotSources: sources };
+      return { sources, deps: resolveShotDependencies(film, 'S2', ctx), plan: planIncrementalInvalidation(film, rippledPage, ctx, ctx) };
+    };
+    closureCases = [
+      ['config.js 写 window.__RENDER', { 'main.js': pageEntry, 'scene2.js': sceneSrc(''), 'config.js': evilCfg }, ['config.js', 'scene2.js']],
+      ['config.js 经 helper 形参写 window.__RENDER', { 'main.js': pageEntry, 'scene2.js': sceneSrc(''), 'config.js': 'function disable(g) { g.__RENDER = false; } disable(window);\nexport const CFG = 1;' }, ['config.js', 'scene2.js']],
+      ['传递导入 deep/assist.js 写 window.__RENDER', {
+        'main.js': pageEntry,
+        'scene2.js': `import { H } from './deep/assist.js';\nvoid H;\n${sceneSrc('')}`,
+        'config.js': benignCfg,
+        'deep/assist.js': 'export const H = 1; window.__RENDER = false;',
+      }, ['config.js', 'deep/assist.js', 'scene2.js']],
+      ['import 的文件不存在', { 'main.js': pageEntry, 'scene2.js': `import { H } from './missing.js';\nvoid H;\n${sceneSrc('')}`, 'config.js': benignCfg }, null],
+      ['非引擎导入越出作品目录', { 'main.js': pageEntry, 'scene2.js': `import { H } from '../outside.js';\nvoid H;\n${sceneSrc('')}`, 'config.js': benignCfg, '../outside.js': 'export const H = 1;' }, null],
+    ];
+    for (const [name, files, paths] of closureCases) {
+      write(files);
+      const { sources, deps, plan } = run();
+      const got = sources.S2 ? sources.S2.imports.map(i => i.path).sort() : null;
+      assert.deepEqual(got, paths, `${name}：采集闭包`);
+      assert.equal(deps.clock, 'global', `${name}：必须判 global，收到 ${JSON.stringify(deps.clockProof)}`);
+      if (sources.S2) assert.equal(proveShotLocalClock(sources.S2).proven, false, `${name}：proveShotLocalClock 必须拒证`);
+      assert.deepEqual(plan.reusedShots, [], `${name}：ripple 后不得复用`);
+    }
+    write({ 'main.js': pageEntry, 'scene2.js': sceneSrc(''), 'config.js': benignCfg });
+    const control = run();
+    assert.equal(control.deps.clock, 'local', `真实采集器对照正测应判 local，收到 ${JSON.stringify(control.deps.clockProof)}`);
+    assert.equal(control.deps.clockProof, 'shot-clock');
+    assert.deepEqual(control.plan.reusedShots, ['S2']);
+  } finally {
+    await fsRetryRm(path.resolve(tmp, '..', 'outside.js'), { force: true });
+    await fsRetryRm(tmp, { recursive: true, force: true });
+  }
+
+  assert.ok(coverageCases.length > 0 && escapeCases.length > 0 && closureCases.length > 0, '样本分母不能为 0');
+  console.log(`本地导入覆盖负样本 ${coverageCases.length} 条、全局对象逃逸负样本 ${escapeCases.length} 条、真实采集器链路负样本 ${closureCases.length} 条全部判 global`);
 });

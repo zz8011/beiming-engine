@@ -23,7 +23,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { defineCommand, isMain, runCli } from '../../core/foundation/cli.mjs';
 import { filmForPicture } from '../../core/foundation/film-json.mjs';
-import { filmIncrementalDigest } from '../production/incremental.js';
+import { classifyImportSpec, filmIncrementalDigest, listStaticImportSpecifiers } from '../production/incremental.js';
 import { resolveDaemonTarget } from '../offscreen/daemon.mjs';
 import { MASTER_CQ, startEncodeProbe } from '../offscreen/encode.mjs';
 
@@ -37,7 +37,6 @@ const SHARED_TREES = ['engine', 'fonts', 'assets', 'src'];
 const ENGINE_NOT_PAGE = ['render', 'audio', 'native', 'pathtrace', 'production'];
 const FILM_EXCLUDE = ['out', 'media', 'review', 'events.json', 'timeline.json', 'kinematics.json'];
 const PAGE_EXCLUDE = ['node_modules', 'cases', 'out', 'films', 'docs', 'media', 'site', 'tests', 'tools', 'examples', 'routes', 'audio', 'lab', '.github', '.claude', 'engine', 'fonts', 'assets', 'src'];
-const SHOT_IMPORT_RE = /(?:import|export)[^;='"`()]+?\bfrom\s*['"](\.\.?\/[^'"\r\n]+)['"]/g;
 
 function readShotSourceText(baseDirs, relPath) {
   if (typeof relPath !== 'string' || !relPath.trim()) return null;
@@ -52,14 +51,18 @@ function readShotSourceText(baseDirs, relPath) {
 }
 
 /**
- * 收集镜头源码 { [镜头 id]: { entry, imports } | null } 供时钟域审计（仅 Node 侧，不进浏览器模块图）：entry 是 module 入口，imports 是一层关联子模块，分开传，入口伪造不了边界。
- * 优先读取 shot.module / shot.file；若该入口仅做分发并导入相对子模块（如 main.js → scenes/act05_tsunami.js），
- * 按相对路径在作品目录边界内读取一层关联子模块，确保读全局时间 t 的镜头即使误标 clock:'local' 也会被 fail-closed 降级为 global。
+ * 收集镜头源码 { [镜头 id]: { entry, entryPath, imports } | null } 供时钟域审计（仅 Node 侧，不进浏览器模块图）。
+ * 从入口沿静态相对 import 闭包采集全部本地模块：entry 是 module 入口，imports 是 [{ path, source }]（path 为相对作品目录的规范路径），
+ * 审计器按 path 逐条核对每条本地导入都有源码覆盖，入口伪造不了边界，也不再按文件名像不像镜头 id 挑子集。
+ * 外部包（bare 导入）与确实落在仓库 engine/ 里的引擎模块不收；相对导入越出作品目录、缺文件、符号链接逃逸或解析失败一律返回 null，
+ * 交审计器 fail-closed（宁可判 global 重渲，不静默复用脏缓存）。
  */
 export function collectShotSources(ctx) {
   const shots = ctx?.film?.raw?.shots;
   if (!Array.isArray(shots)) return {};
   const baseDirs = [...new Set([ctx?.film?.dir, ctx?.film?.pageDir].filter(Boolean))];
+  const engineRoot = path.join(ROOT, 'engine');
+  const engineDir = hasDir(engineRoot) ? fs.realpathSync(engineRoot) : null;
   const sources = {};
   for (const s of shots) {
     if (!s?.id) continue;
@@ -67,37 +70,45 @@ export function collectShotSources(ctx) {
       ? s.module.trim()
       : (typeof s.file === 'string' && s.file.trim() ? s.file.trim() : null);
     const loaded = relSpec ? readShotSourceText(baseDirs, relSpec) : null;
-    if (!loaded) {
-      sources[s.id] = null;
-      continue;
-    }
-    const imports = [];
-    const baseAbs = path.resolve(loaded.base);
-    const baseReal = fs.existsSync(baseAbs) ? fs.realpathSync(baseAbs) : baseAbs;
-    const idLower = String(s.id).toLowerCase();
-    const numMatch = /(\d+)/.exec(idLower);
-    const numToken = numMatch ? numMatch[1] : null;
-    const matchedImports = [];
-    const allImports = [];
-    for (const m of loaded.code.matchAll(SHOT_IMPORT_RE)) {
-      const spec = m[1].split(/[?#]/, 1)[0];
-      if (!/\.(?:m?js|cjs|ts)$/i.test(spec)) continue;
-      const cand = path.resolve(path.dirname(loaded.path), spec);
-      if (!hasFile(cand)) continue;
-      let real;
-      try { real = fs.realpathSync(cand); } catch { continue; }
-      if (!isWithinDir(real, baseReal)) continue;
-      allImports.push(real);
-      const bn = path.basename(real).toLowerCase();
-      if (bn.includes(idLower) || (numToken && bn.includes(numToken))) matchedImports.push(real);
-    }
-    const extraFiles = matchedImports.length > 0 ? matchedImports : allImports;
-    for (const fp of extraFiles) {
-      try { imports.push(fs.readFileSync(fp, 'utf8')); } catch { /* 不可读时按主源码审计 */ }
-    }
-    sources[s.id] = { entry: loaded.code, imports };
+    sources[s.id] = loaded ? collectShotImportClosure(loaded, relSpec, engineDir) : null;
   }
   return sources;
+}
+
+// 非 JS 模块（css / json）不进源码审计，与审计器 requiredModuleKey 同一口径
+const SHOT_MODULE_SPEC = /\.(?:m?js|cjs|ts)$/i;
+
+function collectShotImportClosure(loaded, relSpec, engineDir) {
+  const baseAbs = path.resolve(loaded.base);
+  const baseReal = fs.existsSync(baseAbs) ? fs.realpathSync(baseAbs) : baseAbs;
+  const toKey = abs => path.relative(baseAbs, abs).split(path.sep).join('/');
+  const entryLex = path.resolve(baseAbs, relSpec);
+  const imports = new Map();
+  const queue = [{ lex: entryLex, specs: listStaticImportSpecifiers(loaded.code) }];
+  const queued = new Set([entryLex]);
+  while (queue.length) {
+    const { lex, specs } = queue.shift();
+    for (const raw of specs ?? []) {
+      const spec = raw.split(/[?#]/, 1)[0];
+      if (!spec.startsWith('.') || !SHOT_MODULE_SPEC.test(spec)) continue;
+      const cand = path.resolve(path.dirname(lex), spec);
+      if (!isWithinDir(cand, baseAbs)) {
+        if (engineDir && classifyImportSpec(raw) === 'engine' && hasFile(cand) && isWithinDir(fs.realpathSync(cand), engineDir)) continue;
+        return null;
+      }
+      if (!hasFile(cand)) return null;
+      let real;
+      try { real = fs.realpathSync(cand); } catch { return null; }
+      if (!isWithinDir(real, baseReal)) return null;
+      if (queued.has(cand)) continue;
+      queued.add(cand);
+      let code;
+      try { code = fs.readFileSync(cand, 'utf8'); } catch { return null; }
+      imports.set(toKey(cand), code);
+      queue.push({ lex: cand, specs: listStaticImportSpecifiers(code) });
+    }
+  }
+  return { entry: loaded.code, entryPath: toKey(entryLex), imports: [...imports].map(([p, source]) => ({ path: p, source })) };
 }
 
 export function pageTrees(ctx) {

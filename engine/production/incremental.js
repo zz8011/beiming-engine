@@ -3,9 +3,9 @@
 // 一律保守失效（宁可重算，绝不静默复用脏缓存）。
 import { sha256Hex } from '../core/hash.js';
 import { TimelineError, checkShots, shotIndex } from './timeline.js';
-import { SHOT_SOURCE_FILE_MARK, auditShotSourceClock, proveShotLocalClock } from './shot-clock-audit.mjs';
+import { SHOT_SOURCE_FILE_MARK, auditShotSourceClock, classifyImportSpec, isShotSourceInput, listStaticImportSpecifiers, proveShotLocalClock } from './shot-clock-audit.mjs';
 
-export { SHOT_SOURCE_FILE_MARK, auditShotSourceClock, proveShotLocalClock };
+export { SHOT_SOURCE_FILE_MARK, auditShotSourceClock, classifyImportSpec, isShotSourceInput, listStaticImportSpecifiers, proveShotLocalClock };
 
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isTextList = v => Array.isArray(v) && v.every(x => typeof x === 'string');
@@ -58,9 +58,7 @@ export function resolveShotDependencies(film, shotId, context = {}) {
   let sourceAudit = { usesGlobalTime: false, reasons: [] };
   if (hasShotSources) {
     const src = context.shotSources[shotId];
-    const hasValidSrc = (typeof src === 'string' && src.trim())
-      || (isObj(src) && typeof src.entry === 'string' && src.entry.trim() && (src.imports === undefined || isTextList(src.imports)));
-    if (hasValidSrc) {
+    if (isShotSourceInput(src)) {
       sourceAudit = auditShotSourceClock(src);
     } else if (declaredLocal) {
       sourceAudit = { usesGlobalTime: true, reason: 'missing-shot-source', reasons: ['missing-shot-source'] };

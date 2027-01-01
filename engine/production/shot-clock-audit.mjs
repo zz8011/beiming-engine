@@ -13,7 +13,14 @@ try {
 }
 
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
-const isTextList = v => Array.isArray(v) && v.every(x => typeof x === 'string');
+// 已识别的导入模块源码：path 是相对作品目录的规范路径，审计器按它逐条核对本地导入是否都有源码覆盖
+const isImportRecord = v => isObj(v) && typeof v.path === 'string' && v.path.length > 0 && typeof v.source === 'string';
+const isImportSourceList = v => Array.isArray(v) && v.every(x => typeof x === 'string' || isImportRecord(x));
+/** 镜头源码入参的唯一合法性口径（证明器、审计器与增量缓存共用）：imports 里允许未识别的纯字符串，但证明时只要有本地导入就拒证。 */
+export const isShotSourceInput = v => (typeof v === 'string' && v.trim() > '')
+  || (isObj(v) && typeof v.entry === 'string' && v.entry.trim() > ''
+    && (v.entryPath === undefined || (typeof v.entryPath === 'string' && v.entryPath.length > 0))
+    && (v.imports === undefined || isImportSourceList(v.imports)));
 
 const GLOBAL_TIME_PARAM_RE = /^[$_]?(?:t|tg|time|globalTime|globalT)$/i;
 const SHADER_TIME_NAME_RE = /^[$_]?t$/;
@@ -27,6 +34,9 @@ const GLOBAL_REF_OBJECTS = new Set(['window', 'globalThis', 'self', 'frames', 't
 const WINDOW_OBJECTS = new Set(['window']);
 const LOCATION_OBJECTS = new Set(['location']);
 const HISTORY_OBJECTS = new Set(['history']);
+const BENCH_ROOT_OBJECTS = new Set(['location', 'history']);
+// DOM 里能拿回 window 的 getter：出现在任何对象上都算全局对象露面
+const WINDOW_PATH_GETTERS = new Set(['defaultView', 'contentWindow']);
 const URL_SEARCH_PARAMS_OBJECTS = new Set(['URLSearchParams']);
 const OBJECT_GLOBAL = new Set(['Object']);
 const MAP_GLOBAL = new Set(['Map']);
@@ -46,7 +56,7 @@ const MUTATOR_METHODS = new Set(['push', 'unshift', 'splice', 'fill', 'copyWithi
 const SAFE_TIMING_PROPS = new Set(['fps', 'width', 'height']);
 const ALLOWED_AT_KEYS = new Set(['shot', 'localFrame', 'clockT']);
 
-// collectShotSources 把入口文件与一层 import 分开传；入口或 import 里出现这个内部边界标记就拒证，不许伪造边界
+// collectShotSources 把入口文件与 import 分开传；入口或 import 里出现这个内部边界标记就拒证，不许伪造边界
 export const SHOT_SOURCE_FILE_MARK = '/* shot-source-file */';
 
 function parseAstDetailed(src) {
@@ -412,10 +422,9 @@ function mayReferenceUpdate(node, parent) {
 const MAX_FIXED_POINT_PASSES = 64;
 
 function memoKeyForSource(input) {
+  if (!isShotSourceInput(input)) return null;
   if (typeof input === 'string') return `s:${input}`;
-  if (!isObj(input) || typeof input.entry !== 'string') return null;
-  if (input.imports !== undefined && !isTextList(input.imports)) return null;
-  return `o:${JSON.stringify([input.entry, input.imports === undefined ? 'u' : input.imports])}`;
+  return `o:${JSON.stringify([input.entry, input.entryPath ?? '', input.imports === undefined ? 'u' : input.imports])}`;
 }
 
 const auditMemo = new Map();
@@ -442,45 +451,91 @@ function findReflectiveUpdateViolation(ast, reflTracker = null) {
   return err;
 }
 
-function classifyImportSpec(spec) {
+export function classifyImportSpec(spec) {
   if (typeof spec !== 'string' || !spec || spec.startsWith('/') || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(spec)) return 'protocol';
   if (!spec.startsWith('.')) return 'bare';
   return /^(?:\.\.\/)+engine\//.test(spec) ? 'engine' : 'local';
 }
 
-const specBasename = spec => {
-  const clean = spec.split(/[?#]/, 1)[0];
-  const idx = clean.lastIndexOf('/');
-  return idx >= 0 ? clean.slice(idx + 1) : clean;
-};
+// 只有 JS 模块进源码审计；css / json 等非 JS 模块沿用采集口径，不要求源码
+const AUDITABLE_MODULE_SPEC = /\.(?:m?js|cjs|ts)$/i;
+const specPath = spec => spec.split(/[?#]/, 1)[0].replaceAll('\\', '/');
 
-function findImportGraphViolation(entryAst, importAsts, singleFile = false) {
-  const check = ast => {
-    for (const st of ast.body ?? []) {
-      if (st.type === 'ExportAllDeclaration') return 're-export (export *) is not provable';
-      if (st.type === 'ExportNamedDeclaration' && st.source) return 're-export (export … from) is not provable';
-      if (st.type === 'ImportDeclaration') {
-        const spec = st.source?.value;
-        if (!st.specifiers.length) return `side-effect import '${spec}' is not provable`;
-        if (classifyImportSpec(spec) === 'protocol') return `unsupported import specifier '${spec}' is not provable`;
-      }
-    }
-    return null;
-  };
-  let err = check(entryAst);
-  if (err || singleFile) return err;
-  const entryLocal = new Set((entryAst.body ?? []).filter(s => s.type === 'ImportDeclaration' && classifyImportSpec(s.source?.value) === 'local').map(s => specBasename(s.source.value)));
-  if (entryLocal.size && !importAsts.length) return 'missing imported module source';
-  for (const impAst of importAsts) {
-    if ((err = check(impAst))) return err;
-    for (const st of impAst.body ?? []) {
-      if (st.type === 'ImportDeclaration' && classifyImportSpec(st.source?.value) === 'local' && !entryLocal.has(specBasename(st.source.value))) {
-        return `unresolved transitive import '${st.source.value}' in imported module`;
-      }
+/** 把 fromKey 所在模块里写的相对导入 spec 解析成相对作品目录的规范路径；越出作品目录返回 null。 */
+export function resolveModuleKey(fromKey, spec) {
+  const segs = [];
+  const dir = fromKey.includes('/') ? fromKey.slice(0, fromKey.lastIndexOf('/')) : '';
+  for (const part of `${dir}/${specPath(spec)}`.split('/')) {
+    if (!part || part === '.') continue;
+    if (part === '..') { if (!segs.length) return null; segs.pop(); } else segs.push(part);
+  }
+  return segs.join('/');
+}
+
+/** 采集器用：列出一份模块源码的全部静态导入 spec（与审计器同一个解析器）；解析不了返回 null。 */
+export function listStaticImportSpecifiers(src) {
+  const ast = parseAst(src);
+  if (!ast) return null;
+  return (ast.body ?? []).filter(st => st.type === 'ImportDeclaration' && typeof st.source?.value === 'string').map(st => st.source.value);
+}
+
+// 一条导入需要哪份源码：返回要在源码表里找到的路径；null 表示不需要（外部包，或确实离开作品目录的可信引擎模块）。
+// engine 形态的 spec 只有解析后真的离开作品目录才算引擎：作品目录里自造的 engine/ 子目录仍是本地模块，必须有源码。
+function requiredModuleKey(fromKey, spec) {
+  const kind = classifyImportSpec(spec);
+  if ((kind !== 'local' && kind !== 'engine') || !AUDITABLE_MODULE_SPEC.test(specPath(spec))) return null;
+  const key = resolveModuleKey(fromKey, spec);
+  return kind === 'engine' ? key : key ?? '';
+}
+
+function checkModuleImports(ast) {
+  for (const st of ast.body ?? []) {
+    if (st.type === 'ExportAllDeclaration') return 're-export (export *) is not provable';
+    if (st.type === 'ExportNamedDeclaration' && st.source) return 're-export (export … from) is not provable';
+    if (st.type === 'ImportDeclaration') {
+      const spec = st.source?.value;
+      if (!st.specifiers.length) return `side-effect import '${spec}' is not provable`;
+      if (classifyImportSpec(spec) === 'protocol') return `unsupported import specifier '${spec}' is not provable`;
     }
   }
   return null;
 }
+
+// 未识别的纯字符串源码没有路径，只有在「整个程序只有一条需要源码的本地导入、只传了一份字符串」时才没有歧义：
+// 那份字符串只能就是这条导入的模块，按唯一解登记；多导入、传了多条、或字符串自己还有本地导入，一律拒证。
+function resolveUnidentifiedImports(entryAst, importAsts, legacyAsts, records, entryKey) {
+  if (!legacyAsts.length) return null;
+  const requiredKeys = (ast, from) => (ast.body ?? []).filter(st => st.type === 'ImportDeclaration').map(st => requiredModuleKey(from, st.source?.value)).filter(k => k !== null);
+  const entryKeys = requiredKeys(entryAst, entryKey);
+  const edges = entryKeys.length + importAsts.reduce((n, ast) => n + requiredKeys(ast, '').length, 0);
+  if (!edges) return null;
+  if (legacyAsts.length !== 1 || records.size || edges !== 1 || !entryKeys[0]) {
+    return 'unidentified imported module source: local imports need one identified { path, source } record per import';
+  }
+  records.set(entryKeys[0], legacyAsts[0]);
+  return null;
+}
+
+// 完整本地导入源码覆盖：入口与每一份已采集模块的每一条本地静态导入，都要在带路径的源码表里按解析路径找到模块，
+// 找到就继续沿它的导入走（传递导入、共享模块、环都按路径去重）。少任何一条都拒证。
+function findImportCoverageViolation(entryAst, records, entryKey) {
+  const queue = [{ ast: entryAst, key: entryKey }, ...[...records].map(([key, ast]) => ({ ast, key }))];
+  const visited = new Set([entryKey]);
+  while (queue.length) {
+    const { ast, key: from } = queue.pop();
+    for (const st of ast.body ?? []) {
+      if (st.type !== 'ImportDeclaration') continue;
+      const key = requiredModuleKey(from, st.source.value);
+      if (key === null) continue;
+      const target = records.get(key);
+      if (!target) return `missing imported module source for '${st.source.value}'`;
+      if (!visited.has(key)) { visited.add(key); queue.push({ ast: target, key }); }
+    }
+  }
+  return null;
+}
+
+const findImportGraphViolation = (entryAst, importAsts) => checkModuleImports(entryAst) || importAsts.map(checkModuleImports).find(Boolean) || null;
 
 const isPrototypeExpr = n => { const c = unwrapChain(n); return c?.type === 'MemberExpression' && ['prototype', '__proto__'].includes(staticKey(c.property, c.computed)); };
 const eachWriteLeaf = (pat, cb) => {
@@ -735,9 +790,7 @@ function auditUncached(sourceCode) {
   if (!acorn) return { usesGlobalTime: true, reason: 'acorn-unavailable', reasons: ['acorn-unavailable'] };
   const files = typeof sourceCode === 'string'
     ? (sourceCode.trim() ? [sourceCode] : null)
-    : (isObj(sourceCode) && typeof sourceCode.entry === 'string' && sourceCode.entry.trim() && (sourceCode.imports === undefined || isTextList(sourceCode.imports))
-      ? [sourceCode.entry, ...(sourceCode.imports ?? [])]
-      : null);
+    : (isShotSourceInput(sourceCode) ? [sourceCode.entry, ...(sourceCode.imports ?? []).map(it => typeof it === 'string' ? it : it.source)] : null);
   if (!files) return { usesGlobalTime: true, reason: 'unparsed-update', reasons: ['unparsed-update'] };
   const asts = [];
   for (const src of files) {
@@ -751,7 +804,7 @@ function auditUncached(sourceCode) {
   let matchedUpdate = false, unparsedParam = false, shaderBound = false, renderParamsGlobal = false;
   let hasUpdateCallSite = false;
   for (const ast of asts) {
-    const dynErr = findImportGraphViolation(ast, [], true) || findDynamicCodeViolation(ast) || findReflectiveUpdateViolation(ast);
+    const dynErr = checkModuleImports(ast) || findDynamicCodeViolation(ast) || findReflectiveUpdateViolation(ast);
     if (dynErr) reasons.push(dynErr);
     const parents = collectParents(ast);
     const defs = collectUpdateDefs(ast);
@@ -908,6 +961,51 @@ function isBareReturnStmt(node) {
   return false;
 }
 
+// 全局对象逃逸撤销守卫豁免（正向白名单，不追别名怎么流）：
+// window/globalThis/self/frames/top/parent 及其成员自引用、非 class 成员里的 this，只许当「静态属性访问的接收者」
+// 或「已识别 Object/Reflect 改写调用的首参」（写什么键由上面的逐键规则核对）；location/history 只许当静态属性访问的接收者。
+// 其余任何位置都算逃逸——helper 实参、数组/对象容器、return/throw、call/apply/bind、计算键、typeof 以外的运算——
+// 一逃逸就撤销无头禁用守卫豁免，被守卫的分支体照常进保守审计。
+function findSensitiveRootEscape({ ast, scopes, parents, globalTracker, reflTracker }) {
+  const isMember = n => n?.type === 'MemberExpression' || n?.type === 'OptionalMemberExpression';
+  const keyed = (n, names, isRoot) => n?.type === 'MemberExpression' && !n.computed && names.has(staticKey(n.property, false)) && isRoot(unwrapChain(n.object));
+  const isGlobal = n => { const c = unwrapChain(n); return Boolean(c) && (globalTracker.isGlobalRef(c) || keyed(c, GLOBAL_REF_OBJECTS, isGlobal)); };
+  const isBench = n => { const c = unwrapChain(n); return isUnshadowedGlobal(c, scopes, BENCH_ROOT_OBJECTS) || keyed(c, BENCH_ROOT_OBJECTS, isGlobal); };
+  // class 方法 / 构造器 / 访问器里的 this 是实例；其余（顶层、普通函数、对象字面量方法、箭头函数继承的外层）都可能是全局
+  const isInstanceThis = node => {
+    for (let p = parents.get(node); p; p = parents.get(p)) {
+      if (isFnNode(p) && p.type !== 'ArrowFunctionExpression') return parents.get(p)?.type === 'MethodDefinition';
+    }
+    return false;
+  };
+  let err = null;
+  const escape = what => { err = `${what} escapes its allowlisted use; headless-disabled guard exemption is revoked`; return false; };
+  walk(ast, node => {
+    if (err) return false;
+    const p = parents.get(node);
+    const owner = p?.type === 'ChainExpression' ? parents.get(p) : p;
+    let kind = null;
+    if (node.type === 'ThisExpression') { if (!isInstanceThis(node)) kind = 'this'; }
+    else if (node.type === 'OptionalMemberExpression' && !node.computed && GLOBAL_REF_OBJECTS.has(staticKey(node.property, false)) && isGlobal(unwrapChain(node.object))) return escape('optional-chain global self-reference');
+    else if (isGlobal(node) && !(p && isGlobal(p))) kind = 'global object';
+    else if (isBench(node) && !(p && isBench(p))) kind = 'location/history';
+    if (!kind) return;
+    if (isMember(owner) && owner.object === node && !owner.computed) return;
+    if (owner?.type === 'UnaryExpression' && owner.operator === 'typeof' && owner.argument === node) return;
+    if (kind !== 'location/history' && owner?.type === 'CallExpression' && owner.arguments[0] && unwrapChain(owner.arguments[0]) === node) {
+      const info = reflTracker.callInfo(owner);
+      if (info && REFLECTIVE_MUTATORS.has(info.method) && !info.dynamicArgs && info.args === owner.arguments) return;
+    }
+    return escape(kind);
+  });
+  if (!err) {
+    walk(ast, node => {
+      if (isMember(node) && !node.computed && WINDOW_PATH_GETTERS.has(staticKey(node.property, false))) return escape(`window getter '${staticKey(node.property, false)}'`);
+    });
+  }
+  return err;
+}
+
 function collectHeadlessDisabledBranches(entryCtx, importCtxs) {
   const { ast: entryAst, scopes: entryScopes } = entryCtx;
   const disabledFlags = new Set();
@@ -920,6 +1018,7 @@ function collectHeadlessDisabledBranches(entryCtx, importCtxs) {
   };
   for (const { ast, scopes: sc, globalTracker, reflTracker } of [entryCtx, ...importCtxs]) {
     if (!globalTracker.converged || !reflTracker.converged) { markBoth(); break; }
+    if (findSensitiveRootEscape({ ast, scopes: sc, parents: collectParents(ast), globalTracker, reflTracker })) markBoth();
     const isGlobal = globalTracker.isGlobalRef;
     const isSpec = (n, names) => { const c = unwrapChain(n); return isUnshadowedGlobal(c, sc, names) || (c?.type === 'MemberExpression' && isGlobal(c.object) && names.has(staticKey(c.property, c.computed))); };
     const targetKind = n => (isGlobal(n) || isPrototypeExpr(n)) ? 'global' : (unwrapChain(n)?.type === 'ThisExpression' ? 'this' : ((isSpec(n, LOCATION_OBJECTS) || isSpec(n, HISTORY_OBJECTS)) ? 'bench' : null));
@@ -1200,8 +1299,9 @@ function proveUncached(input) {
   const fail = reason => ({ proven: false, reasons: [reason] });
   if (!acorn) return fail('acorn-unavailable');
   const entrySrc = typeof input === 'string' ? input : (isObj(input) && typeof input.entry === 'string' ? input.entry : null);
-  const importSrcs = typeof input === 'string' ? [] : (isObj(input) ? (input.imports === undefined ? [] : (isTextList(input.imports) ? input.imports : null)) : null);
-  if (entrySrc === null || importSrcs === null || !entrySrc.trim()) return fail('missing-shot-source');
+  const importItems = typeof input === 'string' ? [] : (isShotSourceInput(input) ? (input.imports ?? []) : null);
+  if (entrySrc === null || importItems === null || !entrySrc.trim()) return fail('missing-shot-source');
+  const importSrcs = importItems.map(it => typeof it === 'string' ? it : it.source);
   if (entrySrc.includes(SHOT_SOURCE_FILE_MARK) || importSrcs.some(s => s.includes(SHOT_SOURCE_FILE_MARK))) return fail('source contains internal boundary marker');
 
   const parsedEntry = parseAstDetailed(entrySrc);
@@ -1211,11 +1311,14 @@ function proveUncached(input) {
     return fail('unbalanced-source');
   }
   const entryAst = parsedEntry.ast;
-  const importAsts = [];
-  for (const s of importSrcs) {
-    const a = parseAst(s);
+  const importAsts = [], legacyAsts = [], records = new Map();
+  for (const it of importItems) {
+    const a = parseAst(typeof it === 'string' ? it : it.source);
     if (!a) return fail('unbalanced-source');
     importAsts.push(a);
+    if (typeof it === 'string') legacyAsts.push(a);
+    else if (records.has(it.path) && records.get(it.path) !== a) return fail(`conflicting imported module source for '${it.path}'`);
+    else records.set(it.path, a);
   }
 
   const makeCtx = ast => { const sc = buildScopes(ast), globalTracker = collectGlobalAliases(ast, sc); return { ast, scopes: sc, parents: collectParents(ast), globalTracker, reflTracker: collectReflectionAliases(ast, sc, globalTracker) }; };
@@ -1223,7 +1326,10 @@ function proveUncached(input) {
   const { scopes, parents } = entryCtx;
 
   // 1) 收集入口与所有 import 的 update 定义，禁止动态执行、非法 import 图与反射定义 update，并校核 shader uTime 绑定
-  const graphErr = findImportGraphViolation(entryAst, importAsts);
+  // 纯字符串源码没有可识别路径：只要有人需要本地导入源码就拒证，不存在「传 1 个冒充 N 个」的通道
+  const graphErr = findImportGraphViolation(entryAst, importAsts)
+    || resolveUnidentifiedImports(entryAst, importAsts, legacyAsts, records, typeof input.entryPath === 'string' ? input.entryPath : 'entry.js')
+    || findImportCoverageViolation(entryAst, records, typeof input.entryPath === 'string' ? input.entryPath : 'entry.js');
   if (graphErr) return fail(graphErr);
   const dynErr = findDynamicCodeViolation(entryAst, scopes) || findReflectiveUpdateViolation(entryAst, entryCtx.reflTracker)
     || importCtxs.map(c => findDynamicCodeViolation(c.ast, c.scopes) || findReflectiveUpdateViolation(c.ast, c.reflTracker)).find(Boolean);
