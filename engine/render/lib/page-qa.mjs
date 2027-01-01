@@ -8,58 +8,88 @@ import { decodePng } from './png.mjs';
 
 const ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 
-// 写入独立画布（不写回作品）。复用原画布的 draw 调用和状态，但 fillText/strokeText 不进副本，
+// 写入独立画布（不写回作品）。对未接触文字的上下文惰性跳过镜像分配与重放；遇写字、含字源或 clip() 时 fail-closed 物化快照并同步状态栈与路径，
 // 因而图文交错、save/clip、画完文字后再盖图、把画布 drawImage 到另一层都能取到真实的无字背景。
 function installBackgrounds() {
   const qa = window.__BMQA, mirrors = new WeakMap(), byCanvas = new WeakMap(), privateCanvases = new WeakSet();
-  const mirror = ctx => {
+  const PATH_OP = /^(moveTo|lineTo|bezierCurveTo|quadraticCurveTo|arc|arcTo|ellipse|rect|roundRect|closePath)$/, TX_OP = /^(translate|rotate|scale|transform|setTransform|resetTransform)$/;
+  const reset = m => { m.live = m.text = m.pathReset = false; m.stack.length = m.path.length = 0; m.pathTx = null; m.depth = 0; m.clipDepth = Infinity; };
+  const state = ctx => {
     if (privateCanvases.has(ctx.canvas)) return null;
     let m = mirrors.get(ctx);
     if (!m) {
+      m = { c: null, ctx: null, live: false, text: false, stack: [], path: [], pathTx: null, pathReset: false, depth: 0, clipDepth: Infinity };
+      mirrors.set(ctx, m); byCanvas.set(ctx.canvas, m);
+    }
+    return m;
+  };
+  const snap = (ctx, props) => ({ p: props.map(k => [k, ctx[k]]), t: ctx.getTransform(), d: ctx.getLineDash() });
+  const applySnap = (dst, st) => { for (const [k, v] of st.p) dst[k] = patterns.get(v) || v; dst.setTransform(st.t); dst.setLineDash(st.d); };
+  const fullClear = (ctx, [x, y, w, h]) => ctx.getTransform().isIdentity && x <= 0 && y <= 0 && w >= ctx.canvas.width && h >= ctx.canvas.height && x + w >= ctx.canvas.width && y + h >= ctx.canvas.height;
+  const materialize = (ctx, m, props) => {
+    if (!m.c) {
       const c = document.createElement('canvas');
       privateCanvases.add(c);
       c.width = ctx.canvas.width; c.height = ctx.canvas.height;
-      m = { c, ctx: c.getContext('2d', ctx.getContextAttributes()), text: false };
-      mirrors.set(ctx, m); byCanvas.set(ctx.canvas, m);
+      m.c = c; m.ctx = c.getContext('2d', ctx.getContextAttributes());
     }
-    if (m.c.width !== ctx.canvas.width) m.c.width = ctx.canvas.width;
-    if (m.c.height !== ctx.canvas.height) m.c.height = ctx.canvas.height;
-    return m;
+    if (m.c.width !== ctx.canvas.width) m.c.width = ctx.canvas.width; if (m.c.height !== ctx.canvas.height) m.c.height = ctx.canvas.height;
+    if (ctx.canvas.width > 0 && ctx.canvas.height > 0) {
+      m.ctx.save(); m.ctx.setTransform(1, 0, 0, 1, 0, 0); m.ctx.globalAlpha = 1; m.ctx.globalCompositeOperation = 'copy';
+      m.ctx.filter = 'none'; m.ctx.shadowBlur = 0; m.ctx.shadowColor = 'rgba(0,0,0,0)';
+      m.ctx.drawImage(ctx.canvas, 0, 0); m.ctx.restore();
+    }
+    for (const st of m.stack) { applySnap(m.ctx, st); m.ctx.save(); }
+    if (m.pathReset) m.ctx.beginPath();
+    if (m.path.length) { m.ctx.setTransform(m.pathTx); for (const [pk, pa] of m.path) m.ctx[pk](...pa); }
+    applySnap(m.ctx, snap(ctx, props));
+    m.stack.length = m.path.length = 0; m.pathTx = null; m.pathReset = false; m.live = true;
   };
   for (const C of [window.HTMLCanvasElement, window.OffscreenCanvas].filter(Boolean)) {
     for (const k of ['width', 'height']) {
       const d = Object.getOwnPropertyDescriptor(C.prototype, k);
       Object.defineProperty(C.prototype, k, { ...d, set(v) {
         d.set.call(this, v);
-        const m = byCanvas.get(this); if (m) m.c[k] = this[k];
+        const m = byCanvas.get(this); if (m) { if (m.c) m.c[k] = this[k]; reset(m); }
       } });
     }
   }
   const patterns = new WeakMap();
   for (const C of [window.CanvasRenderingContext2D, window.OffscreenCanvasRenderingContext2D].filter(Boolean)) {
+    const props = [];
     for (const k of Object.getOwnPropertyNames(C.prototype)) {
       const d = Object.getOwnPropertyDescriptor(C.prototype, k);
       if (d.set) {
+        if (d.get) props.push(k);
         Object.defineProperty(C.prototype, k, { ...d, set(v) {
+          const pat = patterns.get(v);
+          try { const m = state(this); if (m && !m.live && pat) { materialize(this, m, props); m.text = true; } } catch { qa.backgroundError = true; }
           d.set.call(this, v);
-          try { const m = mirror(this); if (m) m.ctx[k] = patterns.get(v) || this[k]; } catch { qa.backgroundError = true; }
+          try { const m = state(this); if (m?.live) m.ctx[k] = pat || this[k]; } catch { qa.backgroundError = true; }
         } });
       } else if (typeof d.value === 'function' && !/^(constructor$|get|is|measure|create(?!Pattern))/.test(k)) {
+        const isText = k === 'fillText' || k === 'strokeText', isSrc = k === 'drawImage' || k === 'createPattern';
         Object.defineProperty(C.prototype, k, { ...d, value: function (...args) {
+          let m, src;
+          try { m = state(this); src = isSrc ? byCanvas.get(args[0]) : null; if (m && !m.live && (isText || src?.text || k === 'clip')) materialize(this, m, props); } catch { qa.backgroundError = true; }
           const result = d.value.apply(this, args);
           try {
-            const m = mirror(this);
-            if (m) {
-              if (k === 'fillText' || k === 'strokeText') m.text = true;
+            if (!m) return result;
+            if (k === 'save') { m.depth++; if (m.live) m.ctx.save(); else m.stack.push(snap(this, props)); }
+            else if (k === 'restore') { if (m.depth > 0 && --m.depth < m.clipDepth) m.clipDepth = Infinity; if (m.live) m.ctx.restore(); else m.stack.pop(); }
+            else if (k === 'reset') { reset(m); if (m.c) m.ctx.reset?.(); }
+            else if (m.live) {
+              if (isText) m.text = true;
+              else if (k === 'clearRect' && m.depth === 0 && m.clipDepth === Infinity && fullClear(this, args)) { m.live = m.text = m.pathReset = false; m.path.length = 0; m.pathTx = null; }
               else {
-                if (k === 'drawImage' || k === 'createPattern') {
-                  const src = byCanvas.get(args[0]);
-                  if (src?.text) { args[0] = src.c; m.text = true; }
-                }
+                if (k === 'clip') m.clipDepth = Math.min(m.clipDepth, m.depth);
+                if (src?.text) { args[0] = src.c; m.text = true; }
                 const copy = m.ctx[k](...args);
                 if (k === 'createPattern' && result && copy) patterns.set(result, copy);
               }
-            }
+            } else if (k === 'beginPath') { m.path.length = 0; m.pathTx = null; m.pathReset = true; }
+            else if (PATH_OP.test(k)) { if (!m.path.length) m.pathTx = this.getTransform(); m.path.push([k, args]); }
+            else if (m.path.length && TX_OP.test(k)) m.path.push([k, args]);
           } catch { qa.backgroundError = true; }
           return result;
         } });
