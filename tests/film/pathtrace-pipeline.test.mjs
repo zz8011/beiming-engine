@@ -759,6 +759,13 @@ test('真打包器：渲到一半停下，渲好的帧下次接着用，只渲�
   assert.equal((await build({ width: 80 })).rendered, 36);
 }));
 
+const lastStillsUsage = outRoot => {
+  const usageFiles = fs.readdirSync(outRoot, { recursive: true }).filter(n => n.endsWith('pathtrace-stills.usage.json')).sort();
+  return JSON.parse(fs.readFileSync(path.join(outRoot, usageFiles.at(-1)), 'utf8')).usage;
+};
+const nothingKept = outRoot => fs.readdirSync(outRoot, { recursive: true }).filter(n => /pt-frames.*\.png$|video\.mp4$/.test(n));
+const shaderErrorAt = (frame, seen) => seen.includes(`第 ${frame} 帧`) && /渲不出来：自写的着色代码有语法错：unexpected token `identifier `o``/.test(seen);
+
 // 那句话走错误输出、应答走标准输出，两条管子谁先到都不能让画错的帧留下来
 for (const late of [false, true]) {
   test(`真打包器：自写着色代码有语法错，渲染程序去掉它们照样画（那句话比应答${late ? '晚' : '早'}到）：当场停、说出是哪一行，这一批一张也不进缓存和成片`, () => withRealBundler(async ({ stills, build, outRoot }) => {
@@ -773,6 +780,8 @@ for (const late of [false, true]) {
       for (const frames of [[22, 23], [22], [20, 21, 22, 23]]) {
         await assert.rejects(() => stills(frames), e => failed(e) && e.message.includes('第 22 帧'), '那句话比应答早到晚到，报的都是出错的那一帧');
         assert.deepEqual(kept(), []);
+        // 那句话晚到 80ms：出错帧的应答早过了 settle 窗口入了账，也要撤回，已核验只剩它前面的帧
+        assert.deepEqual(lastStillsUsage(outRoot).verified, { gpuSeconds: frames.length > 2 ? 0.008 : 0, renderedFrames: frames.length > 2 ? 2 : 0 });
       }
       await assert.rejects(() => build(), failed);
       assert.deepEqual(kept(), []);
@@ -844,13 +853,6 @@ test('真打包器：前两帧的应答还攒在 settle 窗口里、出错帧紧
   }
   assert.equal((await stills([20, 21, 22, 23])).rendered, 4, '出错批一张也不接着用');
 }));
-
-const lastStillsUsage = outRoot => {
-  const usageFiles = fs.readdirSync(outRoot, { recursive: true }).filter(n => n.endsWith('pathtrace-stills.usage.json')).sort();
-  return JSON.parse(fs.readFileSync(path.join(outRoot, usageFiles.at(-1)), 'utf8')).usage;
-};
-const nothingKept = outRoot => fs.readdirSync(outRoot, { recursive: true }).filter(n => /pt-frames.*\.png$|video\.mp4$/.test(n));
-const shaderErrorAt = (frame, seen) => seen.includes(`第 ${frame} 帧`) && /渲不出来：自写的着色代码有语法错：unexpected token `identifier `o``/.test(seen);
 
 // 归因只认错误输出上的作业标记，不看应答早晚：下面头一种里出错帧的应答早到、后一种里前几帧的应答都还攒着，
 // 父进程看到的和第 22 帧出错时一模一样，照样各报各的帧
