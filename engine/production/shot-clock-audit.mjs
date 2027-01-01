@@ -384,6 +384,25 @@ function hasRenderParamsGlobalTime(ast) {
   return hit;
 }
 
+// 是否可能引用到 update。渲染器无条件把全局时间作为第 0 个实参交给 window.render，入口形参叫什么、怎么绑定
+// （默认值 / rest / 解构 / arguments）静态都追不全，所以这里只按 Fail-Closed 识别调用点，不按形参名字判断页面有没有时钟输入：
+// 追不到键名的计算成员访问 obj[k]、解构或别名带出的 update、拼出来的 'update' 字符串都算，唯独 update 自身的定义键不算。
+function mayReferenceUpdate(node, parent) {
+  if (node.type === 'MemberExpression') {
+    const k = staticKey(node.property, node.computed);
+    return k === 'update' || (node.computed && k === null);
+  }
+  if (node.type === 'Identifier') {
+    return node.name === 'update' && !(parent && (
+      (parent.type === 'FunctionDeclaration' && parent.id === node)
+      || (parent.type === 'VariableDeclarator' && parent.id === node)
+      || (parent.type === 'MethodDefinition' && parent.key === node)
+      || (parent.type === 'Property' && parent.key === node && isFnNode(parent.value))
+    ));
+  }
+  return (node.type === 'Literal' || node.type === 'TemplateLiteral') && staticKey(node, true) === 'update';
+}
+
 // ───────────────────────── 1. auditShotSourceClock ─────────────────────────
 
 const MAX_FIXED_POINT_PASSES = 64;
@@ -432,6 +451,8 @@ function findDynamicCodeViolation(ast) {
   walk(ast, (node, parent) => {
     if (err) return false;
     if (node.type === 'WithStatement') { err = 'with statement is not provable'; return false; }
+    // 动态 import() 的模块源码不进镜头源码收集，读不到就无法审计
+    if (node.type === 'ImportExpression' || node.type === 'DynamicImport') { err = 'dynamic import() is not provable'; return false; }
     if (node.type === 'Identifier' && node.name === 'eval' && !isNonReadIdent(node, parent)) {
       err = 'dynamic code execution (eval) is not provable';
       return false;
@@ -597,7 +618,7 @@ function auditUncached(sourceCode) {
   if (!asts.length) return { usesGlobalTime: true, reason: 'unparsed-update', reasons: ['unparsed-update'] };
   const reasons = [];
   let matchedUpdate = false, unparsedParam = false, shaderBound = false, renderParamsGlobal = false;
-  let hasUpdateCallSite = false, hasPageClockInput = false;
+  let hasUpdateCallSite = false;
   for (const ast of asts) {
     const dynErr = findDynamicCodeViolation(ast) || findReflectiveUpdateViolation(ast);
     if (dynErr) reasons.push(dynErr);
@@ -618,25 +639,16 @@ function auditUncached(sourceCode) {
         if (read) reasons.push(`update() reads global time parameter '${tName}'`);
       }
     }
-    walk(ast, node => {
+    walk(ast, (node, parent) => {
       if (!shaderBound && isShaderUTimeAssign(node)) shaderBound = true;
-      // 若页面入口存在 *.update 成员引用或裸 update() 调用且页面侧有 pageTiming() 或 render(t) 等全局时间入口，强制转入 proveShotLocalClock 严格证明
-      if ((node.type === 'MemberExpression' && staticKey(node.property, node.computed) === 'update')
-        || (node.type === 'CallExpression' && node.callee?.type === 'Identifier' && node.callee.name === 'update')) {
-        hasUpdateCallSite = true;
-      }
-      if (node.type === 'CallExpression' && node.callee?.type === 'Identifier' && node.callee.name === 'pageTiming') {
-        hasPageClockInput = true;
-      }
-      if (isFnNode(node) && node.params.some(p => p.type === 'Identifier' && GLOBAL_TIME_PARAM_RE.test(p.name)) && !defs.some(d => d.fn === node)) {
-        hasPageClockInput = true;
-      }
+      if (mayReferenceUpdate(node, parent)) hasUpdateCallSite = true;
     });
     if (!renderParamsGlobal && hasRenderParamsGlobalTime(ast)) renderParamsGlobal = true;
   }
   if (shaderBound) reasons.push('shader uniform uTime bound to global t');
   if (renderParamsGlobal) reasons.push('render params pass global t');
-  if (hasUpdateCallSite && hasPageClockInput && reasons.length === 0) reasons.push('update() call site requires shot-clock proof');
+  // 只要可能调用到 update 就必须由 proveShotLocalClock 正向证明；审计不再凭「形参名不像时间」直接放行 local
+  if (hasUpdateCallSite && reasons.length === 0) reasons.push('update() call site requires shot-clock proof');
   if ((!matchedUpdate || unparsedParam) && reasons.length === 0) return { usesGlobalTime: true, reason: 'unparsed-update', reasons: ['unparsed-update'] };
   return { usesGlobalTime: reasons.length > 0, ...(reasons.length > 0 ? { reason: reasons[0] } : {}), reasons };
 }
@@ -1360,23 +1372,21 @@ function proveUncached(input) {
   });
   if (rebindErr) return fail(rebindErr);
 
-  // 6) 找到包含 timing.at() 的 renderFn，确定页面时间名集合（含别名如 const tt = t; timing.at(tt)）
+  // 6) 包含 timing.at() 的函数就是时间入口，页面时间名 = 它的首参（渲染器把全局时间作为第 0 个实参传入）
   let renderFn = entryAst;
   for (let cur = dest; cur; cur = parents.get(cur)) {
     if (isFnNode(cur)) { renderFn = cur; break; }
   }
+  // 页面时间只经时间入口的首参进入：timing.at() 必须直接吃所在函数的首参（仅允许带默认值的标识符）。
+  // 写在顶层、吃别名、或所在函数不是入口时，真正的入口形参不在页面时间名集合里，update 收到全局时间也追不到
+  const firstParam = isFnNode(renderFn) ? renderFn.params[0] : null;
+  const firstParamId = firstParam?.type === 'Identifier' ? firstParam
+    : (firstParam?.type === 'AssignmentPattern' && firstParam.left.type === 'Identifier' ? firstParam.left : null);
+  const firstParamBinding = firstParamId ? scopes.resolve(firstParamId, firstParamId.name) : null;
+  if (!firstParamBinding || scopes.resolve(atArgNode, atArgName) !== firstParamBinding) {
+    return fail('timing.at() must take the first parameter of the function that owns it');
+  }
   const pageTimeNames = new Set([atArgName]);
-  if (isFnNode(renderFn) && renderFn.params[0]) {
-    for (const id of collectPatternIds(renderFn.params[0])) pageTimeNames.add(id.name);
-  }
-  const atArgBinding = scopes.resolve(atArgNode, atArgName);
-  if (atArgBinding) {
-    walk(renderFn, node => {
-      if (node.type === 'VariableDeclarator' && node.id.type === 'Identifier' && scopes.resolve(node.id, node.id.name) === atArgBinding && node.init) {
-        walk(node.init, (n, p) => { if (n.type === 'Identifier' && !isNonReadIdent(n, p)) pageTimeNames.add(n.name); });
-      }
-    });
-  }
 
   // 7) 入口中所有 update 调用点校验 + 页面时间名逃逸校验
   const entryUpdateFnNodes = new Set(entryUpdateDefs.map(d => d.fn));
@@ -2153,6 +2163,30 @@ function checkFilmTaint(entryAst, scopes, parents, renderFn, callArgNodes, filmR
     if (failClosedErr) return failClosedErr;
     const iHit = exprHit(impAst, impScopes, null, impTainted, taintedWindowProps, impUnres, impGlobalTracker, impParents);
     if (iHit) return `film timing source '${iHit}' in imported module`;
+    const eTaint = importedExportTaint(impAst, impScopes, impTainted);
+    if (eTaint) return `film timing source '${eTaint}' exported from an imported module`;
+  }
+  return null;
+}
+
+// import 模块的导出污点以「被导出的局部绑定是否受污」为准：解构 / 别名 / 重赋值后的绑定出现不是读取表达式，
+// 扫描成员读取看不到它。转手再导出（export … from / export *）的模块源码不在审计范围内，追不到就拒证。
+function importedExportTaint(ast, sc, tainted) {
+  const taintedName = id => {
+    if (id?.type !== 'Identifier') return null;
+    const b = sc.resolve(id, id.name);
+    return b && tainted.has(b) ? id.name : null;
+  };
+  for (const st of ast.body) {
+    if (st.type === 'ExportAllDeclaration') return 're-export (export *)';
+    if (st.type !== 'ExportNamedDeclaration' && st.type !== 'ExportDefaultDeclaration') continue;
+    if (st.source) return 're-export (export … from)';
+    const d = st.declaration;
+    const ids = d?.type === 'VariableDeclaration' ? d.declarations.flatMap(decl => collectPatternIds(decl.id)) : [d?.id];
+    for (const id of [...ids, ...(st.specifiers ?? []).map(sp => sp.local)]) {
+      const n = taintedName(id);
+      if (n) return n;
+    }
   }
   return null;
 }

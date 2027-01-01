@@ -2086,3 +2086,141 @@ test('负测 34（必红）：动态不动点长链收敛与超限 fail-closed�
     },
   );
 });
+
+// 负测 35（必红）：页面入口形参的任何绑定形态都可能接住渲染器传入的全局时间；导入模块受污的绑定经任何导出形态都带污点
+test('负测 35（必红）：入口形参默认值 / rest / 解构 / arguments / 改名与解构、动态键调用 update 不得绕过证明；导入模块解构、别名、重赋值、default、重导出与动态 import 的时序污点一律 fail-closed', () => {
+  const rippled = retimeShot(proofFilm(), 'S1', { out: 60 }, { mode: 'ripple' }).film;
+  const ctxOf = source => ({ shotSources: { S2: source } });
+  const assertGlobal = (name, source) => {
+    const ctx = ctxOf(source);
+    assert.equal(resolveShotDependencies(proofFilm(), 'S2', ctx).clock, 'global', `${name}：必须判 global`);
+    assert.deepEqual(planIncrementalInvalidation(proofFilm(), rippled, ctx, ctx).reusedShots, [], `${name}：ripple 后不得复用`);
+  };
+  const assertRejected = (name, source, reasonPart) => {
+    const proof = proveShotLocalClock(source);
+    assert.equal(proof.proven, false, `${name}：proveShotLocalClock 必须拒证`);
+    assert.notEqual(proof.reasons[0], 'unbalanced-source', `${name}：样本必须是合法 JS`);
+    if (reasonPart) assert.ok(proof.reasons[0].includes(reasonPart), `${name}：原因是 ${proof.reasons[0]}，应含 ${reasonPart}`);
+    assertGlobal(name, source);
+  };
+
+  // 1) 没有局部时钟的页面：update 不读时钟形参，入口把第 0 个实参（渲染器给的全局时间）当进度送进 update。
+  //    形参叫什么、怎么绑定都一样，审计必须把它送进证明通道，不得凭形参名字直接判 local
+  const ignoredClock = 'const activeAct = { update(progress, t) { return progress; } };\n';
+  const noClockPages = [
+    ['默认值形参', 'function render(t = 0) { activeAct.update(t, 0); }'],
+    ['默认值形参改名', 'function render(sec = 0) { activeAct.update(sec, 0); }'],
+    ['嵌套默认值表达式', 'function render(t = { x: 1 }.x) { activeAct.update(t, 0); }'],
+    ['rest 形参', 'function render(...args) { activeAct.update(args[0], 0); }'],
+    ['数组解构形参', 'function render([x]) { activeAct.update(x, 0); }'],
+    ['无参 + arguments', 'function render() { activeAct.update(arguments[0], 0); }'],
+    ['箭头函数入口', 'window.render = (t = 0) => { activeAct.update(t, 0); };'],
+    ['对象方法入口', 'const page = { render(t = 0) { activeAct.update(t, 0); } }; window.render = page.render;'],
+    ['类方法入口', 'class Page { render(t = 0) { activeAct.update(t, 0); } }'],
+    ['解构改名带出 update', 'const { update: go } = activeAct; function render(x) { go(x, 0); }'],
+    ['拼接的动态键调用', 'const key = "up" + "date"; function render(x) { activeAct[key](x, 0); }'],
+    ['字符串字面量作动态键', 'const key = "update"; function render(x) { activeAct[key](x, 0); }'],
+  ];
+  for (const [name, body] of noClockPages) {
+    const source = ignoredClock + body;
+    const audit = auditShotSourceClock(source);
+    assert.equal(audit.usesGlobalTime, true, `${name}：审计必须要求镜头时钟证明，收到 ${JSON.stringify(audit)}`);
+    assert.equal(audit.reasons[0], 'update() call site requires shot-clock proof', `${name}：${audit.reasons[0]}`);
+    assertGlobal(name, source);
+  }
+  // 对照：源码里确实碰不到 update（没有调用点）且 update 不读时钟形参时，审计仍不要求证明
+  assert.equal(auditShotSourceClock('function update(progress, t) { return progress * 2; }').usesGlobalTime, false);
+  console.log(`入口形参负样本 ${noClockPages.length} 条全部判 global`);
+
+  // 2) 证明通道：局部时钟只能经入口首参进入；默认值标识符形参可证，rest / 解构 / 别名 / 顶层解构 / arguments 不可证
+  const withRender = (renderLine, { call = 'activeAct.update(progress, clockT)', atArg = 't', head = '' } = {}) => withEntry(
+    e => e.replace('function render(t, input = {}) {', `${renderLine}\n  ${head}`).replace('timing.at(t)', `timing.at(${atArg})`),
+    call,
+  );
+  assert.equal(proveShotLocalClock(withRender('function render(t = 0, input = {}) {')).proven, true, '默认值标识符形参是合法的入口形态');
+  assert.equal(proveShotLocalClock(withRender('function render(sec, input = {}) {', { atArg: 'sec' })).proven, true, '入口形参改名不影响证明');
+  const FIRST_PARAM = 'timing.at() must take the first parameter';
+  assertRejected('rest 形参入口', withRender('function render(...args) {', { call: 'activeAct.update(0, clockT)', atArg: 'args' }), FIRST_PARAM);
+  assertRejected('解构形参入口', withRender('function render({ valueOf }) {', { call: 'activeAct.update(0, clockT)', atArg: 'valueOf' }), FIRST_PARAM);
+  assertRejected('timing.at 吃首参的别名', withRender('function render(t, input = {}) {', { atArg: 'tt', head: 'const tt = t;' }), FIRST_PARAM);
+  const topLevelAt = renderTail => ({
+    entry: [
+      "import { pageTiming } from '../../engine/production/timeline.js';",
+      "const film = await (await fetch('./film.json')).json();",
+      'const timing = pageTiming(film);',
+      'const activeAct = makeScene();',
+      'const t0 = 0;',
+      'const { shot: id, localFrame, clockT } = timing.at(t0);',
+      renderTail,
+    ].join('\n'),
+    imports: proofPage().imports,
+  });
+  assertRejected('timing.at 写在顶层、入口形参当进度', topLevelAt('function render(tt) { activeAct.update(tt, clockT); }'), FIRST_PARAM);
+  assertRejected('timing.at 写在顶层、箭头函数挂到 window.render', topLevelAt('window.render = (tt) => { activeAct.update(tt, clockT); };'), FIRST_PARAM);
+  assertRejected(
+    '无参入口经 arguments 取全局时间',
+    withRender('function render() {', {
+      atArg: 'pageT',
+      head: 'const pageT = arguments[0];',
+      call: 'activeAct.update(arguments[0] * 0.5, clockT)',
+    }),
+    FIRST_PARAM,
+  );
+
+  // 3) 导入模块：受污的局部绑定一经导出（解构 / 别名 / 重赋值 / default / 重导出），入口怎样导入都带污点
+  const FETCH = "await (await fetch('./film.json')).json()";
+  const entryImporting = (spec, value) => ({
+    entry: [
+      "import { pageTiming } from '../../engine/production/timeline.js';",
+      `import ${spec} from './cfg.mjs';`,
+      "const film = await (await fetch('./film.json')).json();",
+      'const timing = pageTiming(film);',
+      'const activeAct = { update(progress, t) { return progress; } };',
+      'function render(t) {',
+      '  const { shot: id, localFrame, clockT } = timing.at(t);',
+      `  activeAct.update(${value}, clockT);`,
+      '}',
+    ].join('\n'),
+    imports: [],
+  });
+  const named = entryImporting('{ total }', 'total');
+  const withModule = (entry, module) => ({ entry: entry.entry, imports: [module] });
+  const EXPORTED = 'exported from an imported module';
+  const taintedExports = [
+    ['嵌套解构直接导出', `export const { output: { frameCount: total } } = ${FETCH};`],
+    ['数组套对象解构导出', `const cfg = ${FETCH}; export const [{ output: { frameCount: total } }] = [cfg];`],
+    ['带默认值的解构导出', `const cfg = ${FETCH}; export const { frameCount: total = 0 } = cfg;`],
+    ['多声明器之一解构导出', `const cfg = ${FETCH}; export const a = 1, { frameCount: total } = cfg;`],
+    ['解构后别名导出', `const cfg = ${FETCH}; const { frameCount: total } = cfg; export { total as count };`],
+    ['解构后导出为 default', `const cfg = ${FETCH}; const { frameCount: total } = cfg; export { total as default };`],
+    ['导出后重新赋值', `const cfg = ${FETCH}; export let total = 0; total = cfg.frameCount;`],
+    ['导出对象的属性写污染', `const cfg = ${FETCH}; export const box = { n: 0 }; box.n = cfg.frameCount;`],
+    ['default 导出解构绑定', `const { output: { frameCount: total } } = ${FETCH}; export default total;`],
+    ['导出函数返回解构绑定', `const cfg = ${FETCH}; export function read() { const { frameCount: total } = cfg; return total; }`],
+    ['重导出具名绑定', `export { total } from './other.mjs';`],
+    ['重导出 export *', `export * from './other.mjs';`],
+    ['重导出 export * as ns', `export * as ns from './other.mjs';`],
+  ];
+  for (const [name, module] of taintedExports) {
+    assertRejected(name, withModule(named, module), name.startsWith('重导出') ? 're-export' : 'film timing source');
+  }
+  // 解构导出的绑定出现不是读取表达式，全量扫描看不到它，必须由「被导出的局部绑定受污」这条判据拦下
+  assertRejected('嵌套解构直接导出', withModule(named, taintedExports[0][1]), EXPORTED);
+  assertRejected('命名空间导入读到受污导出', withModule(entryImporting('* as cfg', 'cfg.total'), taintedExports[0][1]), 'film timing source');
+  assertRejected('别名导入读到受污导出', withModule(entryImporting('{ total as n }', 'n'), taintedExports[0][1]), 'film timing source');
+  assertRejected('default 导入读到受污导出', withModule(entryImporting('cfg', 'cfg'), taintedExports[8][1]), 'film timing source');
+
+  // 4) 动态 import() 的模块源码不进镜头源码收集：入口与导入模块里出现都拒证，审计层同样 fail-closed
+  const DYNAMIC = 'dynamic import() is not provable';
+  assertRejected('入口动态 import 取时序', {
+    entry: entryImporting('{ total }', 'total').entry
+      .replace("import { total } from './cfg.mjs';", "const cfg = await import('./cfg.mjs');")
+      .replace('activeAct.update(total, clockT);', 'activeAct.update(cfg.total, clockT);'),
+    imports: ['export const unused = 1;'],
+  }, DYNAMIC);
+  assertRejected('导入模块内动态 import', withModule(named, "const mod = await import('./data.mjs'); export const total = mod.n;"), DYNAMIC);
+  const dynamicAudit = auditShotSourceClock("const cfg = await import('./cfg.mjs'); function update(p, t) { return p; } activeAct.update(cfg.n, t);");
+  assert.equal(dynamicAudit.usesGlobalTime, true, '审计层对动态 import 必须 fail-closed');
+  assert.equal(dynamicAudit.reason, DYNAMIC);
+  console.log(`导入模块导出污点负样本 ${taintedExports.length + 3 + 2} 条全部判 global`);
+});
