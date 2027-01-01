@@ -3047,27 +3047,28 @@ test('对抗语法全部拒证：标签模板、可选链、私有字段、stati
   ]);
 });
 
-test('整树读禁令的放行面：无头守卫分支、只由真实输入触发的内联监听、DUR 导出与引擎导入实参照常证明，越出这几处就读回拒证', () => {
+test('整树读禁令的放行面：无头守卫分支、只由真实输入触发的内联监听、DUR 导出与极小纯汇白名单照常证明，越出这几处就读回拒证', () => {
   const engineImport = "import { pageTiming } from '../../engine/production/timeline.js';";
   const sinkPage = (top, call = 'activeAct.update(progress, clockT)', progress = 'const progress = clamp(localFrame / Math.max(1, 24), 0, 1);') => withEntry(
-    e => e.replace(engineImport, `${engineImport}\nimport { deckInit } from '../../engine/stage/deck.js';`).replace('const timing = pageTiming(film);', `const timing = pageTiming(film);\n${top}`),
+    e => e.replace(engineImport, `${engineImport}\nimport { createDeckModel, createDeck } from '../../engine/stage/deck.js';\nimport { createDeckUI } from '../../engine/stage/deck-ui.js';`).replace('const timing = pageTiming(film);', `const timing = pageTiming(film);\n${top}`),
     call, '', '', progress,
   );
   proveAll('守卫分支 / 输入事件监听 / 可信汇', [
     ['无头守卫保护的交互回调读 film', clockPage({ top: 'const interactive = !window.__RENDER;\nif (interactive) { onScrub = () => film.output?.frameCount ?? 0; }\nfunction onScrub() { return 0; }' })],
     ['只由真实输入触发的内联监听读 film', clockPage({ top: "const stage = document.querySelector('#stage');\nstage.addEventListener('pointerdown', () => { const n = film.output?.frameCount ?? 0; });" })],
     ['DUR 导出读 frameCount', clockPage({ top: 'Object.assign(window, { DUR: film.output.frameCount / timing.fps });' })],
-    ['引擎导入实参进可信汇、返回值再交给引擎', sinkPage('const model = deckInit({ shots: film.shots, events: film.events, fps: timing.fps, dur: film.output.frameCount / timing.fps });\nconst ui = deckInit({ model });')],
+    ['DUR 导出读静态字面量下标 film.shots[0].out', clockPage({ top: 'Object.assign(window, { DUR: film.shots[0].out / timing.fps });' })],
+    ['白名单纯汇实参进汇、createDeckUI/createDeck 只读接力', sinkPage('const interactive = !window.__RENDER;\nconst model = createDeckModel({ shots: film.shots, events: film.events, fps: timing.fps, dur: film.output.frameCount / timing.fps });\nconst ui = createDeckUI({ model }, null, {});\nconst deck = createDeck({ model, ui, onRender: render });\nif (!interactive) { ui.el.style.display = "none"; }\nelse { deck.start(); }')],
   ]);
   rejectAll('可信汇与放行面的边界', [
-    ['可信汇里的函数调用不是数据通路', sinkPage('let mode = 0;\nfunction wrap(n) { mode = n; }\nconst model = deckInit({ dur: wrap(film.output.frameCount) });', 'activeAct.update(progress, clockT)', 'const progress = clamp(localFrame / Math.max(1, 24), 0, 1) + mode;')],
-    ['可信汇实参里的赋值副作用', sinkPage('let mode = 0;\nconst model = deckInit({ dur: (mode = film.shots.length, 0) });', 'activeAct.update(progress, clockT)', 'const progress = clamp(localFrame / Math.max(1, 24), 0, 1) + mode;')],
-    ['可信汇实参里的隐式控制流', sinkPage('let mode = 0;\nconst model = deckInit({ dur: film.shots.length > 2 ? (mode = 1) && 0 : 0 });', 'activeAct.update(progress, clockT)', 'const progress = clamp(localFrame / Math.max(1, 24), 0, 1) + mode;')],
-    ['可信汇实参里的短路条件', sinkPage('let mode = 0;\nconst model = deckInit({ dur: film.shots.length > 2 && (mode = 1) });', 'activeAct.update(progress, clockT)', 'const progress = clamp(localFrame / Math.max(1, 24), 0, 1) + mode;')],
-    ['render 读引擎导入的返回值', sinkPage('const model = deckInit({ shots: film.shots });', 'activeAct.update(progress, clockT, model)')],
+    ['可信汇里的函数调用不是数据通路', sinkPage('let mode = 0;\nfunction wrap(n) { mode = n; }\nconst model = createDeckModel({ dur: wrap(film.output.frameCount) });', 'activeAct.update(progress, clockT)', 'const progress = clamp(localFrame / Math.max(1, 24), 0, 1) + mode;')],
+    ['可信汇实参里的赋值副作用', sinkPage('let mode = 0;\nconst model = createDeckModel({ dur: (mode = film.shots.length, 0) });', 'activeAct.update(progress, clockT)', 'const progress = clamp(localFrame / Math.max(1, 24), 0, 1) + mode;')],
+    ['可信汇实参里的隐式控制流', sinkPage('let mode = 0;\nconst model = createDeckModel({ dur: film.shots.length > 2 ? (mode = 1) && 0 : 0 });', 'activeAct.update(progress, clockT)', 'const progress = clamp(localFrame / Math.max(1, 24), 0, 1) + mode;')],
+    ['可信汇实参里的短路条件', sinkPage('let mode = 0;\nconst model = createDeckModel({ dur: film.shots.length > 2 && (mode = 1) });', 'activeAct.update(progress, clockT)', 'const progress = clamp(localFrame / Math.max(1, 24), 0, 1) + mode;')],
+    ['render 读白名单纯汇的返回值', sinkPage('const model = createDeckModel({ shots: film.shots });', 'activeAct.update(progress, clockT, model)')],
     ['render 读回 window.DUR', clockPage({ top: 'Object.assign(window, { DUR: film.output.frameCount / timing.fps });', call: 'activeAct.update(localFrame / Math.max(1, DUR), clockT)' })],
     ['从全局解构洗掉 DUR 的污点', clockPage({ top: 'Object.assign(window, { DUR: film.output.frameCount / timing.fps });\nconst { DUR: d } = window;', call: 'activeAct.update(localFrame / Math.max(1, d), clockT)' })],
-    ['引擎导入实参之外的同一条 film 读', sinkPage('const model = deckInit({ shots: film.shots });\nconst copy = { shots: film.shots };', 'activeAct.update(progress, clockT, copy)')],
+    ['白名单纯汇实参之外的同一条 film 读', sinkPage('const model = createDeckModel({ shots: film.shots });\nconst copy = { shots: film.shots };', 'activeAct.update(progress, clockT, copy)')],
     ['作品目录里的本地导入不算可信汇', withEntry(e => e.replace(engineImport, `${engineImport}\nimport { helper } from './engine/helper.js';`).replace('const timing = pageTiming(film);', 'const timing = pageTiming(film);\nhelper({ dur: film.output.frameCount });'))],
   ]);
 });
@@ -3134,4 +3135,205 @@ test('编码过的非 JS 资源路径也要源码：原样不带编码的静态�
   assert.match(proof.reasons[0], /imported module source/);
   const plain = withEntry(e => e.replace("import { makeScene } from './scene.js';", "import { makeScene } from './scene.js';\nimport url from './a.b.c.png';").replace('const timing = pageTiming(film);', "const timing = pageTiming(film);\nvoid url;"));
   assert.equal(proveShotLocalClock(plain).proven, true, JSON.stringify(proveShotLocalClock(plain).reasons));
+});
+
+test('极小纯汇白名单与整树带污绑定终检：未列举引擎导出（aimCamera / setFog / setFilmFps）及返回值消费（隐式控制流 / DOM / Canvas / 回调）一律拒证且 ripple 后零复用', () => {
+  const engineImport = "import { pageTiming } from '../../engine/production/timeline.js';";
+  const withEng = (impLine, top, call = 'activeAct.update(progress, clockT)', progress = 'const progress = clamp(localFrame / Math.max(1, 24), 0, 1);') => withEntry(
+    e => e.replace(engineImport, `${engineImport}\n${impLine}`).replace('const timing = pageTiming(film);', `const timing = pageTiming(film);\n${top}`),
+    call, '', '', progress,
+  );
+  const modeProg = 'const progress = clamp(localFrame / Math.max(1, 24), 0, 1) + mode;';
+  const boxProg = 'const progress = clamp(localFrame / Math.max(1, box.v), 0, 1);';
+
+  rejectAll('非白名单引擎导出与越位实参', [
+    ['aimCamera 接收 film.output.frameCount', withEng(
+      "import { aimCamera } from '../../engine/stage/camera.js';",
+      'const cam = {}; const origin = {};\naimCamera(cam, origin, film.output.frameCount / timing.fps, 0);',
+    )],
+    ['setFog 接收 film.output.frameCount', withEng(
+      "import { setFog } from '../../engine/look/fog.js';",
+      'const u = {}; const cam = {};\nsetFog(u, { density: film.output.frameCount / 1000 }, cam);',
+    )],
+    ['setFilmFps 接收 film.output.frameCount', withEng(
+      "import { setFilmFps } from '../../engine/core/clock.js';",
+      'setFilmFps(24 + film.output.frameCount);',
+    )],
+    ['命名空间导入非白名单引擎导出', withEng(
+      "import * as Cam from '../../engine/stage/camera.js';",
+      'const cam = {}; const origin = {};\nCam.aimCamera(cam, origin, film.output.frameCount / timing.fps, 0);',
+    )],
+    ['同模块未列举导出 deckInit', withEng(
+      "import { deckInit } from '../../engine/stage/deck.js';",
+      'const model = deckInit({ shots: film.shots });',
+    )],
+    ['createDeckModel 非白名单第 1 实参位', withEng(
+      "import { createDeckModel } from '../../engine/stage/deck.js';",
+      'const model = createDeckModel({}, film.output.frameCount);',
+    )],
+    ['createDeckUI 非白名单 theme 第 2 实参位', withEng(
+      "import { createDeckUI } from '../../engine/stage/deck-ui.js';",
+      'const ui = createDeckUI({}, null, { ink: film.output.frameCount });',
+    )],
+    ['createDeckModel 展开实参错位', withEng(
+      "import { createDeckModel } from '../../engine/stage/deck.js';",
+      'const model = createDeckModel(...[{ shots: film.shots }]);',
+    )],
+  ]);
+
+  rejectAll('返回值承接后经隐式控制流 / DOM / Canvas / 回调消费', [
+    ['clamp 返回值流入隐式控制流', withEng(
+      "import { clamp as engClamp } from '../../engine/core/math.js';",
+      'let mode = 0;\nconst total = engClamp(film.output.frameCount, 0, 1000);\nif (total > 80) mode = 1;',
+      'activeAct.update(progress, clockT)', modeProg,
+    )],
+    ['clamp 返回值写入 DOM textContent', withEng(
+      "import { clamp as engClamp } from '../../engine/core/math.js';",
+      "const el = document.querySelector('#label');\nconst total = engClamp(film.output.frameCount, 0, 1000);\nel.textContent = String(total);",
+    )],
+    ['clamp 返回值经 forEach 回调写入外层', withEng(
+      "import { clamp as engClamp } from '../../engine/core/math.js';",
+      'const box = {};\nconst total = engClamp(film.output.frameCount, 0, 1000);\nfunction fill(b) { b.v = total; }\n[box].forEach(fill);',
+      'activeAct.update(progress, clockT)', boxProg,
+    )],
+    ['frameToSeconds 返回值流入隐式控制流', withEng(
+      "import { frameToSeconds } from '../../engine/production/timeline.js';",
+      'let mode = 0;\nconst total = frameToSeconds(film.output.frameCount, timing.fps);\nif (total > 80) mode = 1;',
+      'activeAct.update(progress, clockT)', modeProg,
+    )],
+    ['frameToSeconds 返回值写入 Canvas fillText', withEng(
+      "import { frameToSeconds } from '../../engine/production/timeline.js';",
+      "const ctx2d = document.createElement('canvas').getContext('2d');\nconst total = frameToSeconds(film.output.frameCount, timing.fps);\nctx2d.fillText(String(total), 0, 0);",
+    )],
+    ['frameToSeconds 返回值经 forEach 回调写入外层', withEng(
+      "import { frameToSeconds } from '../../engine/production/timeline.js';",
+      'const box = {};\nconst total = frameToSeconds(film.output.frameCount, timing.fps);\nfunction fill(b) { b.v = total; }\n[box].forEach(fill);',
+      'activeAct.update(progress, clockT)', boxProg,
+    )],
+    ['createDeckModel 返回值经隐式控制流消费', withEng(
+      "import { createDeckModel } from '../../engine/stage/deck.js';",
+      'let mode = 0;\nconst model = createDeckModel({ shots: film.shots, events: film.events, fps: timing.fps, dur: film.output.frameCount / timing.fps });\nconst total = model.getSnapshot().dur;\nif (total > 3) mode = 1;',
+      'activeAct.update(progress, clockT)', modeProg,
+    )],
+    ['createDeckModel 返回值写入 DOM textContent', withEng(
+      "import { createDeckModel } from '../../engine/stage/deck.js';",
+      "const el = document.querySelector('#label');\nconst model = createDeckModel({ shots: film.shots, dur: film.output.frameCount / timing.fps });\nconst total = model.getSnapshot().dur;\nel.textContent = String(total);",
+    )],
+    ['createDeckModel 返回值写入 DOM setAttribute', withEng(
+      "import { createDeckModel } from '../../engine/stage/deck.js';",
+      "const el = document.querySelector('#label');\nconst model = createDeckModel({ shots: film.shots, dur: film.output.frameCount / timing.fps });\nel.setAttribute('data-dur', String(model.getSnapshot().dur));",
+    )],
+    ['createDeckModel 返回值写入 Canvas fillText', withEng(
+      "import { createDeckModel } from '../../engine/stage/deck.js';",
+      "const ctx2d = document.createElement('canvas').getContext('2d');\nconst model = createDeckModel({ shots: film.shots, dur: film.output.frameCount / timing.fps });\nctx2d.fillText(String(model.getSnapshot().dur), 0, 0);",
+    )],
+    ['createDeckModel 返回值经 forEach 回调消费', withEng(
+      "import { createDeckModel } from '../../engine/stage/deck.js';",
+      'const box = {};\nconst model = createDeckModel({ shots: film.shots, dur: film.output.frameCount / timing.fps });\nconst total = model.getSnapshot().dur;\nfunction fill(b) { b.v = total; }\n[box].forEach(fill);',
+      'activeAct.update(progress, clockT)', boxProg,
+    )],
+    ['createDeckModel 匿名链式调用消费返回值', withEng(
+      "import { createDeckModel } from '../../engine/stage/deck.js';",
+      "const el = document.querySelector('#label');\nel.textContent = String(createDeckModel({ shots: film.shots, dur: film.output.frameCount / timing.fps }).getSnapshot().dur);",
+    )],
+    ['createDeck 返回值在顶层无守卫启动', withEng(
+      "import { createDeckModel, createDeck } from '../../engine/stage/deck.js';",
+      'const model = createDeckModel({ shots: film.shots, dur: film.output.frameCount / timing.fps });\nconst deck = createDeck({ model, onRender: render });\ndeck.start();',
+    )],
+  ]);
+});
+
+test('成员链动态计算属性键不入汇：逗号副作用、IIFE 与变量索引一律交由整树终检拒证，静态字面量下标仍放行', () => {
+  const engineImport = "import { pageTiming } from '../../engine/production/timeline.js';";
+  const withEng = (impLine, top, progress = 'const progress = clamp(localFrame / Math.max(1, 24), 0, 1) + mode;') => withEntry(
+    e => e.replace(engineImport, `${engineImport}\n${impLine}`).replace('const timing = pageTiming(film);', `const timing = pageTiming(film);\n${top}`),
+    'activeAct.update(progress, clockT)', '', '', progress,
+  );
+  rejectAll('动态计算属性键', [
+    ['DUR 汇内逗号副作用计算键（DOM 读回）', clockPage({
+      top: "let mode = 0;\nconst el = document.querySelector('#label');\nObject.assign(window, { DUR: film.shots[(mode = film.output.frameCount > 80 ? 1 : 0, 0)].out / timing.fps });\nel.dataset.m = String(mode);",
+      progress: "const progress = clamp(localFrame / Math.max(1, 24), 0, 1) + Number(document.querySelector('#label').dataset.m);",
+    })],
+    ['DUR 汇内 IIFE 隐式流计算键', clockPage({
+      top: 'let mode = 0;\nObject.assign(window, { DUR: film.shots[(() => { if (film.output.frameCount > 80) mode = 1; return 0; })()].out / timing.fps });',
+      progress: 'const progress = clamp(localFrame / Math.max(1, 24), 0, 1) + mode;',
+    })],
+    ['clamp 内 IIFE 动态计算键（DOM 读回）', withEng(
+      "import { clamp as engClamp } from '../../engine/core/math.js';",
+      "let mode = 0;\nconst el = document.querySelector('#label');\nengClamp(film[(() => { mode = film.output.frameCount > 80 ? 1 : 0; return \"id\"; })()], 0, 1);\nel.dataset.m = String(mode);",
+      "const progress = clamp(localFrame / Math.max(1, 24), 0, 1) + Number(document.querySelector('#label').dataset.m);",
+    )],
+    ['clamp 内 IIFE 隐式流计算键', withEng(
+      "import { clamp as engClamp } from '../../engine/core/math.js';",
+      'let mode = 0;\nengClamp(film[(() => { if (film.output.frameCount > 80) mode = 1; return "id"; })()], 0, 1);',
+    )],
+    ['白名单纯汇内 IIFE 动态计算键', withEng(
+      "import { createDeckModel } from '../../engine/stage/deck.js';",
+      'let mode = 0;\nconst model = createDeckModel({ dur: film[(() => { if (film.output.frameCount > 80) mode = 1; return "id"; })()] });',
+    )],
+    ['DUR 汇内变量计算键', clockPage({
+      top: 'const idx = 0;\nObject.assign(window, { DUR: film.shots[idx].out / timing.fps });',
+    })],
+  ]);
+  proveAll('静态字面量下标对照', [
+    ['DUR 汇内静态数字下标', clockPage({ top: 'Object.assign(window, { DUR: film.shots[0].out / timing.fps });' })],
+  ]);
+});
+
+test('嵌套解构 curRhs 下钻、AssignmentPattern 与全局对象形参/实参别名全部追踪或拒证，不影响普通局部解构', () => {
+  const durExport = 'Object.assign(window, { DUR: film.output.frameCount / timing.fps });';
+  rejectAll('嵌套解构与全局对象形参/实参别名', [
+    ['嵌套对象解构 { w: { DUR: d } } = { w: window }', clockPage({
+      top: `${durExport}\nconst { w: { DUR: d } } = { w: window };`,
+      call: 'activeAct.update(localFrame / Math.max(1, d), clockT)',
+    })],
+    ['嵌套对象解构进顶层隐式控制流', clockPage({
+      top: `${durExport}\nlet mode = 0;\nconst { w: { DUR: d } } = { w: window };\nif (d > 1) mode = 1;`,
+      progress: 'const progress = clamp(localFrame / Math.max(1, 24), 0, 1) + mode;',
+    })],
+    ['数组容器包装解构 const arr = [window]; const [{ DUR: d }] = arr', clockPage({
+      top: `${durExport}\nconst arr = [window];\nconst [{ DUR: d }] = arr;`,
+      call: 'activeAct.update(localFrame / Math.max(1, d), clockT)',
+    })],
+    ['对象展开包装容器解构', clockPage({
+      top: `${durExport}\nconst bag = { w: window };\nconst { w: { DUR: d } } = { ...bag };`,
+      call: 'activeAct.update(localFrame / Math.max(1, d), clockT)',
+    })],
+    ['形参解构默认全局 function pick({ DUR = 0 } = window) { return DUR; }', clockPage({
+      top: `${durExport}\nfunction pick({ DUR = 0 } = window) { return DUR; }`,
+      call: 'activeAct.update(localFrame / Math.max(1, pick()), clockT)',
+    })],
+    ['孤立形参解构默认全局声明即拒证', clockPage({
+      top: `${durExport}\nfunction pick({ DUR = 0 } = window) { return DUR; }`,
+    })],
+    ['形参默认全局 function pick(opts = window) { return opts.DUR; }', clockPage({
+      top: `${durExport}\nfunction pick(opts = window) { return opts.DUR; }`,
+      call: 'activeAct.update(localFrame / Math.max(1, pick()), clockT)',
+    })],
+    ['孤立形参默认全局声明即拒证', clockPage({
+      top: `${durExport}\nfunction pick(opts = window) { return opts.DUR; }`,
+    })],
+    ['全局对象作实参 function pick(o) { return o.DUR; } pick(window)', clockPage({
+      top: `${durExport}\nfunction pick(o) { return o.DUR; }\nconst d = pick(window);`,
+      call: 'activeAct.update(localFrame / Math.max(1, d), clockT)',
+    })],
+    ['globalThis / self 别名作实参传给 helper', clockPage({
+      top: `${durExport}\nconst g = globalThis;\nfunction pick(o) { return o.DUR; }\nconst d = pick(g);`,
+      call: 'activeAct.update(localFrame / Math.max(1, d), clockT)',
+    })],
+    ['不透明高阶调用接收 window（Fail-Closed）', clockPage({
+      top: `${durExport}\nfunction getPicker() { return o => o.DUR; }\nconst d = getPicker()(window);`,
+      call: 'activeAct.update(localFrame / Math.max(1, d), clockT)',
+    })],
+    ['豁免监听写入全局键后经实参别名读回', clockPage({
+      top: "const stage = document.querySelector('#stage');\nstage.addEventListener('pointerdown', () => { window.LEAK = film.output.frameCount; });\nfunction pick(o) { return o.LEAK; }\nconst d = pick(window);",
+      call: 'activeAct.update(localFrame / Math.max(1, d), clockT)',
+    })],
+  ]);
+  proveAll('含 window.DUR 时的普通局部解构对照', [
+    ['普通局部嵌套解构与空对象默认形参不受误杀', clockPage({
+      top: `${durExport}\nconst { a: { b } } = { a: { b: 24 } };\nfunction clean({ x = 1 } = {}) { return x; }\nconst n = b + clean();`,
+      call: 'activeAct.update(localFrame / Math.max(1, n), clockT)',
+    })],
+  ]);
 });

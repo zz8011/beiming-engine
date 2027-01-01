@@ -2,9 +2,10 @@
 // 使用标准 MIT 解析器 acorn 替代手写词法器与黑名单补丁：
 //   - 正向安全属性白名单（仅放行静态非时序 film.* 与已证 current-shot 的 shot.out - shot.in）
 //   - 完整词法作用域树 + 不动点污点传播（属性写 / 调用传参 / 集合变更全量 fail-closed）
-//   - 整树读禁令：入口任意位置读非白名单 film.*、film 本身或受污全局键一律拒证，不依赖调用图是否完备；
-//     只放行无头不执行的守卫分支与事件回调、已校验的 safe 读、只流向可信汇（引擎导入实参 / DUR 导出）的读。
-//     带污绑定只在 render 可达代码与 update 实参处拒（污点源头已被上面的读禁令拒掉）
+//   - 整树读禁令：入口任意位置读非白名单 film.*、film 本身、带污局部绑定或受污全局键一律拒证，不依赖调用图是否完备；
+//     只放行无头不执行的守卫分支 / 仅由其引用的本地辅助函数与非编程触发事件回调、已校验的 safe 读、
+//     以及显式极小纯汇白名单（stage/deck.js 的 createDeckModel / createDeck 第 0 参、stage/deck-ui.js 的 createDeckUI 第 0 参，
+//     及页面契约 window.DUR 导出值）的纯数据通路实参。其余任意引擎导出与返回值承接后的消费一律按整树规则拒证
 //   - 属性写 / 数组与集合变更 / 逆序函数声明 / 解构与形参默认值 / class 静态 getter / 转义键与全局动态键统一闭环
 // 按需加载 MIT 解析器 acorn：无 node_modules 独立目录运行 film.js 时不抛 ERR_MODULE_NOT_FOUND；
 // 真正调用审计/证明而缺少 acorn 时一律 fail-closed（acorn-unavailable），绝不回退手写词法器。
@@ -69,10 +70,23 @@ const DOM_SENSITIVE_KEYS = new Set(['addEventListener', ...DOM_FACTORY_METHODS, 
 const BENCH_GLOBAL_KEYS = new Set(['URLSearchParams', 'location', 'history', 'has', 'search', 'pushState', 'replaceState']);
 const REFLECTIVE_MUTATORS = new Set(['defineProperty', 'defineProperties', 'assign', 'setPrototypeOf', 'set', 'deleteProperty']);
 const TIMELINE_REFL_METHODS = new Set([...REFLECTIVE_MUTATORS, 'get', 'getOwnPropertyDescriptor', 'getOwnPropertyDescriptors', 'values', 'entries']);
-const STRICT_UI_RENDER_EVENTS = new Set(['click', 'webglcontextrestored']);
-// 只能由真实输入触发的监听事件：DOM 没有任何方法会派发它们，全树又禁了 dispatchEvent / click / loseContext / restoreContext，无头渲染期回调不会执行
+const STRICT_UI_RENDER_EVENTS = new Set(['click', 'input', 'webglcontextlost', 'webglcontextrestored']);
+// 只能由真实输入触发的监听事件：DOM 没有任何方法会派发它们，全树又禁了 dispatchEvent / click / loseContext / restoreContext / execCommand，无头渲染期回调不会执行
 const INPUT_ONLY_EVENT_RE = /^(?:pointer(?:down|up|move|enter|leave|over|out|cancel)|mouse(?:down|up|move|enter|leave|over|out)|key(?:down|up|press)|wheel|touch(?:start|move|end|cancel))$/;
-const PROGRAMMATIC_ACTIVATION_KEYS = new Set(['dispatchEvent', 'loseContext', 'restoreContext']);
+const PROGRAMMATIC_ACTIVATION_KEYS = new Set(['dispatchEvent', 'loseContext', 'restoreContext', 'execCommand']);
+// 经源码逐一核实既不回写实参对象、也不写模块级可读状态的极小引擎纯汇白名单（规范引擎子路径 -> 导出名 -> 允许的只读形参位及返回值是否保污）：
+// - stage/deck.js#createDeckModel（第 0 参只读配置；返回值持有镜头时序快照，继续保污）
+// - stage/deck.js#createDeck（第 0 参只读配置；返回值暴露 model，继续保污）
+// - stage/deck-ui.js#createDeckUI（第 0 参 deck 仅在 click 回调内使用，不写入返回值或初始 DOM；第 1/2 参不在白名单内）
+const PURE_ENGINE_SINKS = new Map([
+  ['stage/deck.js', new Map([
+    ['createDeckModel', { argIndices: new Set([0]), taintsReturn: true }],
+    ['createDeck', { argIndices: new Set([0]), taintsReturn: true }],
+  ])],
+  ['stage/deck-ui.js', new Map([
+    ['createDeckUI', { argIndices: new Set([0]), taintsReturn: false }],
+  ])],
+]);
 const isUnshadowedGlobal = (node, scopes, names = GLOBAL_OBJECTS) =>
   node?.type === 'Identifier' && names.has(node.name) && (!scopes || scopes.resolve(node, node.name) === null);
 const MUTATOR_METHODS = new Set(['push', 'unshift', 'splice', 'fill', 'copyWithin', 'set', 'add']);
@@ -755,6 +769,83 @@ function collectReflectionAliases(ast, sc, globalTracker) {
 function collectGlobalAliases(ast, sc) {
   const globalAliases = new Set();
   const globalContainers = new Set();
+  const returnsGlobal = new Set();
+  const returnsGlobalContainer = new Set();
+  const fnsByBinding = new Map();
+  const addFn = (b, fn) => {
+    if (!b || !fn) return;
+    let set = fnsByBinding.get(b);
+    if (!set) { set = new Set(); fnsByBinding.set(b, set); }
+    set.add(fn);
+  };
+  const collectExprFns = (expr, out) => {
+    const cur = unwrapChain(expr);
+    if (!cur) return;
+    if (isFnNode(cur)) { out.push(cur); return; }
+    if (cur.type === 'Identifier') {
+      const b = sc.resolve(cur, cur.name);
+      if (b && fnsByBinding.has(b)) for (const f of fnsByBinding.get(b)) out.push(f);
+      return;
+    }
+    if (cur.type === 'ObjectExpression') {
+      for (const p of cur.properties) collectExprFns(p.type === 'SpreadElement' ? p.argument : p.value, out);
+    } else if (cur.type === 'ArrayExpression') {
+      for (const el of cur.elements) if (el) collectExprFns(el.type === 'SpreadElement' ? el.argument : el, out);
+    } else if (cur.type === 'ClassExpression') {
+      for (const m of cur.body?.body ?? []) if (m.type === 'MethodDefinition' && isFnNode(m.value)) out.push(m.value);
+    } else if (cur.type === 'ConditionalExpression') {
+      collectExprFns(cur.consequent, out); collectExprFns(cur.alternate, out);
+    } else if (cur.type === 'LogicalExpression') {
+      collectExprFns(cur.left, out); collectExprFns(cur.right, out);
+    } else if (cur.type === 'SequenceExpression' && cur.expressions.length) {
+      collectExprFns(cur.expressions.at(-1), out);
+    }
+  };
+  let fnConverged = false;
+  for (let pass = 0; pass < MAX_FIXED_POINT_PASSES; pass++) {
+    let before = 0;
+    for (const s of fnsByBinding.values()) before += s.size;
+    walk(ast, node => {
+      if (node.type === 'FunctionDeclaration' && node.id) {
+        addFn(sc.resolve(node.id, node.id.name), node);
+      } else if (node.type === 'ClassDeclaration' && node.id) {
+        const b = sc.resolve(node.id, node.id.name);
+        for (const m of node.body?.body ?? []) if (m.type === 'MethodDefinition' && isFnNode(m.value)) addFn(b, m.value);
+      } else if (node.type === 'VariableDeclarator' && node.id.type === 'Identifier' && node.init) {
+        const b = sc.resolve(node.id, node.id.name);
+        const fns = []; collectExprFns(node.init, fns);
+        for (const f of fns) addFn(b, f);
+      } else if (node.type === 'AssignmentExpression') {
+        const r = node.left.type === 'Identifier' ? node.left : (node.left.type === 'MemberExpression' ? rootIdentifier(node.left.object) : null);
+        if (r) {
+          const b = sc.resolve(r, r.name);
+          const fns = []; collectExprFns(node.right, fns);
+          for (const f of fns) addFn(b, f);
+        }
+      }
+    });
+    let after = 0;
+    for (const s of fnsByBinding.values()) after += s.size;
+    if (after === before) { fnConverged = true; break; }
+  }
+  const resolveFns = expr => {
+    const cur = unwrapChain(expr);
+    if (!cur) return [];
+    if (isFnNode(cur)) return [cur];
+    if (cur.type === 'Identifier') {
+      const b = sc.resolve(cur, cur.name);
+      return b && fnsByBinding.has(b) ? [...fnsByBinding.get(b)] : [];
+    }
+    if (cur.type === 'MemberExpression') {
+      const r = rootIdentifier(cur.object);
+      const b = r ? sc.resolve(r, r.name) : null;
+      return b && fnsByBinding.has(b) ? [...fnsByBinding.get(b)] : [];
+    }
+    if (cur.type === 'SequenceExpression' && cur.expressions.length) return resolveFns(cur.expressions.at(-1));
+    if (cur.type === 'ConditionalExpression') return [...resolveFns(cur.consequent), ...resolveFns(cur.alternate)];
+    if (cur.type === 'LogicalExpression') return [...resolveFns(cur.left), ...resolveFns(cur.right)];
+    return [];
+  };
   const isGlobalContainerExpr = n => {
     const cur = unwrapChain(n);
     if (!cur) return false;
@@ -775,6 +866,9 @@ function collectGlobalAliases(ast, sc) {
         return isGlobalExpr(val) || isGlobalContainerExpr(val);
       });
     }
+    if (cur.type === 'CallExpression') {
+      return resolveFns(cur.callee).some(fn => returnsGlobalContainer.has(fn));
+    }
     if (cur.type === 'SequenceExpression' && cur.expressions.length) return isGlobalContainerExpr(cur.expressions.at(-1));
     if (cur.type === 'ConditionalExpression') return isGlobalContainerExpr(cur.consequent) || isGlobalContainerExpr(cur.alternate);
     if (cur.type === 'LogicalExpression') return isGlobalContainerExpr(cur.left) || isGlobalContainerExpr(cur.right);
@@ -793,73 +887,140 @@ function collectGlobalAliases(ast, sc) {
       const k = staticKey(cur.property, cur.computed);
       return Boolean(k && GLOBAL_REF_OBJECTS.has(k) && isGlobalExpr(obj));
     }
+    if (cur.type === 'CallExpression') {
+      return resolveFns(cur.callee).some(fn => returnsGlobal.has(fn));
+    }
     if (cur.type === 'SequenceExpression' && cur.expressions.length) return isGlobalExpr(cur.expressions.at(-1));
     if (cur.type === 'ConditionalExpression') return isGlobalExpr(cur.consequent) || isGlobalExpr(cur.alternate);
     if (cur.type === 'LogicalExpression') return isGlobalExpr(cur.left) || isGlobalExpr(cur.right);
     return false;
   };
-  const bindAlias = (pat, rhs) => {
-    if (!pat || !rhs) return;
+  const bindAlias = (pat, rhs, fromGlobalContainer = false) => {
+    if (!pat) return;
+    const r = unwrapChain(rhs);
+    if (r?.type === 'SequenceExpression' && r.expressions.length) { bindAlias(pat, r.expressions.at(-1), fromGlobalContainer); return; }
+    if (r?.type === 'ConditionalExpression') { bindAlias(pat, r.consequent, fromGlobalContainer); bindAlias(pat, r.alternate, fromGlobalContainer); return; }
+    if (r?.type === 'LogicalExpression') { bindAlias(pat, r.left, fromGlobalContainer); bindAlias(pat, r.right, fromGlobalContainer); return; }
     if (pat.type === 'Identifier') {
       const b = sc.resolve(pat, pat.name);
       if (!b) return;
-      if (isGlobalExpr(rhs)) globalAliases.add(b);
-      else if (isGlobalContainerExpr(rhs)) globalContainers.add(b);
+      if (fromGlobalContainer || (r && isGlobalExpr(r))) globalAliases.add(b);
+      else if (r && isGlobalContainerExpr(r)) globalContainers.add(b);
     } else if (pat.type === 'AssignmentPattern') {
-      bindAlias(pat.left, rhs);
-      if (pat.left.type === 'Identifier') {
-        const b = sc.resolve(pat.left, pat.left.name);
-        if (b) {
-          if (isGlobalExpr(pat.right)) globalAliases.add(b);
-          else if (isGlobalContainerExpr(pat.right)) globalContainers.add(b);
+      bindAlias(pat.left, r, fromGlobalContainer);
+      bindAlias(pat.left, pat.right, false);
+    } else if (pat.type === 'RestElement') {
+      if (fromGlobalContainer || (r && (isGlobalExpr(r) || isGlobalContainerExpr(r)))) {
+        for (const id of collectPatternIds(pat.argument)) {
+          const b = sc.resolve(id, id.name);
+          if (b) globalContainers.add(b);
         }
       }
     } else if (pat.type === 'ArrayPattern') {
-      if (rhs.type === 'ArrayExpression') {
-        for (let i = 0; i < pat.elements.length; i++) if (pat.elements[i] && rhs.elements[i]) bindAlias(pat.elements[i], rhs.elements[i]);
-      } else if (isGlobalContainerExpr(rhs)) {
-        for (const id of collectPatternIds(pat)) {
-          const b = sc.resolve(id, id.name);
-          if (b) globalAliases.add(b);
+      const rIsArr = r?.type === 'ArrayExpression';
+      const hasSpread = rIsArr && r.elements.some(el => el?.type === 'SpreadElement');
+      const rIsCont = fromGlobalContainer || Boolean(r && isGlobalContainerExpr(r));
+      for (let i = 0; i < pat.elements.length; i++) {
+        const el = pat.elements[i];
+        if (!el) continue;
+        if (el.type === 'RestElement') {
+          if (rIsCont) bindAlias(el, r, true);
+        } else if (rIsArr && !hasSpread) {
+          bindAlias(el, r.elements[i] ?? null, false);
+        } else {
+          bindAlias(el, null, rIsCont);
         }
       }
     } else if (pat.type === 'ObjectPattern') {
-      if (isGlobalExpr(rhs)) {
-        for (const prop of pat.properties) {
-          if (prop.type === 'Property') {
-            const k = staticKey(prop.key, prop.computed);
-            if (k && GLOBAL_REF_OBJECTS.has(k) && prop.value.type === 'Identifier') {
-              const b = sc.resolve(prop.value, prop.value.name);
-              if (b) globalAliases.add(b);
-            }
-          }
+      const rIsGlobal = fromGlobalContainer || Boolean(r && isGlobalExpr(r));
+      const rIsObj = r?.type === 'ObjectExpression';
+      const objHasUnknown = rIsObj && r.properties.some(rp => rp.type === 'SpreadElement' || (rp.type === 'Property' && staticKey(rp.key, rp.computed) === null));
+      const rIsCont = fromGlobalContainer || Boolean(r && isGlobalContainerExpr(r));
+      for (const prop of pat.properties) {
+        if (prop.type === 'RestElement') {
+          if (rIsGlobal || rIsCont) bindAlias(prop, r, true);
+          continue;
         }
-      } else if (rhs.type === 'ObjectExpression') {
-        for (const prop of pat.properties) {
-          if (prop.type !== 'Property') continue;
-          const pk = staticKey(prop.key, prop.computed);
-          if (!pk) continue;
-          const match = rhs.properties.find(rp => rp.type === 'Property' && staticKey(rp.key, rp.computed) === pk);
-          if (match) bindAlias(prop.value, match.value);
+        const pk = staticKey(prop.key, prop.computed);
+        if (rIsGlobal && pk && GLOBAL_REF_OBJECTS.has(pk)) {
+          bindAlias(prop.value, null, true);
+        } else if (rIsObj && !objHasUnknown && pk !== null) {
+          let match = null;
+          for (const rp of r.properties) if (rp.type === 'Property' && staticKey(rp.key, rp.computed) === pk) match = rp;
+          bindAlias(prop.value, match ? match.value : null, false);
+        } else if (rIsCont) {
+          bindAlias(prop.value, null, true);
+        } else {
+          bindAlias(prop.value, null, false);
         }
-      } else if (isGlobalContainerExpr(rhs)) {
-        for (const id of collectPatternIds(pat)) {
-          const b = sc.resolve(id, id.name);
-          if (b) globalAliases.add(b);
+      }
+    }
+  };
+  const propagateCallArgs = (fns, args) => {
+    if (!fns.length || !args.length) return;
+    const hasSpread = args.some(a => a?.type === 'SpreadElement');
+    const anyGlobal = hasSpread && args.some(a => {
+      if (!a) return false;
+      const v = a.type === 'SpreadElement' ? a.argument : a;
+      return isGlobalExpr(v) || isGlobalContainerExpr(v);
+    });
+    for (const fn of fns) {
+      if (anyGlobal) { for (const p of fn.params) bindAlias(p, null, true); continue; }
+      for (let i = 0; i < fn.params.length; i++) {
+        const p = fn.params[i];
+        if (p.type === 'RestElement') {
+          if (args.slice(i).some(a => a && (isGlobalExpr(a) || isGlobalContainerExpr(a)))) bindAlias(p, null, true);
+        } else if (i < args.length && args[i]) {
+          bindAlias(p, args[i], false);
         }
       }
     }
   };
   let converged = false;
   for (let pass = 0; pass < MAX_FIXED_POINT_PASSES; pass++) {
-    const before = globalAliases.size + globalContainers.size;
+    const before = globalAliases.size + globalContainers.size + returnsGlobal.size + returnsGlobalContainer.size;
     walk(ast, node => {
       if (node.type === 'VariableDeclarator' && node.init) bindAlias(node.id, node.init);
       else if (node.type === 'AssignmentExpression') bindAlias(node.left, node.right);
+      else if (isFnNode(node)) {
+        for (const p of node.params) bindAlias(p, null);
+        if (node.type === 'ArrowFunctionExpression' && node.body?.type !== 'BlockStatement') {
+          if (isGlobalExpr(node.body)) returnsGlobal.add(node);
+          if (isGlobalContainerExpr(node.body)) returnsGlobalContainer.add(node);
+        } else if (node.body?.type === 'BlockStatement') {
+          walk(node.body, n => {
+            if (n !== node && isFnNode(n)) return false;
+            if (n.type === 'ReturnStatement' && n.argument) {
+              if (isGlobalExpr(n.argument)) returnsGlobal.add(node);
+              if (isGlobalContainerExpr(n.argument)) returnsGlobalContainer.add(node);
+            }
+          });
+        }
+      } else if (node.type === 'CallExpression') {
+        const callee = unwrapChain(node.callee);
+        propagateCallArgs(resolveFns(callee), node.arguments);
+        if (callee?.type === 'MemberExpression') {
+          const mName = staticKey(callee.property, callee.computed);
+          if ((mName === 'call' || mName === 'bind') && node.arguments.length >= 2) {
+            propagateCallArgs(resolveFns(callee.object), node.arguments.slice(1));
+          } else if (mName === 'apply' && node.arguments.length >= 2 && (isGlobalExpr(node.arguments[1]) || isGlobalContainerExpr(node.arguments[1]))) {
+            for (const fn of resolveFns(callee.object)) for (const p of fn.params) bindAlias(p, null, true);
+          } else if (mName === 'apply' && isUnshadowedGlobal(unwrapChain(callee.object), sc, new Set(['Reflect'])) && node.arguments.length >= 3
+            && (isGlobalExpr(node.arguments[2]) || isGlobalContainerExpr(node.arguments[2]))) {
+            for (const fn of resolveFns(node.arguments[0])) for (const p of fn.params) bindAlias(p, null, true);
+          }
+          if (isGlobalContainerExpr(callee.object)) {
+            for (const arg of node.arguments) {
+              for (const fn of resolveFns(arg)) if (fn.params[0]) bindAlias(fn.params[0], null, true);
+            }
+          }
+        }
+      }
     });
-    if (globalAliases.size + globalContainers.size === before) { converged = true; break; }
+    const after = globalAliases.size + globalContainers.size + returnsGlobal.size + returnsGlobalContainer.size;
+    if (after === before) { converged = true; break; }
   }
-  return { isGlobalRef: isGlobalExpr, converged };
+  return { isGlobalRef: isGlobalExpr, isGlobalContainer: isGlobalContainerExpr, converged: fnConverged && converged };
 }
 
 function auditUncached(sourceCode) {
@@ -1893,21 +2054,179 @@ function checkGlobalRenderBindings(entryCtx, importCtxs, renderFn) {
   return null;
 }
 
-// 整树读禁令的两处「只出不进」可信汇：把影片级数据交给可信引擎导入函数的实参，以及页面契约 DUR 导出项的值
-//（window.DUR 随后被当成受污全局键，别处读回照样拒证）。只有纯数据通路上的读才随数据进汇：成员、属性值、数组元素、展开、
-// 纯运算、条件与短路运算、逗号末项；条件一侧带读的条件 / 短路运算、计算键、调用、new、赋值、函数字面量都不是通路，照常审计。
-// 接收者已被污染的 film 读不在此列
-function collectSinkReads(entryAst, scopes, parents, entryKey, filmRoots, tainted, winTainted, unres, isGlobalObj) {
-  const sink = new Set();
-  const named = new Set(), namespaces = new Set();
-  for (const st of entryAst.body) {
-    if (st.type !== 'ImportDeclaration' || classifyImportSpec(st.source?.value) !== 'engine' || requiredModuleKey(entryKey, st.source?.value) !== null) continue;
-    for (const sp of st.specifiers) { const b = scopes.resolve(sp.local, sp.local.name); if (b) (sp.type === 'ImportNamespaceSpecifier' ? namespaces : named).add(b); }
+function engineSinkSubpath(entryKey, spec) {
+  if (typeof spec !== 'string' || decodeImportPath(spec) !== spec) return null;
+  if (classifyImportSpec(spec) !== 'engine' || requiredModuleKey(entryKey, spec) !== null) return null;
+  const m = /^((?:\.\.\/)+engine\/)(.*)$/.exec(spec);
+  return m ? m[2] : null;
+}
+
+function collectPureEngineSinkMap(entryAst, scopes, entryKey) {
+  const named = new Map();
+  const namespaces = new Map();
+  for (const st of entryAst.body ?? []) {
+    if (st.type !== 'ImportDeclaration') continue;
+    const subpath = engineSinkSubpath(entryKey, st.source?.value);
+    const specMap = subpath ? PURE_ENGINE_SINKS.get(subpath) : null;
+    if (!specMap) continue;
+    for (const sp of st.specifiers) {
+      const b = scopes.resolve(sp.local, sp.local.name);
+      if (!b) continue;
+      if (sp.type === 'ImportNamespaceSpecifier') {
+        namespaces.set(b, specMap);
+      } else if (sp.type === 'ImportSpecifier') {
+        const impName = sp.imported?.type === 'Identifier' ? sp.imported.name
+          : (typeof sp.imported?.value === 'string' ? sp.imported.value : null);
+        const rule = impName ? specMap.get(impName) : null;
+        if (rule) named.set(b, rule);
+      }
+    }
   }
-  // film.a.b 这类成员链上的每一节都是对 film 的读；根绑定已被污染时不算（接收者保污的规则照常生效）
+  return { named, namespaces };
+}
+
+function matchPureEngineSinkCall(callNode, scopes, parents, sinkMap) {
+  if (callNode?.type !== 'CallExpression') return null;
+  if (callNode.arguments.some(a => a?.type === 'SpreadElement')) return null;
+  const callee = unwrapChain(callNode.callee);
+  let rule = null;
+  if (callee?.type === 'Identifier') {
+    const b = scopes.resolve(callee, callee.name);
+    rule = b ? sinkMap.named.get(b) ?? null : null;
+  } else if (callee?.type === 'MemberExpression' && !callee.computed && callee.object?.type === 'Identifier') {
+    const b = scopes.resolve(callee.object, callee.object.name);
+    const nsMap = b ? sinkMap.namespaces.get(b) : null;
+    const prop = staticKey(callee.property, false);
+    rule = nsMap && prop ? nsMap.get(prop) ?? null : null;
+  }
+  if (!rule) return null;
+  if (rule.taintsReturn) {
+    const p = parents.get(callNode);
+    const boundOrDiscarded = (p?.type === 'VariableDeclarator' && p.id?.type === 'Identifier' && p.init === callNode)
+      || (p?.type === 'ExpressionStatement' && p.expression === callNode);
+    if (!boundOrDiscarded) return null;
+  }
+  return rule;
+}
+
+// 仅收集 taintsReturn === false 白名单纯汇（如 createDeckUI 第 0 参）中纯容器通路上的叶读取节点，
+// 使该只读配置参不反向污染返回值；带副作用/调用/计算键的实参不在此列，照常污染并由整树终检拒证
+function collectNonReturnSinkNodes(entryAst, scopes, parents, sinkMap) {
+  const nodes = new Set();
+  if (!sinkMap.named.size && !sinkMap.namespaces.size) return nodes;
+  const markPureContainer = root => {
+    const stack = [root];
+    while (stack.length) {
+      const n = unwrapChain(stack.pop());
+      if (!n || nodes.has(n)) continue;
+      if (n.type === 'Identifier') { nodes.add(n); continue; }
+      if (n.type === 'MemberExpression' && (!n.computed || staticKey(n.property, true) !== null)) {
+        let ok = true, cur = n;
+        while (cur?.type === 'MemberExpression') {
+          if (cur.computed && staticKey(cur.property, true) === null) { ok = false; break; }
+          cur = unwrapChain(cur.object);
+        }
+        if (ok && cur?.type === 'Identifier') { nodes.add(n); continue; }
+      }
+      if (n.type === 'SpreadElement') stack.push(n.argument);
+      else if (n.type === 'Property' && n.kind === 'init' && !n.computed && !n.method) {
+        if (n.shorthand && n.key) stack.push(n.key);
+        stack.push(n.value);
+      }
+      else if (n.type === 'ArrayExpression') { for (const el of n.elements) if (el) stack.push(el); }
+      else if (n.type === 'ObjectExpression') { for (const p of n.properties) stack.push(p.type === 'SpreadElement' ? p.argument : p); }
+    }
+  };
+  walk(entryAst, node => {
+    const rule = matchPureEngineSinkCall(node, scopes, parents, sinkMap);
+    if (!rule || rule.taintsReturn) return;
+    for (let i = 0; i < node.arguments.length; i++) {
+      if (rule.argIndices.has(i)) markPureContainer(node.arguments[i]);
+    }
+  });
+  return nodes;
+}
+
+// 仅由无头禁用分支（skippedSubtrees）引用的本地非导出 FunctionDeclaration（在非跳过代码与非编程回调之外零引用），
+// 无头渲染期绝无可达调用路径；未被任何跳过分支引用的普通函数不在其列，仍由整树终检审计
+function collectHeadlessDisabledFns(entryAst, scopes, parents, renderFn, skippedSubtrees, nonProgrammaticRenderCallbacks) {
+  const result = new Set();
+  if (!skippedSubtrees.size) return result;
+  const candidates = new Map(); // Binding -> FunctionDeclaration
+  const fnToBinding = new Map();
+  const isInsideSet = (node, set) => {
+    for (let cur = node; cur; cur = parents.get(cur)) if (set.has(cur)) return true;
+    return false;
+  };
+  walk(entryAst, node => {
+    if (skippedSubtrees.has(node)) return false;
+    if (node.type !== 'FunctionDeclaration' || !node.id || node === renderFn) return;
+    const p = parents.get(node);
+    if (p?.type === 'ExportNamedDeclaration' || p?.type === 'ExportDefaultDeclaration') return;
+    const b = scopes.resolve(node.id, node.id.name);
+    if (!b || (entryAst.sourceType === 'script' && b.scope === scopes.root)) return;
+    candidates.set(b, node);
+    fnToBinding.set(node, b);
+  });
+  if (!candidates.size) return result;
+
+  // 收集每个候选绑定的全部引用节点（排除自身声明 id 与函数体内部自引用）
+  const refsByFn = new Map();
+  for (const fn of candidates.values()) refsByFn.set(fn, []);
+  walk(entryAst, (node, parent) => {
+    if (node.type !== 'Identifier') return;
+    const effParent = parent ?? parents.get(node);
+    if (isNonReadIdent(node, effParent)) return;
+    const b = scopes.resolve(node, node.name);
+    const fn = b ? candidates.get(b) : null;
+    if (!fn || node === fn.id) return;
+    for (let cur = node; cur; cur = parents.get(cur)) if (cur === fn) return;
+    refsByFn.get(fn).push(node);
+  });
+
+  // 不动点剪枝：剔除任何在 skippedSubtrees ∪ nonProgrammaticRenderCallbacks ∪ remaining 之外有引用的函数
+  const remaining = new Set(candidates.values());
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const fn of [...remaining]) {
+      const refs = refsByFn.get(fn);
+      const hasLive = refs.some(ref => !isInsideSet(ref, skippedSubtrees) && !isInsideSet(ref, nonProgrammaticRenderCallbacks) && !isInsideSet(ref, remaining));
+      if (hasLive) { remaining.delete(fn); changed = true; }
+    }
+  }
+  // 仅保留确实被 skippedSubtrees（或经其可达的 remaining 函数）引用的辅助函数，避免跳过孤立未调用函数
+  let added = true;
+  while (added) {
+    added = false;
+    for (const fn of remaining) {
+      if (result.has(fn)) continue;
+      const refs = refsByFn.get(fn);
+      if (refs.some(ref => isInsideSet(ref, skippedSubtrees) || isInsideSet(ref, result))) {
+        result.add(fn);
+        added = true;
+      }
+    }
+  }
+  return result;
+}
+
+// 整树读禁令的两类受控纯汇：显式白名单 PURE_ENGINE_SINKS 的指定只读实参位（未列举引擎导出与非白名单实参位一律拒证；
+// 其中 createDeckModel / createDeck 的返回值继续保污，别处消费其绑定照常由整树终检拒证），以及页面契约 window.DUR 导出值
+// （window.DUR 随后作为受污全局键，别处读回照样拒证）。只有纯数据通路上的读才随数据进汇：静态成员与静态字面量键、普通非计算
+// 数据属性、数组元素、展开、纯运算、条件与短路运算、逗号末项；动态计算键（staticKey 为 null）、条件一侧带读的条件 / 短路运算、
+// getter / setter / 方法属性、调用、new、赋值、函数字面量均不是通路，照常由整树终检审计。接收者已被污染的 film 读不在此列
+function collectSinkReads(entryAst, scopes, parents, sinkMap, filmRoots, tainted, winTainted, unres, isGlobalObj) {
+  const sink = new Set();
+  // film.a.b 或 film.shots[0].out 这类静态成员链上的每一节都是对 film 的读；
+  // 沿链遇到任意动态计算属性键（cur.computed && staticKey(cur.property, true) === null）立即返回 null 不入汇，
+  // 交由整树终检完整审计计算键子树；根绑定已被污染时同样不入汇（接收者保污照常生效）
   const filmChainRoot = c => {
     let cur = c;
-    while (cur?.type === 'MemberExpression' || cur?.type === 'OptionalMemberExpression') cur = unwrapChain(cur.object);
+    while (cur?.type === 'MemberExpression' || cur?.type === 'OptionalMemberExpression') {
+      if (cur.computed && staticKey(cur.property, true) === null) return null;
+      cur = unwrapChain(cur.object);
+    }
     return cur?.type === 'Identifier' && filmRoots.has(cur.name) ? cur : null;
   };
   const isTaintedRead = node => {
@@ -1935,7 +2254,10 @@ function collectSinkReads(entryAst, scopes, parents, entryKey, filmRoots, tainte
       const t = n.type;
       if (t === 'SpreadElement' || t === 'UnaryExpression' || t === 'AwaitExpression') stack.push(n.argument);
       else if ((t === 'MemberExpression' || t === 'OptionalMemberExpression') && !n.computed) stack.push(n.object);
-      else if (t === 'Property' && !n.computed) stack.push(n.value);
+      else if (t === 'Property' && n.kind === 'init' && !n.computed && !n.method) {
+        if (n.shorthand && n.key) stack.push(n.key);
+        stack.push(n.value);
+      }
       else if (t === 'ArrayExpression') { for (const el of n.elements) if (el) stack.push(el); }
       else if (t === 'ObjectExpression') { for (const p of n.properties) stack.push(p.type === 'SpreadElement' ? p.argument : p); }
       else if (t === 'BinaryExpression') { stack.push(n.left, n.right); }
@@ -1947,15 +2269,17 @@ function collectSinkReads(entryAst, scopes, parents, entryKey, filmRoots, tainte
   };
   walk(entryAst, node => {
     if (node.type !== 'CallExpression') return;
+    const rule = matchPureEngineSinkCall(node, scopes, parents, sinkMap);
+    if (rule) {
+      for (let i = 0; i < node.arguments.length; i++) if (rule.argIndices.has(i)) mark(node.arguments[i]);
+      return;
+    }
     const callee = unwrapChain(node.callee);
-    const calleeBinding = callee?.type === 'Identifier' ? scopes.resolve(callee, callee.name)
-      : (callee?.type === 'MemberExpression' && !callee.computed && callee.object?.type === 'Identifier' ? scopes.resolve(callee.object, callee.object.name) : null);
-    if (calleeBinding && (named.has(calleeBinding) || namespaces.has(calleeBinding))) { for (const a of node.arguments) mark(a); return; }
     if (callee?.type !== 'MemberExpression' || callee.computed || !isUnshadowedGlobal(unwrapChain(callee.object), scopes, OBJECT_GLOBAL)
       || staticKey(callee.property, false) !== 'assign' || !isUnshadowedGlobal(unwrapChain(node.arguments[0]), scopes, WINDOW_OBJECTS)) return;
     for (const arg of node.arguments.slice(1)) {
       if (arg?.type !== 'ObjectExpression') continue;
-      for (const p of arg.properties) if (p.type === 'Property' && !p.computed && !p.method && staticKey(p.key, false) === 'DUR') mark(p.value);
+      for (const p of arg.properties) if (p.type === 'Property' && p.kind === 'init' && !p.computed && !p.method && staticKey(p.key, false) === 'DUR') mark(p.value);
     }
   });
   return sink;
@@ -2110,11 +2434,11 @@ function checkFilmTaint(entryCtx, importCtxs, renderFn, callArgNodes, filmRoots,
 
   const entryFnsByBinding = buildFnsByBinding(entryAst, scopes, skippedSubtrees);
   const entryAliasParents = buildAliasParents(entryAst, scopes, entryFnsByBinding, skippedSubtrees);
+  const entryPureSinkMap = collectPureEngineSinkMap(entryAst, scopes, entryKey);
+  const entryNonReturnSinkNodes = collectNonReturnSinkNodes(entryAst, scopes, parents, entryPureSinkMap);
 
   // 正向白名单判定：表达式是否读取了未放行的 film.* 或受污染绑定（绝不因安全属性白名单丢弃 receiver 已有污点）
-  // ignoreLocalTaint：整树终检用——带污绑定本身不在入口的读禁令里（污点源头是非白名单读，源头已被拒；引擎导入调用的返回值是可信汇的产物，
-  // 只在 render 可达与 update 实参处按原规则拒）
-  const exprHit = (root, sc, safeSet, localTainted, winTainted, unresTainted, globalTracker, astParents, extraSkip = null, ignoreLocalTaint = false) => {
+  const exprHit = (root, sc, safeSet, localTainted, winTainted, unresTainted, globalTracker, astParents, extraSkip = null) => {
     let hit = null;
     const isGlobalObj = globalTracker ? globalTracker.isGlobalRef : (n => isUnshadowedGlobal(n, sc));
     walk(root, (node, parent) => {
@@ -2149,7 +2473,7 @@ function checkFilmTaint(entryCtx, importCtxs, renderFn, callArgNodes, filmRoots,
       if (node.type !== 'Identifier' || isNonReadIdent(node, effectiveParent) || isPatternTarget(node, effectiveParent, astParents)) return;
       if (effectiveParent?.type === 'MemberExpression' && effectiveParent.object === node && filmRoots.has(node.name)) return;
       const b = sc.resolve(node, node.name);
-      if (b && !ignoreLocalTaint && localTainted.has(b)) { hit = node.name; return false; }
+      if (b && localTainted.has(b)) { hit = node.name; return false; }
       if (!b && (unresTainted.has(node.name) || winTainted?.has(node.name))) { hit = node.name; return false; }
       if (filmRoots.has(node.name)) { hit = node.name; return false; }
     });
@@ -2199,7 +2523,11 @@ function checkFilmTaint(entryCtx, importCtxs, renderFn, callArgNodes, filmRoots,
   // 传播只决定「哪些绑定与全局键带污」，整树终检再按读禁令拒证；传播追不到的隐式流不构成放行理由
   const runPropagation = (ast, sc, safeSet, guardGroups, localTainted, winTainted, unresTainted, globalTracker, reflTracker, fnsByBinding, aliasParents, astParents, isEntry) => {
     const isGlobalObj = globalTracker ? globalTracker.isGlobalRef : (n => isUnshadowedGlobal(n, sc));
-    const hit = expr => exprHit(expr, sc, safeSet, localTainted, winTainted, unresTainted, globalTracker, astParents);
+    const isGlobalContainer = globalTracker?.isGlobalContainer ?? (() => false);
+    const hitSafe = isEntry && entryNonReturnSinkNodes.size
+      ? new Set([...(safeSet ?? []), ...entryNonReturnSinkNodes])
+      : safeSet;
+    const hit = expr => exprHit(expr, sc, hitSafe, localTainted, winTainted, unresTainted, globalTracker, astParents);
     let anyTaintedThrow = false;
     const addTaintedBinding = (b, backpropAliases = false) => {
       if (!b) return;
@@ -2317,36 +2645,85 @@ function checkFilmTaint(entryCtx, importCtxs, renderFn, callArgNodes, filmRoots,
 
     const taintPattern = (pat, rhs, { forceTaint = false, allowCleanFilmDestruct = true } = {}) => {
       const rhsIsCleanFilm = allowCleanFilmDestruct && isUntaintedFilmRoot(rhs);
-      // 从全局对象解构等于读回它的键：键已被污点写过，解出来的绑定照样带污（换个别名读回不算洗掉）
-      const rhsIsGlobal = Boolean(rhs && isGlobalObj(unwrapChain(rhs)));
       const rhsTainted = forceTaint || Boolean(rhs && hit(rhs));
-      const walkPat = (p, fromFilm, inheritedTaint) => {
+      // 随嵌套 ObjectPattern / ArrayPattern 同步下钻 curRhs，并在 AssignmentPattern 用默认表达式重建全局语境；
+      // 遇到 globalContainers、带展开/动态键的包装容器或全局对象自引用时保守按全局语境污染受污键 / 动态键 / rest
+      const walkPat = (p, curRhs, fromFilm, inheritedTaint, inGlobalCtx) => {
         if (!p) return;
+        const r = unwrapChain(curRhs);
+        if (r?.type === 'SequenceExpression' && r.expressions.length) {
+          walkPat(p, r.expressions.at(-1), fromFilm, inheritedTaint, inGlobalCtx);
+          return;
+        }
+        if (r?.type === 'ConditionalExpression') {
+          walkPat(p, r.consequent, fromFilm, inheritedTaint, inGlobalCtx);
+          walkPat(p, r.alternate, fromFilm, inheritedTaint, inGlobalCtx);
+          return;
+        }
+        if (r?.type === 'LogicalExpression') {
+          walkPat(p, r.left, fromFilm, inheritedTaint, inGlobalCtx);
+          walkPat(p, r.right, fromFilm, inheritedTaint, inGlobalCtx);
+          return;
+        }
+        const curIsGlobal = inGlobalCtx || Boolean(r && isGlobalObj(r));
+        const curIsGlobalCont = inGlobalCtx || Boolean(r && isGlobalContainer(r));
         if (p.type === 'Identifier') {
           if (inheritedTaint || fromFilm) taintWriteTarget(p, true);
         } else if (p.type === 'MemberExpression') {
           taintWriteTarget(p, inheritedTaint || fromFilm);
         } else if (p.type === 'AssignmentPattern') {
           const defTainted = inheritedTaint || Boolean(hit(p.right));
-          walkPat(p.left, fromFilm && !defTainted, defTainted);
+          walkPat(p.left, curRhs, fromFilm && !defTainted, defTainted, inGlobalCtx);
+          const defCleanFilm = allowCleanFilmDestruct && isUntaintedFilmRoot(p.right);
+          walkPat(p.left, p.right, defCleanFilm && !defTainted, defTainted, inGlobalCtx);
         } else if (p.type === 'RestElement') {
-          walkPat(p.argument, false, inheritedTaint || fromFilm);
+          const restTaint = inheritedTaint || fromFilm || Boolean((curIsGlobal || curIsGlobalCont) && winTainted?.size);
+          walkPat(p.argument, null, false, restTaint, curIsGlobalCont);
         } else if (p.type === 'ArrayPattern') {
-          for (const el of p.elements) if (el) walkPat(el, false, inheritedTaint || fromFilm);
+          const rIsArr = r?.type === 'ArrayExpression';
+          const hasSpread = rIsArr && r.elements.some(el => el?.type === 'SpreadElement');
+          for (let i = 0; i < p.elements.length; i++) {
+            const el = p.elements[i];
+            if (!el) continue;
+            if (el.type === 'RestElement') {
+              walkPat(el, r, false, inheritedTaint || fromFilm, curIsGlobalCont);
+            } else if (rIsArr && !hasSpread) {
+              walkPat(el, r.elements[i] ?? null, false, inheritedTaint || fromFilm, inGlobalCtx);
+            } else {
+              walkPat(el, null, false, inheritedTaint || fromFilm, curIsGlobalCont);
+            }
+          }
         } else if (p.type === 'ObjectPattern') {
+          const rIsObj = r?.type === 'ObjectExpression';
+          const objHasUnknown = rIsObj && r.properties.some(rp => rp.type === 'SpreadElement' || (rp.type === 'Property' && staticKey(rp.key, rp.computed) === null));
           for (const prop of p.properties) {
-            if (prop.type === 'RestElement') { walkPat(prop.argument, false, inheritedTaint || fromFilm); continue; }
+            if (prop.type === 'RestElement') {
+              walkPat(prop, r, false, inheritedTaint || fromFilm, curIsGlobal || curIsGlobalCont);
+              continue;
+            }
             const keyTainted = prop.computed && Boolean(hit(prop.key));
             const k = staticKey(prop.key, prop.computed);
-            const propTainted = keyTainted || Boolean(k && rhsIsGlobal && winTainted?.has(k))
+            const globalPropHit = Boolean(curIsGlobal && winTainted?.size && (k === null || winTainted.has(k)));
+            const propTainted = keyTainted || globalPropHit
               || (fromFilm && !inheritedTaint ? !(k && SAFE_FILM_PROPS.has(k)) : (inheritedTaint || (k && TAINT_PROPS.has(k))));
-            walkPat(prop.value, false, propTainted);
+            let childRhs = null;
+            let childGlobalCtx = inGlobalCtx;
+            if (curIsGlobal && k && GLOBAL_REF_OBJECTS.has(k)) {
+              childGlobalCtx = true;
+            } else if (rIsObj && !objHasUnknown && k !== null) {
+              let match = null;
+              for (const rp of r.properties) if (rp.type === 'Property' && staticKey(rp.key, rp.computed) === k) match = rp;
+              childRhs = match ? match.value : null;
+            } else if (curIsGlobalCont) {
+              childGlobalCtx = true;
+            }
+            walkPat(prop.value, childRhs, false, propTainted, childGlobalCtx);
           }
         } else {
           failClosedErr = failClosedErr ?? `unsupported destructuring pattern target '${p.type}'`;
         }
       };
-      walkPat(pat, rhsIsCleanFilm, rhsTainted && !rhsIsCleanFilm);
+      walkPat(pat, rhs, rhsIsCleanFilm, rhsTainted && !rhsIsCleanFilm, false);
     };
 
     const resolveCallTargets = expr => {
@@ -2606,11 +2983,54 @@ function checkFilmTaint(entryCtx, importCtxs, renderFn, callArgNodes, filmRoots,
   if (impArgErr) return impArgErr;
   for (const b of localImp) if (taintedBindings.has(b)) return `film timing source written to imported binding '${b.name}'`;
 
-  // 整树非白名单读禁令：入口里任何位置——顶层副作用、控制流条件、辅助函数、回调——读非白名单 film.*、film 本身或
-  // 受污全局键都拒证，不再依赖调用图与隐式控制流的污点传播是否完备。例外只有无头不执行的分支与事件回调、
-  // 已校验的 safe 读、以及只流向可信汇的读；带污绑定不在这条禁令里，由上面 render 可达与 update 实参的检查拒
-  const sinkReads = collectSinkReads(entryAst, scopes, parents, entryKey, filmRoots, taintedBindings, taintedWindowProps, unresolvedTainted, entryGlobalTracker.isGlobalRef);
-  const wholeHit = exprHit(entryAst, scopes, new Set([...safeNodes, ...sinkReads]), taintedBindings, taintedWindowProps, unresolvedTainted, entryGlobalTracker, parents, nonProgrammaticRenderCallbacks, true);
+  // 整树非白名单读禁令：入口里任何位置——顶层副作用、控制流条件、辅助函数、回调——读非白名单 film.*、film 本身、
+  // 带污局部绑定或受污全局键一律拒证，不再依赖调用图与隐式控制流的污点传播是否完备。例外只有无头不执行的守卫分支
+  // 与仅由其引用的本地辅助函数、非编程触发事件回调、已校验的 safe 读、以及显式极小纯汇白名单（PURE_ENGINE_SINKS / window.DUR）
+  // 的纯数据通路实参节点；任何未列举引擎导出与返回值承接后的消费一律由整树终检审计并拒证
+  const headlessDisabledFns = collectHeadlessDisabledFns(entryAst, scopes, parents, renderFn, skippedSubtrees, nonProgrammaticRenderCallbacks);
+  const wholeExtraSkip = new Set([...nonProgrammaticRenderCallbacks, ...headlessDisabledFns]);
+  if (taintedWindowProps.size) {
+    let globalArgErr = null;
+    const isResolvedCall = cal => {
+      const c = unwrapChain(cal);
+      if (!c) return false;
+      if (isFnNode(c)) return true;
+      if (c.type === 'Identifier') { const b = scopes.resolve(c, c.name); return Boolean(b && entryFnsByBinding.has(b)); }
+      if (c.type === 'MemberExpression') {
+        const m = staticKey(c.property, c.computed);
+        if (m === 'call' || m === 'bind' || m === 'apply') return isResolvedCall(c.object);
+        const r = rootIdentifier(c.object);
+        const b = r ? scopes.resolve(r, r.name) : null;
+        return Boolean(b && entryFnsByBinding.has(b));
+      }
+      if (c.type === 'SequenceExpression' && c.expressions.length) return isResolvedCall(c.expressions.at(-1));
+      return false;
+    };
+    walk(entryAst, node => {
+      if (globalArgErr || skippedSubtrees.has(node) || wholeExtraSkip.has(node)) return false;
+      if (node.type !== 'CallExpression' && node.type !== 'NewExpression') return;
+      const info = node.type === 'CallExpression' ? entryCtx.reflTracker.callInfo(node) : null;
+      const allowReflArg0 = Boolean(info && REFLECTIVE_MUTATORS.has(info.method) && !info.dynamicArgs && info.args === node.arguments);
+      const cal = unwrapChain(node.callee);
+      const calMethod = cal?.type === 'MemberExpression' ? staticKey(cal.property, cal.computed) : null;
+      const isCallBindApply = calMethod === 'call' || calMethod === 'bind' || calMethod === 'apply';
+      const args = node.arguments;
+      for (let i = 0; i < args.length; i++) {
+        if (allowReflArg0 && i === 0) continue;
+        const val = args[i]?.type === 'SpreadElement' ? args[i].argument : args[i];
+        if (!val) continue;
+        if (entryGlobalTracker.isGlobalRef(val) || entryGlobalTracker.isGlobalContainer(val)) {
+          if (node.type === 'NewExpression' || (isCallBindApply && i === 0) || !isResolvedCall(node.callee)) {
+            globalArgErr = 'global object with tainted property passed to unresolved call';
+            return false;
+          }
+        }
+      }
+    });
+    if (globalArgErr) return globalArgErr;
+  }
+  const sinkReads = collectSinkReads(entryAst, scopes, parents, entryPureSinkMap, filmRoots, taintedBindings, taintedWindowProps, unresolvedTainted, entryGlobalTracker.isGlobalRef);
+  const wholeHit = exprHit(entryAst, scopes, new Set([...safeNodes, ...sinkReads]), taintedBindings, taintedWindowProps, unresolvedTainted, entryGlobalTracker, parents, wholeExtraSkip);
   if (wholeHit) return `film timing source '${wholeHit}' read outside the shot-clock proof`;
 
   // 检查所有 import 模块（复用预构建 ctx，共享全局 window 属性污点集）
