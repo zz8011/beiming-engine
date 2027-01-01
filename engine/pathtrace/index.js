@@ -43,6 +43,13 @@ export {
   writeLayeredFrameBundle,
 } from './layers-bridge.mjs';
 
+// 出片编排对账用的作业标记（tools/film/lib/pathtrace-steps.mjs）：编排把「<本次随机串>:<作业号>」塞进 serve 作业的 state。
+// 渲染程序一个作业接一个作业、同一线程往错误输出写，这个钩子在作业一开始写下的一行就和后面的着色编译错同管保序，
+// 编排据此认出是哪一帧出错，不用猜 stdout 应答的早晚。只在这个钩子里看一眼：先删键再写，场景代码和游戏状态都见不到；
+// 格式不对的一字不写，免得谁借它往错误输出里塞行
+const SERVE_JOB_TAG = '__beimingServeJob';
+const SERVE_JOB_TAG_RE = /^[0-9a-f]{32}:\d{1,10}$/;
+
 function assertSupportedPathtraceOverlay(film) {
   const overlay = film?.pathtrace?.overlay;
   if (overlay === undefined || overlay === null || overlay === '' || overlay === 'none') return;
@@ -196,6 +203,13 @@ export function definePathtraceFilm(factory) {
     state: { frame: 0, hideTexts: false },
     handlers: {
       set(tx, payload) {
+        if (payload && typeof payload === 'object' && SERVE_JOB_TAG in payload) {
+          const tag = payload[SERVE_JOB_TAG];
+          delete payload[SERVE_JOB_TAG];
+          if (typeof tag === 'string' && SERVE_JOB_TAG_RE.test(tag)) {
+            try { console.info(`[beiming-job:${tag}]`); } catch { /* 写不出只影响报错定位，作业照跑 */ }
+          }
+        }
         if (payload && typeof payload.frame === 'number' && Number.isFinite(payload.frame)) {
           tx.set('frame', Math.trunc(payload.frame));
         }

@@ -11,6 +11,7 @@
 //              PNG 序列经 FFmpeg 一次性换算为 BT.709 tv yuv420p（libx264 CRF 14/20 或 --encoder nvenc h264_nvenc，精确 CFR）→ work/video.mp4
 //   mux / preview  复用 engine/render/build.mjs 的 mux（→ master.mp4）与 preview（→ animatic.mp4）
 // 另导出 renderPathtraceFrames（供 film stills / film render 调帧级缓存）与 planPathtrace（供 film plan 试渲估算）。
+import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -263,7 +264,12 @@ export function pathtraceFrameMs(msg) {
 
 async function runServeJobs(ctx, rt, presetsDir, jobs, label, { usageFile = null, meteredIds = null, onFrame = null, onDropped = null, onStopped = null } = {}) {
   if (!jobs.length) return { adapter: ctx.nativeDevice?.device || null, traceMs: 0, jobs: 0 };
-  const input = jobs.map(j => JSON.stringify(j)).join('\n') + '\n';
+  // 作业标记：每次 serve 换一个随机串，只写进这一次 stdin 的载荷，不进 bundle、不进缓存钥匙。场景入口的 set 钩子（engine/pathtrace/index.js）
+  // 把它原样写到错误输出，和后面的着色编译错同一条管、同一个线程按写入顺序到；只认本次随机串、本次作业号的行，场景代码见不到这个串，伪造不了
+  const jobNonce = randomBytes(16).toString('hex');
+  const jobIndex = new Map(jobs.map((j, i) => [j.id, i]));
+  const jobMarker = new RegExp(String.raw`^\[game\] \[beiming-job:${jobNonce}:(\d{1,10})\]$`);
+  const input = jobs.map(j => JSON.stringify({ ...j, state: { ...j.state, __beimingServeJob: `${jobNonce}:${j.id}` } })).join('\n') + '\n';
   const timeoutSec = ctx.opts?.timeout || Math.max(300, jobs.length * 45);
   // 仅成片帧计入账本；机器 QA 对照帧（state.hideTexts = true）通过 meteredIds 排除，遵守 engine/render/README.md 排除机器 QA 口径
   const meterIds = meteredIds ? new Set(meteredIds) : new Set(jobs.map(j => j.id));
@@ -272,27 +278,35 @@ async function runServeJobs(ctx, rt, presetsDir, jobs, label, { usageFile = null
   const pendingReplies = new Map();
   let adapter = null, traceMs = 0, completedGpuMs = 0, completedFrames = 0;
   let readySeen = false, timingInvalid = false, overflowed = false, frozen = false, finalized = false, firstJobError = null, dropped = null;
-  let droppedTimer = null, droppedStopFn = null, droppedCaretSeen = false;
+  let droppedTimer = null, droppedStopFn = null, droppedCaretSeen = false, stderrIndex = -1;   // stderrIndex：错误输出上最近一个有效标记的作业下标
   const clearDroppedTimer = () => { if (droppedTimer !== null) { clearTimeout(droppedTimer); droppedTimer = null; } };
   const clearPendingReplies = () => {
     for (const e of pendingReplies.values()) { if (e.timer !== null) clearTimeout(e.timer); if (e.imm !== null) clearImmediate(e.imm); }
     pendingReplies.clear();
+  };
+  const meterReply = msg => {
+    if (!meterIds.has(msg.id) || seenMeterIds.has(msg.id)) return;
+    seenMeterIds.add(msg.id);
+    const ms = pathtraceFrameMs(msg);
+    if (ms === null) timingInvalid = true;
+    else {
+      const nextMs = completedGpuMs + ms, nextFrames = completedFrames + 1;
+      if (!Number.isFinite(nextMs) || !Number.isSafeInteger(nextFrames)) overflowed = true;
+      else { completedGpuMs = nextMs; completedFrames = nextFrames; traceMs += Number(msg.stats?.timings_ms?.trace_ms || 0); }
+    }
   };
   const commitReply = msg => {
     if (dropped) return;
     results.set(msg.id, msg);
     if (msg.ok) onFrame?.(msg.id);
     readySeen = true;
-    if (meterIds.has(msg.id) && !seenMeterIds.has(msg.id)) {
-      seenMeterIds.add(msg.id);
-      const ms = pathtraceFrameMs(msg);
-      if (ms === null) timingInvalid = true;
-      else {
-        const nextMs = completedGpuMs + ms, nextFrames = completedFrames + 1;
-        if (!Number.isFinite(nextMs) || !Number.isSafeInteger(nextFrames)) overflowed = true;
-        else { completedGpuMs = nextMs; completedFrames = nextFrames; traceMs += Number(msg.stats?.timings_ms?.trace_ms || 0); }
-      }
-    }
+    meterReply(msg);
+  };
+  // 认出了出错的作业以后重数：已核验的只有排在它前面、成功应答了的帧；它自己和后面的哪怕应答早到、过了 settle 窗口入了账，也撤回
+  const recountBefore = index => {
+    seenMeterIds.clear();
+    completedGpuMs = 0; completedFrames = 0; traceMs = 0; timingInvalid = false; overflowed = false;
+    for (const j of jobs.slice(0, index)) { const msg = results.get(j.id); if (msg?.ok === true) meterReply(msg); }
   };
   const flushPendingReplies = () => {
     const entries = [...pendingReplies.values()];
@@ -343,17 +357,32 @@ async function runServeJobs(ctx, rt, presetsDir, jobs, label, { usageFile = null
     addUsageRecord(ctx, usageFile);
   }
   // 去掉自写着色代码照样画出来的图是错的：当场停，一张也不收。
-  // 因渲染器 stderr 无任务号，30ms 窗口内优先保证同批着色器编译错早到/晚到/IOCP 乱序归因到最早尚未最终入账的任务
+  // 出错的是哪一帧看错误输出上的作业标记。没有标记可认的旧路径才按 30ms settle 窗口猜，猜不准是它的边界
   const onStderrLine = (line, stopNow) => {
+    const marked = jobMarker.exec(line);
+    if (marked) {
+      stderrIndex = jobIndex.get(Number(marked[1])) ?? stderrIndex;
+      return;
+    }
     if (!dropped) {
       if (!DROPPED.test(line)) return;
-      // settle 窗口里攒着的应答不能一刀切丢：后面已有更晚的帧应答过，那些是早先画完的帧，照常入账，出错的是再往后那一帧；
-      // 只剩一条时应答与本帧那句话孰先孰后分不清（IOCP 乱序），仍不入账，归因到它
-      const window = [...pendingReplies.values()];
-      const suspect = window.length === 1 ? window[0] : null;
-      clearPendingReplies();
-      for (const e of window) if (e !== suspect) commitReply(e.msg);
-      dropped = { job: jobs.find(j => !results.has(j.id)) ?? jobs.at(-1), lines: [] };
+      let failedJob;
+      if (stderrIndex >= 0) {
+        // 排在出错作业前面的帧一定早画完了，攒着的应答照常入账
+        for (const e of pendingReplies.values()) if ((jobIndex.get(e.msg.id) ?? jobs.length) < stderrIndex) commitReply(e.msg);
+        clearPendingReplies();
+        recountBefore(stderrIndex);
+        failedJob = jobs[stderrIndex];
+      } else {
+        // settle 窗口里攒着的应答不能一刀切丢：后面已有更晚的帧应答过，那些是早先画完的帧，照常入账，出错的是再往后那一帧；
+        // 只剩一条时应答与本帧那句话孰先孰后分不清（IOCP 乱序），仍不入账，归因到它
+        const window = [...pendingReplies.values()];
+        const suspect = window.length === 1 ? window[0] : null;
+        clearPendingReplies();
+        for (const e of window) if (e !== suspect) commitReply(e.msg);
+        failedJob = jobs.find(j => !results.has(j.id)) ?? jobs.at(-1);
+      }
+      dropped = { job: failedJob, lines: [] };
       onDropped?.();
       droppedStopFn = stopNow ?? null;
       droppedTimer = setTimeout(() => { droppedTimer = null; droppedStopFn?.(); }, DROPPED_DRAIN_MS);
@@ -381,7 +410,7 @@ async function runServeJobs(ctx, rt, presetsDir, jobs, label, { usageFile = null
       return;
     }
     // Windows IOCP 下 stdout 与 stderr 分属两条独立管道，同一帧的错误输出可能晚几个 tick 才读到：
-    // 先在 settle 窗口内暂存应答再入账，避免把当前出错帧提前标为已完成而错归因到下一帧
+    // 先在 settle 窗口内暂存应答再入账，没有作业标记的旧路径靠这个窗口归因，不至于把出错帧提前标为已完成而错归因到下一帧
     if (pendingReplies.has(msg.id)) {
       const prev = pendingReplies.get(msg.id);
       if (prev.timer !== null) clearTimeout(prev.timer);
