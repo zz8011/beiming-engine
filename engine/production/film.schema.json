@@ -59,7 +59,7 @@
           "overlay": {}, "subtitles": {}, "prices": {},
           "seed": { "type": "integer", "description": "本镜的随机种子（随机流声明 local 时进缓存签名）" },
           "tracks": { "type": "array", "items": { "type": "object", "required": ["id", "step"], "properties": { "id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$" }, "step": { "type": "integer", "minimum": 1, "maximum": 12, "description": "一拍几" }, "note": { "type": "string" } }, "additionalProperties": false } },
-          "clockOriginFrame": { "type": "integer", "minimum": 0, "description": "镜头时钟原点（整数帧）：镜头内第 n 帧的时钟帧 = n + clockOriginFrame，页面经 timing.at(t).clockT 取秒。与 dependencies.clock: local 搭配；前面的镜头改长度或增删镜头时不动它，本镜画面与缓存键才不随位置漂移。不写 = 等于 in（时钟跟随全局位置）" },
+          "clockOriginFrame": { "type": "integer", "minimum": 0, "maximum": 9007199254740991, "description": "镜头时钟原点（整数帧）：镜头内第 n 帧的时钟帧 = n + clockOriginFrame，页面经 timing.at(t).clockT 取秒。与 dependencies.clock: local 搭配；前面的镜头改长度或增删镜头时不动它，本镜画面与缓存键才不随位置漂移。不写 = 等于 in（时钟跟随全局位置）" },
           "actorClockOrigin": { "type": "object", "additionalProperties": { "type": "integer" }, "description": "{ 轨道 id: 角色时钟起点（全局帧，不晚于本镜入点） }" },
           "framing": { "type": "string" }, "angle": { "type": "string" }, "camera": {}, "sound": {}, "desc": { "type": "string" }, "note": { "type": "string" }
         },

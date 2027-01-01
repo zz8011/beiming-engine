@@ -34,19 +34,13 @@ const DOCUMENT_GLOBAL = new Set(['document']);
 const DOM_GLOBAL_OBJECTS = new Set(['window', 'globalThis', 'self', 'document']);
 const DOM_FACTORY_METHODS = new Set(['querySelector', 'getElementById', 'createElement']);
 const DOM_STATIC_PROPS = new Set(['body', 'documentElement', 'head']);
+const STRICT_UI_RENDER_EVENTS = new Set(['click', 'webglcontextrestored']);
+const PROGRAMMATIC_ACTIVATION_KEYS = new Set(['dispatchEvent', 'loseContext', 'restoreContext']);
 const isUnshadowedGlobal = (node, scopes, names = GLOBAL_OBJECTS) =>
   node?.type === 'Identifier' && names.has(node.name) && (!scopes || scopes.resolve(node, node.name) === null);
 const MUTATOR_METHODS = new Set(['push', 'unshift', 'splice', 'fill', 'copyWithin', 'set', 'add']);
 const SAFE_TIMING_PROPS = new Set(['fps', 'width', 'height']);
 const ALLOWED_AT_KEYS = new Set(['shot', 'localFrame', 'clockT']);
-// 仅在无任何 dispatchEvent 调用时，才将纯人机交互 / WebGL 上下文生命周期事件回调视为无头不可达
-const HEADLESS_INERT_EVENTS = new Set([
-  'pointerdown', 'pointermove', 'pointerup', 'pointercancel',
-  'mousedown', 'mousemove', 'mouseup', 'click', 'dblclick',
-  'keydown', 'keyup', 'keypress', 'input', 'change', 'wheel',
-  'touchstart', 'touchmove', 'touchend', 'touchcancel',
-  'webglcontextlost', 'webglcontextrestored',
-]);
 
 // collectShotSources 把入口文件与一层 import 分开传；入口或 import 里出现这个内部边界标记就拒证，不许伪造边界
 export const SHOT_SOURCE_FILE_MARK = '/* shot-source-file */';
@@ -117,13 +111,26 @@ function rootIdentifier(node) {
 function buildScopes(ast) {
   const nodeScope = new Map();
   const fnScopes = new Map();
-  const bindings = new Set();
   const mkScope = (parent, kind) => ({ parent, kind, decls: new Map() });
   const nearestFnOrRoot = s => { let cur = s; while (cur.parent && cur.kind !== 'function' && cur.kind !== 'program') cur = cur.parent; return cur; };
+  const hasIntermediateShadow = (fromScope, toScope, name) => {
+    for (let s = fromScope; s && s !== toScope; s = s.parent) {
+      if (s.decls.has(name)) return true;
+    }
+    return false;
+  };
+  const resolveFnDeclScope = (scope, idNode) => {
+    if (ast.sourceType !== 'script') return scope;
+    const hoistedScope = nearestFnOrRoot(scope);
+    const hoistedBinding = hoistedScope.decls.get(idNode.name);
+    return hoistedBinding?.declNodes.includes(idNode) && !hasIntermediateShadow(scope, hoistedScope, idNode.name)
+      ? hoistedScope
+      : scope;
+  };
   const declare = (scope, name, kind, node) => {
     const target = kind === 'var' ? nearestFnOrRoot(scope) : scope;
     let b = target.decls.get(name);
-    if (!b) { b = { name, kind, scope: target, node, declNodes: [] }; target.decls.set(name, b); bindings.add(b); }
+    if (!b) { b = { name, kind, scope: target, node, declNodes: [] }; target.decls.set(name, b); }
     if (!b.declNodes.includes(node)) b.declNodes.push(node);
     return b;
   };
@@ -158,7 +165,7 @@ function buildScopes(ast) {
     for (const st of stmts ?? []) {
       const s = st?.type === 'ExportNamedDeclaration' || st?.type === 'ExportDefaultDeclaration' ? st.declaration : st;
       if (!s) continue;
-      if (s.type === 'FunctionDeclaration' && s.id) declare(scope, s.id.name, 'function', s.id);
+      if (s.type === 'FunctionDeclaration' && s.id) declare(resolveFnDeclScope(scope, s.id), s.id.name, 'function', s.id);
       else if (s.type === 'ClassDeclaration' && s.id) declare(scope, s.id.name, 'class', s.id);
       else if (s.type === 'VariableDeclaration') {
         for (const d of s.declarations) for (const id of collectPatternIds(d.id)) declare(scope, id.name, s.kind, id);
@@ -186,8 +193,9 @@ function buildScopes(ast) {
     }
     if (isFnNode(node)) {
       if (node.type === 'FunctionDeclaration' && node.id) {
-        nodeScope.set(node.id, scope);
-        declare(scope, node.id.name, 'function', node.id);
+        const targetScope = resolveFnDeclScope(scope, node.id);
+        nodeScope.set(node.id, targetScope);
+        declare(targetScope, node.id.name, 'function', node.id);
       }
       const inner = mkScope(scope, 'function');
       fnScopes.set(node, inner);
@@ -284,7 +292,7 @@ function buildScopes(ast) {
     }
     return null;
   };
-  return { root, nodeScope, fnScopes, bindings, resolve };
+  return { root, nodeScope, fnScopes, resolve };
 }
 
 function isNonReadIdent(node, parent) {
@@ -378,12 +386,45 @@ function hasRenderParamsGlobalTime(ast) {
 
 // ───────────────────────── 1. auditShotSourceClock ─────────────────────────
 
+const MAX_FIXED_POINT_PASSES = 64;
+
+function memoKeyForSource(input) {
+  if (typeof input === 'string') return `s:${input}`;
+  if (!isObj(input) || typeof input.entry !== 'string') return null;
+  if (input.imports !== undefined && !isTextList(input.imports)) return null;
+  return `o:${JSON.stringify([input.entry, input.imports === undefined ? 'u' : input.imports])}`;
+}
+
 const auditMemo = new Map();
 export function auditShotSourceClock(sourceCode) {
-  const key = typeof sourceCode === 'string' ? `s:${sourceCode}` : isObj(sourceCode) ? `o:${JSON.stringify([sourceCode.entry, sourceCode.imports])}` : String(sourceCode);
+  const key = memoKeyForSource(sourceCode);
+  if (key === null) return auditUncached(sourceCode);
   let hit = auditMemo.get(key);
   if (hit === undefined) { if (auditMemo.size >= 128) auditMemo.clear(); hit = auditUncached(sourceCode); auditMemo.set(key, hit); }
   return hit;
+}
+
+function findReflectiveUpdateViolation(ast) {
+  let err = null;
+  walk(ast, node => {
+    if (err) return false;
+    if (node.type !== 'CallExpression') return;
+    const callee = unwrapChain(node.callee);
+    if (callee?.type !== 'MemberExpression') return;
+    const m = staticKey(callee.property, callee.computed);
+    if (m === 'defineProperty' || (m === 'set' && unwrapChain(callee.object)?.type === 'Identifier' && unwrapChain(callee.object).name === 'Reflect')) {
+      if (node.arguments.length >= 2 && staticKey(node.arguments[1], true) === 'update') {
+        err = 'reflective update definition is not provable';
+        return false;
+      }
+    } else if (m === 'defineProperties' && node.arguments.length >= 2 && node.arguments[1]?.type === 'ObjectExpression') {
+      if (node.arguments[1].properties.some(p => p.type === 'Property' && staticKey(p.key, p.computed) === 'update')) {
+        err = 'reflective update definition is not provable';
+        return false;
+      }
+    }
+  });
+  return err;
 }
 
 function findDynamicCodeViolation(ast) {
@@ -430,6 +471,32 @@ function findDynamicCodeViolation(ast) {
 
 function collectGlobalAliases(ast, sc) {
   const globalAliases = new Set();
+  const globalContainers = new Set();
+  const isGlobalContainerExpr = n => {
+    const cur = unwrapChain(n);
+    if (!cur) return false;
+    if (cur.type === 'Identifier') {
+      const b = sc.resolve(cur, cur.name);
+      return Boolean(b && globalContainers.has(b));
+    }
+    if (cur.type === 'ArrayExpression') {
+      return cur.elements.some(el => {
+        if (!el) return false;
+        const item = el.type === 'SpreadElement' ? el.argument : el;
+        return isGlobalExpr(item) || isGlobalContainerExpr(item);
+      });
+    }
+    if (cur.type === 'ObjectExpression') {
+      return cur.properties.some(p => {
+        const val = p.type === 'SpreadElement' ? p.argument : p.value;
+        return isGlobalExpr(val) || isGlobalContainerExpr(val);
+      });
+    }
+    if (cur.type === 'SequenceExpression' && cur.expressions.length) return isGlobalContainerExpr(cur.expressions.at(-1));
+    if (cur.type === 'ConditionalExpression') return isGlobalContainerExpr(cur.consequent) || isGlobalContainerExpr(cur.alternate);
+    if (cur.type === 'LogicalExpression') return isGlobalContainerExpr(cur.left) || isGlobalContainerExpr(cur.right);
+    return false;
+  };
   const isGlobalExpr = n => {
     const cur = unwrapChain(n);
     if (!cur) return false;
@@ -438,46 +505,78 @@ function collectGlobalAliases(ast, sc) {
       return (b === null && GLOBAL_OBJECTS.has(cur.name)) || (b !== null && globalAliases.has(b));
     }
     if (cur.type === 'MemberExpression') {
+      const obj = unwrapChain(cur.object);
+      if (isGlobalContainerExpr(obj)) return true;
       const k = staticKey(cur.property, cur.computed);
-      return Boolean(k && GLOBAL_SELF_PROPS.has(k) && isGlobalExpr(cur.object));
+      return Boolean(k && GLOBAL_SELF_PROPS.has(k) && isGlobalExpr(obj));
     }
+    if (cur.type === 'SequenceExpression' && cur.expressions.length) return isGlobalExpr(cur.expressions.at(-1));
+    if (cur.type === 'ConditionalExpression') return isGlobalExpr(cur.consequent) || isGlobalExpr(cur.alternate);
+    if (cur.type === 'LogicalExpression') return isGlobalExpr(cur.left) || isGlobalExpr(cur.right);
     return false;
   };
   const bindAlias = (pat, rhs) => {
     if (!pat || !rhs) return;
     if (pat.type === 'Identifier') {
-      if (isGlobalExpr(rhs)) {
-        const b = sc.resolve(pat, pat.name);
-        if (b) globalAliases.add(b);
-      }
+      const b = sc.resolve(pat, pat.name);
+      if (!b) return;
+      if (isGlobalExpr(rhs)) globalAliases.add(b);
+      else if (isGlobalContainerExpr(rhs)) globalContainers.add(b);
     } else if (pat.type === 'AssignmentPattern') {
       bindAlias(pat.left, rhs);
-      if (isGlobalExpr(pat.right) && pat.left.type === 'Identifier') {
+      if (pat.left.type === 'Identifier') {
         const b = sc.resolve(pat.left, pat.left.name);
-        if (b) globalAliases.add(b);
+        if (b) {
+          if (isGlobalExpr(pat.right)) globalAliases.add(b);
+          else if (isGlobalContainerExpr(pat.right)) globalContainers.add(b);
+        }
       }
-    } else if (pat.type === 'ArrayPattern' && rhs.type === 'ArrayExpression') {
-      for (let i = 0; i < pat.elements.length; i++) if (pat.elements[i] && rhs.elements[i]) bindAlias(pat.elements[i], rhs.elements[i]);
-    } else if (pat.type === 'ObjectPattern' && isGlobalExpr(rhs)) {
-      for (const prop of pat.properties) {
-        if (prop.type === 'Property') {
-          const k = staticKey(prop.key, prop.computed);
-          if (k && GLOBAL_SELF_PROPS.has(k) && prop.value.type === 'Identifier') {
-            const b = sc.resolve(prop.value, prop.value.name);
-            if (b) globalAliases.add(b);
+    } else if (pat.type === 'ArrayPattern') {
+      if (rhs.type === 'ArrayExpression') {
+        for (let i = 0; i < pat.elements.length; i++) if (pat.elements[i] && rhs.elements[i]) bindAlias(pat.elements[i], rhs.elements[i]);
+      } else if (isGlobalContainerExpr(rhs)) {
+        for (const id of collectPatternIds(pat)) {
+          const b = sc.resolve(id, id.name);
+          if (b) globalAliases.add(b);
+        }
+      }
+    } else if (pat.type === 'ObjectPattern') {
+      if (isGlobalExpr(rhs)) {
+        for (const prop of pat.properties) {
+          if (prop.type === 'Property') {
+            const k = staticKey(prop.key, prop.computed);
+            if (k && GLOBAL_SELF_PROPS.has(k) && prop.value.type === 'Identifier') {
+              const b = sc.resolve(prop.value, prop.value.name);
+              if (b) globalAliases.add(b);
+            }
           }
+        }
+      } else if (rhs.type === 'ObjectExpression') {
+        for (const prop of pat.properties) {
+          if (prop.type !== 'Property') continue;
+          const pk = staticKey(prop.key, prop.computed);
+          if (!pk) continue;
+          const match = rhs.properties.find(rp => rp.type === 'Property' && staticKey(rp.key, rp.computed) === pk);
+          if (match) bindAlias(prop.value, match.value);
+        }
+      } else if (isGlobalContainerExpr(rhs)) {
+        for (const id of collectPatternIds(pat)) {
+          const b = sc.resolve(id, id.name);
+          if (b) globalAliases.add(b);
         }
       }
     }
   };
-  for (let pass = 0, prev = -1; pass < 6 && globalAliases.size !== prev; pass++) {
-    prev = globalAliases.size;
+  let converged = false;
+  for (let pass = 0; pass < MAX_FIXED_POINT_PASSES; pass++) {
+    const before = globalAliases.size + globalContainers.size;
     walk(ast, node => {
       if (node.type === 'VariableDeclarator' && node.init) bindAlias(node.id, node.init);
       else if (node.type === 'AssignmentExpression') bindAlias(node.left, node.right);
     });
+    if (globalAliases.size + globalContainers.size === before) { converged = true; break; }
   }
-  return { globalAliases, isGlobalRef: isGlobalExpr };
+  return { isGlobalRef: isGlobalExpr, converged };
 }
 
 function auditUncached(sourceCode) {
@@ -500,7 +599,7 @@ function auditUncached(sourceCode) {
   let matchedUpdate = false, unparsedParam = false, shaderBound = false, renderParamsGlobal = false;
   let hasUpdateCallSite = false, hasPageClockInput = false;
   for (const ast of asts) {
-    const dynErr = findDynamicCodeViolation(ast);
+    const dynErr = findDynamicCodeViolation(ast) || findReflectiveUpdateViolation(ast);
     if (dynErr) reasons.push(dynErr);
     const parents = collectParents(ast);
     const defs = collectUpdateDefs(ast);
@@ -597,38 +696,135 @@ function isTrustedDomEventTarget(node, scopes, domElementBindings) {
   return false;
 }
 
+function collectNonProgrammaticRenderCallbacks(entryAst, importAsts, scopes, parents, renderReachable) {
+  let unsafeProgrammatic = false;
+  const checkPatternMutatesListener = pat => {
+    if (!pat) return;
+    if (pat.type === 'MemberExpression') {
+      if (staticKey(pat.property, pat.computed) === 'addEventListener') unsafeProgrammatic = true;
+    } else if (pat.type === 'AssignmentPattern') checkPatternMutatesListener(pat.left);
+    else if (pat.type === 'RestElement') checkPatternMutatesListener(pat.argument);
+    else if (pat.type === 'ArrayPattern') { for (const el of pat.elements) if (el) checkPatternMutatesListener(el); }
+    else if (pat.type === 'ObjectPattern') { for (const p of pat.properties) checkPatternMutatesListener(p.type === 'RestElement' ? p.argument : p.value); }
+  };
+  for (const ast of [entryAst, ...importAsts]) {
+    walk(ast, node => {
+      if (unsafeProgrammatic) return false;
+      if (node.type === 'Identifier' && (node.name === 'click' || PROGRAMMATIC_ACTIVATION_KEYS.has(node.name))) {
+        unsafeProgrammatic = true;
+        return false;
+      }
+      if (node.type === 'Literal' && typeof node.value === 'string' && PROGRAMMATIC_ACTIVATION_KEYS.has(node.value)) {
+        unsafeProgrammatic = true;
+        return false;
+      }
+      if (node.type === 'MemberExpression') {
+        const k = staticKey(node.property, node.computed);
+        if (k === 'click' || (k && PROGRAMMATIC_ACTIVATION_KEYS.has(k))) { unsafeProgrammatic = true; return false; }
+      }
+      if (node.type === 'Property') {
+        const k = staticKey(node.key, node.computed);
+        if (k === 'click' || (k && PROGRAMMATIC_ACTIVATION_KEYS.has(k))) { unsafeProgrammatic = true; return false; }
+      }
+      if (node.type === 'AssignmentExpression') checkPatternMutatesListener(node.left);
+      if (node.type === 'UnaryExpression' && node.operator === 'delete' && node.argument?.type === 'MemberExpression'
+        && staticKey(node.argument.property, node.argument.computed) === 'addEventListener') {
+        unsafeProgrammatic = true;
+        return false;
+      }
+      if (node.type === 'CallExpression') {
+        const callee = unwrapChain(node.callee);
+        if (callee?.type === 'MemberExpression') {
+          if (callee.computed) { unsafeProgrammatic = true; return false; }
+          const m = staticKey(callee.property, callee.computed);
+          const obj = unwrapChain(callee.object);
+          const isObjGlobal = obj?.type === 'Identifier' && obj.name === 'Object';
+          const isRefGlobal = obj?.type === 'Identifier' && obj.name === 'Reflect';
+          if (isRefGlobal && m === 'apply') { unsafeProgrammatic = true; return false; }
+          if (((isObjGlobal && m === 'defineProperty') || (isRefGlobal && (m === 'set' || m === 'defineProperty' || m === 'deleteProperty'))) && node.arguments.length >= 2) {
+            const k = staticKey(node.arguments[1], true);
+            if (k === 'addEventListener' || k === null) { unsafeProgrammatic = true; return false; }
+          } else if (isObjGlobal && m === 'defineProperties' && node.arguments.length >= 2) {
+            const desc = node.arguments[1];
+            if (desc?.type !== 'ObjectExpression' || desc.properties.some(p => p.type !== 'Property' || staticKey(p.key, p.computed) === null || staticKey(p.key, p.computed) === 'addEventListener')) {
+              unsafeProgrammatic = true;
+              return false;
+            }
+          } else if (isObjGlobal && m === 'assign') {
+            for (const a of node.arguments.slice(1)) {
+              if (a?.type === 'ObjectExpression' && a.properties.some(p => p.type === 'Property' && staticKey(p.key, p.computed) === 'addEventListener')) {
+                unsafeProgrammatic = true;
+                return false;
+              }
+            }
+          }
+        }
+      }
+    });
+    if (unsafeProgrammatic) return new Set();
+  }
+  const domElementBindings = new Set();
+  walk(entryAst, node => {
+    if (node.type !== 'VariableDeclaration' || node.kind !== 'const') return;
+    for (const d of node.declarations) {
+      if (d.id.type !== 'Identifier') continue;
+      const b = scopes.resolve(d.id, d.id.name);
+      if (b && isTrustedDomEventTarget(d.init, scopes, domElementBindings)) domElementBindings.add(b);
+    }
+  });
+  const callbacks = new Set();
+  const insideRenderReachable = node => {
+    for (let cur = node; cur; cur = parents.get(cur)) {
+      if (renderReachable.has(cur)) return true;
+    }
+    return false;
+  };
+  walk(entryAst, node => {
+    if (node.type !== 'CallExpression' || node.callee?.type !== 'MemberExpression') return;
+    if (staticKey(node.callee.property, node.callee.computed) !== 'addEventListener') return;
+    const evKey = staticKey(node.arguments[0], true);
+    const listener = node.arguments[1];
+    if (!evKey || !STRICT_UI_RENDER_EVENTS.has(evKey) || !isFnNode(listener)) return;
+    if (insideRenderReachable(listener)) return;
+    if (isTrustedDomEventTarget(unwrapChain(node.callee.object), scopes, domElementBindings)) {
+      callbacks.add(listener);
+    }
+  });
+  return callbacks;
+}
+
+function isBareReturnStmt(node) {
+  if (node?.type === 'ReturnStatement') return node.argument === null;
+  if (node?.type === 'BlockStatement' && node.body.length === 1) {
+    return node.body[0]?.type === 'ReturnStatement' && node.body[0].argument === null;
+  }
+  return false;
+}
+
 function collectHeadlessDisabledBranches(ast, scopes, globalTracker) {
   const { isGlobalRef } = globalTracker;
   const disabledFlags = new Set();
-  const domElementBindings = new Set();
-  let hasDispatchEvent = false;
   let mutatedRenderGlobal = false;
-  let mutatedAddEventListener = false;
 
   const touchesRenderOrDynamicKey = mem => {
     if (mem?.type !== 'MemberExpression' || !isGlobalRef(mem.object)) return false;
     const k = staticKey(mem.property, mem.computed);
     return k === '__RENDER' || k === null;
   };
-  const checkPatternRenderOrListener = pat => {
+  const checkPatternRenderWrite = pat => {
     if (!pat) return;
     if (pat.type === 'MemberExpression') {
       if (touchesRenderOrDynamicKey(pat)) mutatedRenderGlobal = true;
-      if (staticKey(pat.property, pat.computed) === 'addEventListener') mutatedAddEventListener = true;
-    } else if (pat.type === 'AssignmentPattern') checkPatternRenderOrListener(pat.left);
-    else if (pat.type === 'RestElement') checkPatternRenderOrListener(pat.argument);
-    else if (pat.type === 'ArrayPattern') { for (const el of pat.elements) if (el) checkPatternRenderOrListener(el); }
-    else if (pat.type === 'ObjectPattern') { for (const p of pat.properties) checkPatternRenderOrListener(p.type === 'RestElement' ? p.argument : p.value); }
+    } else if (pat.type === 'AssignmentPattern') checkPatternRenderWrite(pat.left);
+    else if (pat.type === 'RestElement') checkPatternRenderWrite(pat.argument);
+    else if (pat.type === 'ArrayPattern') { for (const el of pat.elements) if (el) checkPatternRenderWrite(el); }
+    else if (pat.type === 'ObjectPattern') { for (const p of pat.properties) checkPatternRenderWrite(p.type === 'RestElement' ? p.argument : p.value); }
   };
 
   walk(ast, node => {
-    if (node.type === 'Identifier' && node.name === 'dispatchEvent') hasDispatchEvent = true;
-    else if (node.type === 'MemberExpression' && staticKey(node.property, node.computed) === 'dispatchEvent') hasDispatchEvent = true;
-    else if (node.type === 'Literal' && node.value === 'dispatchEvent') hasDispatchEvent = true;
-    if (node.type === 'AssignmentExpression') checkPatternRenderOrListener(node.left);
+    if (node.type === 'AssignmentExpression') checkPatternRenderWrite(node.left);
     if (node.type === 'UnaryExpression' && node.operator === 'delete' && node.argument?.type === 'MemberExpression') {
       if (touchesRenderOrDynamicKey(node.argument)) mutatedRenderGlobal = true;
-      if (staticKey(node.argument.property, node.argument.computed) === 'addEventListener') mutatedAddEventListener = true;
     }
     if (node.type === 'CallExpression' && node.callee?.type === 'MemberExpression') {
       const m = staticKey(node.callee.property, node.callee.computed);
@@ -637,26 +833,20 @@ function collectHeadlessDisabledBranches(ast, scopes, globalTracker) {
       if ((isObjGlobal && (m === 'defineProperty' || m === 'defineProperties' || m === 'assign'))
         || (isRefGlobal && (m === 'set' || m === 'defineProperty' || m === 'deleteProperty'))) {
         const target = node.arguments[0];
+        if (!isGlobalRef(target)) return;
         if (m === 'defineProperty' || m === 'set' || m === 'deleteProperty') {
           const k = staticKey(node.arguments[1], true);
-          if (k === 'addEventListener' || k === null) mutatedAddEventListener = true;
-          if (isGlobalRef(target) && (k === '__RENDER' || k === null)) mutatedRenderGlobal = true;
+          if (k === '__RENDER' || k === null) mutatedRenderGlobal = true;
         } else if (m === 'defineProperties') {
           const desc = node.arguments[1];
-          if (desc?.type !== 'ObjectExpression' || desc.properties.some(p => p.type !== 'Property' || staticKey(p.key, p.computed) === null || staticKey(p.key, p.computed) === 'addEventListener')) {
-            mutatedAddEventListener = true;
-          }
-          if (isGlobalRef(target) && (desc?.type !== 'ObjectExpression' || desc.properties.some(p => p.type !== 'Property' || staticKey(p.key, p.computed) === null || staticKey(p.key, p.computed) === '__RENDER'))) {
+          if (desc?.type !== 'ObjectExpression' || desc.properties.some(p => p.type !== 'Property' || staticKey(p.key, p.computed) === null || staticKey(p.key, p.computed) === '__RENDER')) {
             mutatedRenderGlobal = true;
           }
         } else if (m === 'assign') {
           for (const a of node.arguments.slice(1)) {
             const unsafeProp = a?.type !== 'ObjectExpression' || a.properties.some(p => p.type !== 'Property' || staticKey(p.key, p.computed) === null);
-            if (isGlobalRef(target) && (unsafeProp || a.properties.some(p => p.type === 'Property' && staticKey(p.key, p.computed) === '__RENDER'))) {
+            if (unsafeProp || a.properties.some(p => p.type === 'Property' && staticKey(p.key, p.computed) === '__RENDER')) {
               mutatedRenderGlobal = true;
-            }
-            if (a?.type === 'ObjectExpression' && a.properties.some(p => p.type === 'Property' && staticKey(p.key, p.computed) === 'addEventListener')) {
-              mutatedAddEventListener = true;
             }
           }
         }
@@ -670,23 +860,28 @@ function collectHeadlessDisabledBranches(ast, scopes, globalTracker) {
       const b = scopes.resolve(d.id, d.id.name);
       if (!b) continue;
       if (isHeadlessDisabledInit(d.init, scopes, mutatedRenderGlobal)) disabledFlags.add(b);
-      if (isTrustedDomEventTarget(d.init, scopes, domElementBindings)) domElementBindings.add(b);
     }
   });
+  // 严禁按事件名白名单跳过 addEventListener（HTMLElement.click/focus/submit 等可在无头渲染期同步触发）：
+  // 仅跳过由未遮蔽、未改写的无头禁用 const 标志（!window.__RENDER / bench）明确守卫的不可达控制流分支
+  const isNegatedDisabledFlag = expr => {
+    if (expr?.type !== 'UnaryExpression' || expr.operator !== '!' || expr.argument?.type !== 'Identifier') return false;
+    const b = scopes.resolve(expr.argument, expr.argument.name);
+    return Boolean(b && disabledFlags.has(b));
+  };
   const skippedSubtrees = new Set();
   walk(ast, node => {
-    if (node.type === 'IfStatement' && node.test?.type === 'Identifier') {
-      const b = scopes.resolve(node.test, node.test.name);
-      if (b && disabledFlags.has(b)) skippedSubtrees.add(node.consequent);
-    }
-    // 仅当整份入口不存在任何 dispatchEvent、addEventListener 未被改写、接收者是已证 DOM/全局 EventTarget 且事件名是已知纯人机交互字面量时，才跳过第 2 实参内联回调
-    if (!hasDispatchEvent && !mutatedAddEventListener && node.type === 'CallExpression' && node.callee?.type === 'MemberExpression'
-      && staticKey(node.callee.property, node.callee.computed) === 'addEventListener') {
-      const recv = unwrapChain(node.callee.object);
-      const evKey = staticKey(node.arguments[0], true);
-      if (isTrustedDomEventTarget(recv, scopes, domElementBindings) && evKey && HEADLESS_INERT_EVENTS.has(evKey)) {
-        const listener = node.arguments[1];
-        if (isFnNode(listener)) skippedSubtrees.add(listener);
+    if (node.type === 'IfStatement') {
+      if (node.test?.type === 'Identifier') {
+        const b = scopes.resolve(node.test, node.test.name);
+        if (b && disabledFlags.has(b)) skippedSubtrees.add(node.consequent);
+      } else if (node.alternate && isNegatedDisabledFlag(node.test)) {
+        skippedSubtrees.add(node.alternate);
+      }
+    } else if (isFnNode(node) && node.body?.type === 'BlockStatement' && node.body.body.length > 1) {
+      const st0 = node.body.body[0];
+      if (st0.type === 'IfStatement' && !st0.alternate && isNegatedDisabledFlag(st0.test) && isBareReturnStmt(st0.consequent)) {
+        for (const st of node.body.body.slice(1)) skippedSubtrees.add(st);
       }
     }
   });
@@ -708,7 +903,7 @@ function isShotSpecMapInit(init, filmRoots, scopes) {
   if (!body || body.elements.length !== 2) return null;
   const [e0, e1] = body.elements;
   const ok = e0?.type === 'MemberExpression' && e0.object?.type === 'Identifier' && e0.object.name === p
-    && staticKey(e0.property, e0.computed) === 'id' && e1?.type === 'Identifier' && e1.name === p && Boolean(scopes);
+    && staticKey(e0.property, e0.computed) === 'id' && e1?.type === 'Identifier' && e1.name === p;
   return ok ? { filmIdNode: rId } : null;
 }
 
@@ -899,7 +1094,8 @@ function isBindingSite(node, parent, parents) {
 
 const proofMemo = new Map();
 export function proveShotLocalClock(input) {
-  const key = typeof input === 'string' ? `s:${input}` : isObj(input) ? `o:${JSON.stringify([input.entry, input.imports])}` : 'x';
+  const key = memoKeyForSource(input);
+  if (key === null) return proveUncached(input);
   let hit = proofMemo.get(key);
   if (hit === undefined) { if (proofMemo.size >= 128) proofMemo.clear(); hit = proveUncached(input); proofMemo.set(key, hit); }
   return hit;
@@ -927,8 +1123,10 @@ function proveUncached(input) {
     importAsts.push(a);
   }
 
-  // 1) 收集入口与所有 import 的 update 定义，禁止动态执行结构（with/eval/Function/Proxy），并校核 shader uTime 绑定
-  const dynErr = findDynamicCodeViolation(entryAst) || importAsts.map(findDynamicCodeViolation).find(Boolean);
+  // 1) 收集入口与所有 import 的 update 定义，禁止动态执行与反射定义 update，并校核 shader uTime 绑定
+  const dynErr = findDynamicCodeViolation(entryAst)
+    || findReflectiveUpdateViolation(entryAst)
+    || importAsts.map(a => findDynamicCodeViolation(a) || findReflectiveUpdateViolation(a)).find(Boolean);
   if (dynErr) return fail(dynErr);
 
   const entryUpdateDefs = collectUpdateDefs(entryAst);
@@ -1055,7 +1253,9 @@ function proveUncached(input) {
 
   const checkTimelineAndGlobalKeys = (ast, imported) => {
     const sc = imported ? buildScopes(ast) : scopes;
-    const { isGlobalRef: isGlobalObj } = imported ? collectGlobalAliases(ast, sc) : entryGlobalTracker;
+    const tracker = imported ? collectGlobalAliases(ast, sc) : entryGlobalTracker;
+    if (!tracker.converged) return 'global alias propagation exceeded fixed-point iteration limit';
+    const { isGlobalRef: isGlobalObj } = tracker;
     const dynKeyMsg = imported ? 'window[...] computed key cannot be proven not TIMELINE in an imported module' : 'window[...] computed key cannot be proven not TIMELINE';
     let err = null;
     walk(ast, node => {
@@ -1101,6 +1301,12 @@ function proveUncached(input) {
         if (isUnshadowedGlobal(unwrapChain(node.callee.object), sc, REFLECT_GLOBAL) && m === 'get' && isGlobalObj(unwrapChain(node.arguments[0]))) {
           const k = staticKey(node.arguments[1], true);
           if (k === null || k === 'TIMELINE') { err = k === 'TIMELINE' ? (imported ? 'TIMELINE is read in an imported module' : 'TIMELINE is read via a string key') : dynKeyMsg; return false; }
+        }
+        if (isUnshadowedGlobal(unwrapChain(node.callee.object), sc, OBJECT_GLOBAL)
+          && m === 'assign'
+          && node.arguments.slice(1).some(a => isGlobalObj(unwrapChain(a)))) {
+          err = dynKeyMsg;
+          return false;
         }
         if (isUnshadowedGlobal(unwrapChain(node.callee.object), sc, OBJECT_GLOBAL)
           && (m === 'values' || m === 'entries' || m === 'getOwnPropertyDescriptor' || m === 'getOwnPropertyDescriptors')
@@ -1270,8 +1476,9 @@ function proveUncached(input) {
       }
     }
   };
-  for (let pass = 0, prev = -1; pass < 4 && filmRoots.size !== prev; pass++) {
-    prev = filmRoots.size;
+  let filmRootsConverged = false;
+  for (let pass = 0; pass < MAX_FIXED_POINT_PASSES; pass++) {
+    const before = filmRoots.size;
     walk(entryAst, node => {
       if (node.type === 'VariableDeclarator' && node.id.type === 'Identifier' && filmRoots.has(node.id.name) && node.init) {
         addFilmSourceIds(node.init);
@@ -1279,7 +1486,9 @@ function proveUncached(input) {
         addFilmSourceIds(node.right);
       }
     });
+    if (filmRoots.size === before) { filmRootsConverged = true; break; }
   }
+  if (!filmRootsConverged) return fail('film root resolution exceeded fixed-point iteration limit');
 
   const skippedSubtrees = collectHeadlessDisabledBranches(entryAst, scopes, entryGlobalTracker);
   const { safeNodes, guardedSafeGroups } = collectSafeNodes(entryAst, scopes, parents, renderFn, dest, shotIdBinding, filmRoots, timingDecl);
@@ -1331,11 +1540,10 @@ function checkFilmTaint(entryAst, scopes, parents, renderFn, callArgNodes, filmR
         collectExprFns(cur.expressions.at(-1), out);
       }
     };
-    for (let pass = 0, prev = -1; pass < 4; pass++) {
-      let total = 0;
-      for (const s of map.values()) total += s.size;
-      if (total === prev) break;
-      prev = total;
+    let converged = false;
+    for (let pass = 0; pass < MAX_FIXED_POINT_PASSES; pass++) {
+      let before = 0;
+      for (const s of map.values()) before += s.size;
       walk(ast, node => {
         if (skipSet?.has(node)) return false;
         if (node.type === 'FunctionDeclaration' && node.id) {
@@ -1358,7 +1566,11 @@ function checkFilmTaint(entryAst, scopes, parents, renderFn, callArgNodes, filmR
           }
         }
       });
+      let after = 0;
+      for (const s of map.values()) after += s.size;
+      if (after === before) { converged = true; break; }
     }
+    if (!converged) failClosedErr = failClosedErr ?? 'function binding resolution exceeded fixed-point iteration limit';
     return map;
   };
 
@@ -1465,8 +1677,9 @@ function checkFilmTaint(entryAst, scopes, parents, renderFn, callArgNodes, filmR
         }
         return;
       }
-      if (node.type !== 'Identifier' || isNonReadIdent(node, parent) || isPatternTarget(node, parent, astParents)) return;
-      if (parent?.type === 'MemberExpression' && parent.object === node && filmRoots.has(node.name)) return;
+      const effectiveParent = parent ?? astParents.get(node);
+      if (node.type !== 'Identifier' || isNonReadIdent(node, effectiveParent) || isPatternTarget(node, effectiveParent, astParents)) return;
+      if (effectiveParent?.type === 'MemberExpression' && effectiveParent.object === node && filmRoots.has(node.name)) return;
       const b = sc.resolve(node, node.name);
       if (b && localTainted.has(b)) { hit = node.name; return false; }
       if (!b && (unresTainted.has(node.name) || winTainted?.has(node.name))) { hit = node.name; return false; }
@@ -1502,6 +1715,17 @@ function checkFilmTaint(entryAst, scopes, parents, renderFn, callArgNodes, filmR
       }
     });
   }
+
+  // 仅当整份入口与 import 零编程式触发（无 .click / dispatchEvent / loseContext / restoreContext / 计算方法调用 / Reflect.apply / 改写 addEventListener）
+  // 且回调位于 render 可达图之外、挂在未遮蔽 DOM EventTarget 上时，才隔离回调内对 render() 的交互重绘调用参数（回调体内所有外层写副作用仍全量审计）
+  const nonProgrammaticRenderCallbacks = collectNonProgrammaticRenderCallbacks(entryAst, importAsts, scopes, parents, renderReachable);
+  const isInsideNonProgrammaticRenderCb = (node, astParents) => {
+    if (!nonProgrammaticRenderCallbacks.size) return false;
+    for (let cur = node; cur; cur = astParents.get(cur)) {
+      if (nonProgrammaticRenderCallbacks.has(cur)) return true;
+    }
+    return false;
+  };
 
   // 全作用域不动点污点传播（覆盖接收者保污 / 单语句 var 提升 / 成员解构目标 / for-in & for-of / 跨过程调用 / 对象别名回传 / generator yield / throw-catch / 属性与集合写 / class 静态块）
   const runPropagation = (ast, sc, safeSet, guardGroups, localTainted, winTainted, unresTainted, globalTracker, fnsByBinding, aliasParents, astParents, isEntry) => {
@@ -1691,10 +1915,9 @@ function checkFilmTaint(entryAst, scopes, parents, renderFn, callArgNodes, filmR
     };
 
     const stateFingerprint = () => `${localTainted.size}:${winTainted?.size ?? 0}:${unresTainted.size}:${safeSet?.size ?? 0}:${anyTaintedThrow ? 1 : 0}`;
-    for (let pass = 0, prev = ''; pass < 16 && !failClosedErr; pass++) {
-      const curFp = stateFingerprint();
-      if (curFp === prev) break;
-      prev = curFp;
+    let converged = false;
+    for (let pass = 0; pass < MAX_FIXED_POINT_PASSES && !failClosedErr; pass++) {
+      const before = stateFingerprint();
 
       // 一旦受保护的 safe-span 组所依赖的 film / shotSpec / shot 绑定被污染，立刻撤销对应 safeNodes 豁免
       if (safeSet && guardGroups?.length) {
@@ -1834,7 +2057,11 @@ function checkFilmTaint(entryAst, scopes, parents, renderFn, callArgNodes, filmR
               }
             }
           }
-          propagateCallArgs(resolveCallTargets(callee), node.arguments);
+          const callTargets = resolveCallTargets(callee);
+          const filteredTargets = isEntry && isInsideNonProgrammaticRenderCb(node, astParents)
+            ? callTargets.filter(fn => fn !== renderFn)
+            : callTargets;
+          propagateCallArgs(filteredTargets, node.arguments);
         } else if (node.type === 'TaggedTemplateExpression') {
           propagateCallArgs(resolveCallTargets(node.tag), [null, ...node.quasi.expressions]);
         } else if (isFnNode(node)) {
@@ -1884,6 +2111,11 @@ function checkFilmTaint(entryAst, scopes, parents, renderFn, callArgNodes, filmR
         }
       };
       visitNode(ast);
+      if (failClosedErr) break;
+      if (stateFingerprint() === before) { converged = true; break; }
+    }
+    if (!failClosedErr && !converged) {
+      failClosedErr = 'taint propagation exceeded fixed-point iteration limit';
     }
   };
 
@@ -1906,18 +2138,20 @@ function checkFilmTaint(entryAst, scopes, parents, renderFn, callArgNodes, filmR
     const aHit = exprHit(arg, scopes, safeNodes, taintedBindings, taintedWindowProps, unresolvedTainted, entryGlobalTracker, parents);
     if (aHit) return `film timing source '${aHit}' passed to update()`;
   }
-  // 检查所有 import 模块
+  // 检查所有 import 模块（每个模块独立构建 scopes / parents，共享全局 window 属性污点集）
   for (const impAst of importAsts) {
     const impScopes = buildScopes(impAst);
     const impParents = collectParents(impAst);
     const impGlobalTracker = collectGlobalAliases(impAst, impScopes);
+    if (!impGlobalTracker.converged) return 'global alias propagation exceeded fixed-point iteration limit';
     const impFnsByBinding = buildFnsByBinding(impAst, impScopes, null);
+    if (failClosedErr) return failClosedErr;
     const impAliasParents = buildAliasParents(impAst, impScopes, impFnsByBinding, null);
     const impTainted = new Set();
     const impUnres = new Set();
-    runPropagation(impAst, impScopes, null, null, impTainted, null, impUnres, impGlobalTracker, impFnsByBinding, impAliasParents, impParents, false);
+    runPropagation(impAst, impScopes, null, null, impTainted, taintedWindowProps, impUnres, impGlobalTracker, impFnsByBinding, impAliasParents, impParents, false);
     if (failClosedErr) return failClosedErr;
-    const iHit = exprHit(impAst, impScopes, null, impTainted, null, impUnres, impGlobalTracker, impParents);
+    const iHit = exprHit(impAst, impScopes, null, impTainted, taintedWindowProps, impUnres, impGlobalTracker, impParents);
     if (iHit) return `film timing source '${iHit}' in imported module`;
   }
   return null;
