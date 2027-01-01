@@ -603,7 +603,7 @@ export function validateFilm(input, opts = {}) {
         known(tr, ['id', 'step', 'note'], `${p}.tracks[${k}]`);
       });
     }
-    if (s.clockOriginFrame !== undefined && !nonNegInt(s.clockOriginFrame)) err('shot-clock-origin-invalid', `${p}.clockOriginFrame`, '镜头时钟原点必须是非负整数帧');
+    if (s.clockOriginFrame !== undefined && !(Number.isSafeInteger(s.clockOriginFrame) && s.clockOriginFrame >= 0)) err('shot-clock-origin-invalid', `${p}.clockOriginFrame`, '镜头时钟原点必须是非负安全整数帧');
     const origins = s.actorClockOrigin;
     if (origins !== undefined) {
       if (!isObj(origins)) err('shot-origin-invalid', `${p}.actorClockOrigin`, 'actorClockOrigin 是 { 轨道 id: 全局起点帧 }');

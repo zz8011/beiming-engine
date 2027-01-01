@@ -6,25 +6,35 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 import { sha256Hex } from '../../engine/core/hash.js';
-import { SHOT_SOURCE_FILE_MARK } from '../../engine/production/incremental.js';
 import {
+  SHOT_SOURCE_FILE_MARK,
   auditShotSourceClock,
-  filmIncrementalDigest,
-  pageTiming,
-  planIncrementalInvalidation,
+  classifyImportSpec,
   proveShotLocalClock,
+} from '../../engine/production/shot-clock-audit.mjs';
+import {
+  classifyLocalImport,
+  decodeImportPath,
+  filmIncrementalDigest,
+  planIncrementalInvalidation,
   resolveShotDependencies,
-  retimeShot,
   shotLayerSignatures,
   shotSignature,
+} from '../../engine/production/incremental.js';
+import {
+  pageTiming,
+  retimeShot,
 } from '../../engine/production/timeline.js';
 import { validateFilm } from '../../engine/production/film.js';
 import { isCachedFrameValid, lookup, store } from '../../tools/film/lib/cache.mjs';
 import { collectShotSources, pageTrees } from '../../engine/render/build.mjs';
+import { MIME, resolveRequest } from '../../engine/render/lib/server.mjs';
 import { pageFrameCacheKey } from '../../tools/film/commands/frames.mjs';
 import { fileHash, hashJson, hashTree } from '../../tools/film/lib/repo.mjs';
-import { build30Edits, runBenchmark } from '../../benchmarks/e1-incremental/run-e1-benchmark.mjs';
+import { build30Edits, evaluateBenchmarkVerdict, runBenchmark } from '../../benchmarks/e1-incremental/run-e1-benchmark.mjs';
 import { fsRetryRm } from '../../core/foundation/atomic-fs.mjs';
 import { REPO, minimalFilm } from './helpers.mjs';
 
@@ -161,7 +171,7 @@ test('负测 1（必红）：镜头误标 clock: local 而页面仍把全局时�
     ['页面时间进了三元分支', proofPage(undefined, 'const look = { at: flag ? t : 0 };'), 'escapes timing.at() and parameter lists'],
     ['三层函数调用也追不到的写法：页面时间被存进形参', proofPage(undefined, 'function stash(p) { p[0] = t; } stash(pointer);'), 'escapes timing.at() and parameter lists'],
     ['clockT 被重新赋值', proofPage(undefined, 'clockT = t;'), 'rebound'],
-    ['clockT 在别处被解构重命名', proofPage(undefined, 'const { x: clockT } = other;'), 'rebound'],
+    ['clockT 在别处被解构重命名', proofPage(undefined, '{ const { x: clockT } = other; }'), 'rebound'],
     ['clockT 被当作形参', proofPage(undefined, 'function warm(clockT) { return clockT; }'), 'rebound'],
     ['localFrame 被重新赋值', proofPage(undefined, 'localFrame = 0;'), 'rebound'],
     ['timing 被重新绑定', proofPage(undefined, 'let timing = null;'), 'rebound'],
@@ -190,7 +200,7 @@ test('负测 1（必红）：镜头误标 clock: local 而页面仍把全局时�
     assert.deepEqual(lied.fullRebuildShots, ['S1', 'S2'], `${name}：ripple 后 S2 必须整镜重渲（S1 是被改长度的那镜）`);
   }
   // 守卫 2：读时钟形参的镜头没有声明固定原点（或原点不是非负整数帧）也不翻——原点默认等于入点，时钟跟着位置走
-  for (const origin of [undefined, -1, 3.5, '48']) {
+  for (const origin of [undefined, -1, 3.5, '48', Number.MAX_SAFE_INTEGER + 1]) {
     const noOrigin = proofFilm();
     if (origin === undefined) delete noOrigin.shots[1].clockOriginFrame; else noOrigin.shots[1].clockOriginFrame = origin;
     const deps = resolveShotDependencies(noOrigin, 'S2', c);
@@ -744,7 +754,7 @@ test('E1 基准按真实源码审计口径：迁移前后两种口径都 0 次�
   }
 });
 
-test('负测 18（Codex #5111555272，必红）：时钟实参以外的实参经初始化式带进页面时间（const pointer = [t, 0]）时证明不成立，镜头判 global，ripple 后整镜重渲', () => {
+test('负测 18（必红）：时钟实参以外的实参经初始化式带进页面时间（const pointer = [t, 0]）时证明不成立，镜头判 global，ripple 后整镜重渲', () => {
   const lying = proofPage('activeAct.update(progress, clockT, pointer)', 'const pointer = [t, 0];');
   const proof = proveShotLocalClock(lying);
   assert.equal(proof.proven, false, JSON.stringify(proof));
@@ -763,7 +773,7 @@ test('负测 18（Codex #5111555272，必红）：时钟实参以外的实参经
   assert.deepEqual(planIncrementalInvalidation(proofFilm(), rippled, honest, honest).reusedShots, ['S2']);
 });
 
-test('负测 19（Codex #5111555281，必红）：timing.at 的入参认不出（timing.at(t + 0)）而 progress 读页面时间时证明不成立，镜头判 global，ripple 后整镜重渲', () => {
+test('负测 19（必红）：timing.at 的入参认不出（timing.at(t + 0)）而 progress 读页面时间时证明不成立，镜头判 global，ripple 后整镜重渲', () => {
   const lying = withEntry(e => e.replace('timing.at(t)', 'timing.at(t + 0)'), undefined, '', '', 'const progress = t / 48;');
   const proof = proveShotLocalClock(lying);
   assert.equal(proof.proven, false, JSON.stringify(proof));
@@ -936,8 +946,8 @@ test('TIMELINE 只允许单向只写导出到 window：读 window.TIMELINE / TIM
   assert.match(proveShotLocalClock(imported).reasons[0], /imported module/);
 });
 
-// P1-A（Codex #5112491832，必红）：按扫描器实际产生的模板键 token 拦截 TIMELINE 读取；window[...] 动态键无法证明非 TIMELINE 时拒证
-test('负测 20（Codex #5112491832，必红）：window[`TIMELINE`] 模板键读取与 window[...] 动态键在任何位置都拒证，镜头判 global，ripple +12f 后 S2 不得复用', () => {
+// P1-A（必红）：模板键拦截 TIMELINE 读取；window[...] 动态键无法证明非 TIMELINE 时拒证
+test('负测 20（必红）：window[`TIMELINE`] 模板键读取与 window[...] 动态键在任何位置都拒证，镜头判 global，ripple +12f 后 S2 不得复用', () => {
   const trap = proofPage('activeAct.update(progress + window[`TIMELINE`].DUR, clockT)', 'window.TIMELINE = timing; const d = window[`TIMELINE`].DUR;');
   const lies = [
     ['模板键读取 window[`TIMELINE`]', trap, /TIMELINE is read via a string key/],
@@ -965,8 +975,8 @@ test('负测 20（Codex #5112491832，必红）：window[`TIMELINE`] 模板键�
   assert.equal(proveShotLocalClock(trap).proven, false);
 });
 
-// P1-B（Codex #5112491833，必红）：TIMELINE 导出赋值 / Object.assign 的返回值被消费（赋值、传参、返回、成员访问、括号、逗号、箭头）一律拒证
-test('负测 21（Codex #5112491833，必红）：TIMELINE 写入表达式结果被赋值 / 传参 / 返回 / 成员访问 / 括号 / 逗号 / 箭头消费都拒证，镜头判 global，ripple 后 S2 整镜重渲', () => {
+// P1-B（必红）：TIMELINE 导出赋值 / Object.assign 的返回值被消费（赋值、传参、返回、成员访问、括号、逗号、箭头）一律拒证
+test('负测 21（必红）：TIMELINE 写入表达式结果被赋值 / 传参 / 返回 / 成员访问 / 括号 / 逗号 / 箭头消费都拒证，镜头判 global，ripple 后 S2 整镜重渲', () => {
   const leakedAssign = proofPage('activeAct.update(leaked.DUR, clockT)', 'const leaked = (window.TIMELINE = timing);');
   const leakedObjAssign = proofPage('activeAct.update(leaked.DUR, clockT)', 'const leaked = Object.assign(window, { TIMELINE: timing });');
   const lies = [
@@ -1005,8 +1015,8 @@ test('负测 21（Codex #5112491833，必红）：TIMELINE 写入表达式结果
   }
 });
 
-// P1-C（Codex #5112491837，必红）：update 体内页面时间名只有被所属 update 形参或更内层形参 / 块级局部声明遮蔽才豁免
-test('负测 22（Codex #5112491837，必红）：update 闭包捕获 render 的页面时间 t 且未被形参 / 局部声明遮蔽时拒证，镜头判 global，ripple 后 S2 整镜重渲', () => {
+// P1-C（必红）：update 体内页面时间名只有被所属 update 形参或更内层形参 / 块级局部声明遮蔽才豁免
+test('负测 22（必红）：update 闭包捕获 render 的页面时间 t 且未被形参 / 局部声明遮蔽时拒证，镜头判 global，ripple 后 S2 整镜重渲', () => {
   const swapAct = body => withEntry(
     e => e.replace('const activeAct = makeScene();', body),
     'activeAct.update(localFrame, clockT)',
@@ -1049,8 +1059,8 @@ test('负测 22（Codex #5112491837，必红）：update 闭包捕获 render 的
   }
 });
 
-// 负测 23（Codex P1 #5112639645，必红）：影片级全片时序配置污点闭集拦截
-test('负测 23（Codex #5112639645，必红）：render / update / import 内读取 frameCount / totalFrames / durationSec / totalDuration / *.shots / 单独 shot.in|out 或传 film / film.output 一律拒证（global）', () => {
+// 负测 23（必红）：影片级全片时序配置污点闭集拦截
+test('负测 23（必红）：render / update / import 内读取 frameCount / totalFrames / durationSec / totalDuration / *.shots / 单独 shot.in|out 或传 film / film.output 一律拒证（global）', () => {
   const outer = decl => withEntry(e => e.replace('const timing = pageTiming(film);', `const timing = pageTiming(film);\n${decl}`), 'activeAct.update(total, clockT)');
   const lies = [
     ['A1 直接传 film.output.frameCount', proofPage('activeAct.update(film.output.frameCount, clockT)')],
@@ -1086,10 +1096,10 @@ test('负测 23（Codex #5112639645，必红）：render / update / import 内�
     assert.deepEqual(plan.reusedShots, [], `${name}：ripple 后不得复用`);
     assert.deepEqual(plan.fullRebuildShots, ['S1', 'S2'], `${name}：S2 必须整镜重渲`);
   }
-  // 对照：render 之外的播放器/导出读取（未流入 render/update）与配对时长差 shot.out - shot.in 照常放行
+  // 对照：页面契约 DUR 导出、无头守卫保护的交互回调里的 film 读与配对时长差 shot.out - shot.in 照常放行
   const safePage = withEntry(
     e => e.replace('const timing = pageTiming(film);', 'const timing = pageTiming(film);\nconst shotSpec = new Map(film.shots.map(s => [s.id, s]));')
-      + '\nObject.assign(window, { DUR: film.output.frameCount / timing.fps });\nfunction onScrub() { const totalFrames = film.output?.frameCount ?? 0; return totalFrames; }',
+      + '\nlet onScrub = null;\nObject.assign(window, { DUR: film.output.frameCount / timing.fps });\nconst interactive = !window.__RENDER;\nif (interactive) { onScrub = () => film.output?.frameCount ?? 0; }',
     'activeAct.update(progress, clockT, pointer)',
     '',
     '',
@@ -1099,8 +1109,8 @@ test('负测 23（Codex #5112639645，必红）：render / update / import 内�
   assert.equal(resolveShotDependencies(proofFilm(), 'S2', { shotSources: { S2: safePage } }).clock, 'local');
 });
 
-// 负测 24（Codex #5112639637，必红）：移除 local 解构，浮点舍入漂移必须 fail-closed
-test('负测 24（Codex #5112639637，必红）：timing.at(t) 解构 local 一律 fail-closed 拒证，镜头判 global，ripple 后 S2 整镜重渲', () => {
+// 负测 24（必红）：移除 local 解构，浮点舍入漂移必须 fail-closed
+test('负测 24（必红）：timing.at(t) 解构 local 一律 fail-closed 拒证，镜头判 global，ripple 后 S2 整镜重渲', () => {
   const lying = withEntry(
     e => e.replace('const { shot: id, localFrame, clockT } = timing.at(t);', 'const { shot: id, localFrame, local, clockT } = timing.at(t);'),
     'activeAct.update(Math.floor(local * 24), clockT)',
@@ -1121,8 +1131,8 @@ test('负测 24（Codex #5112639637，必红）：timing.at(t) 解构 local 一�
   assert.deepEqual(plan.fullRebuildShots, ['S1', 'S2']);
 });
 
-// 负测 25（Codex #5112859603，必红）：safe-span 豁免仅限已证 current-shot 绑定，绝不放行 film.shots[0] 或未证明/遮蔽查找
-test('负测 25（Codex #5112859603，必红）：intro = film.shots[0] 等非 current-shot / 遮蔽重绑的一律 fail-closed 拒证，ripple 后 S2 整镜重渲', () => {
+// 负测 25（必红）：safe-span 豁免仅限已证 current-shot 绑定，绝不放行 film.shots[0] 或未证明/遮蔽查找
+test('负测 25（必红）：intro = film.shots[0] 等非 current-shot / 遮蔽重绑的一律 fail-closed 拒证，ripple 后 S2 整镜重渲', () => {
   const withMap = (decl, call, prog) => withEntry(
     e => e.replace('const timing = pageTiming(film);', `const timing = pageTiming(film);\n${decl}`),
     call, '', '', prog,
@@ -1149,8 +1159,8 @@ test('负测 25（Codex #5112859603，必红）：intro = film.shots[0] 等非 c
   assert.equal(proveShotLocalClock(byFind).proven, true, JSON.stringify(proveShotLocalClock(byFind)));
 });
 
-// 负测 26（Codex #5112859607，必红）：safe-span 正向运算符边界，拒绝一元/左结合破坏减法
-test('负测 26（Codex #5112859607，必红）：-shot.out - shot.in 及 x - shot.out - shot.in 等一元/左结合写法一律拒证，对照 (shot.out - shot.in) 仍放行', () => {
+// 负测 26（必红）：safe-span 正向运算符边界，拒绝一元/左结合破坏减法
+test('负测 26（必红）：-shot.out - shot.in 及 x - shot.out - shot.in 等一元/左结合写法一律拒证，对照 (shot.out - shot.in) 仍放行', () => {
   const mk = expr => withEntry(
     e => e.replace('const timing = pageTiming(film);', 'const timing = pageTiming(film);\nconst shotSpec = new Map(film.shots.map(s => [s.id, s]));'),
     `activeAct.update(${expr}, clockT)`,
@@ -1186,4 +1196,2144 @@ test('负测 26（Codex #5112859607，必红）：-shot.out - shot.in 及 x - sh
     assert.equal(resolveShotDependencies(proofFilm(), 'S2', { shotSources: { S2: source } }).clock, 'local', name);
     assert.deepEqual(planIncrementalInvalidation(proofFilm(), rippled, { shotSources: { S2: source } }, { shotSources: { S2: source } }).reusedShots, ['S2'], name);
   }
+});
+
+// 负测 27（必红）：正向 film.* 白名单——events / qa / posterFrame / timeline / tempo / 计算键 / 展开 / 解构与伪造非无头守卫一律 fail-closed
+test('负测 27（必红）：正向 film.* 白名单拒绝 events / qa / posterFrame / timeline / tempo / 计算键 / 展开 / 解构与伪造 interactive 守卫', () => {
+  const lies = [
+    ['film.events[0].frame', proofPage('activeAct.update(film.events[0].frame, clockT)')],
+    ['film.qa.intentional[0].from', proofPage('activeAct.update(film.qa.intentional[0].from, clockT)')],
+    ['film.posterFrame', proofPage('activeAct.update(film.posterFrame, clockT)')],
+    ['film.timeline.sections[0].start', proofPage('activeAct.update(film.timeline.sections[0].start, clockT)')],
+    ['film.tempo[0].t0', proofPage('activeAct.update(film.tempo[0].t0, clockT)')],
+    ['film 计算键 film[k]', proofPage('activeAct.update(film[k], clockT)', 'const k = "events";')],
+    ['film 展开 { ...film }', proofPage('activeAct.update(copy, clockT)', 'const copy = { ...film };')],
+    ['film 解构 const { events } = film', proofPage('activeAct.update(events.length, clockT)', 'const { events } = film;')],
+    ['伪造 interactive = true 守卫', withEntry(e => e.replace('const timing = pageTiming(film);', 'const timing = pageTiming(film);\nconst interactive = true;'), 'if (interactive) { activeAct.update(film.events[0].frame, clockT); } else { activeAct.update(progress, clockT); }')],
+  ];
+  const rippled = retimeShot(proofFilm(), 'S1', { out: 60 }, { mode: 'ripple' }).film;
+  for (const [name, source] of lies) {
+    assert.equal(proveShotLocalClock(source).proven, false, `${name}：证明必须不成立`);
+    const ctx = { shotSources: { S2: source } };
+    assert.equal(resolveShotDependencies(proofFilm(), 'S2', ctx).clock, 'global', `${name}：必须判 global`);
+    assert.deepEqual(planIncrementalInvalidation(proofFilm(), rippled, ctx, ctx).reusedShots, [], `${name}：ripple 后不得复用`);
+  }
+  // 正测对照：白名单内的静态非时序属性 film.style / film.texts 照常放行
+  const safeMeta = proofPage('activeAct.update(progress, clockT, film.texts.length)', 'const s = film.style;');
+  assert.equal(proveShotLocalClock(safeMeta).proven, true, JSON.stringify(proveShotLocalClock(safeMeta)));
+});
+
+// 负测 28（必红）：AST 全作用域树——同级 helper 局部/外层写、属性赋值、数组/集合变更、逆序声明、形参默认值、class 静态 getter、timing.at(tt) 别名与 pageTiming(cfg.data)
+test('负测 28（必红）：helper 外层变量写、对象属性写、数组/集合变更、逆序声明、形参默认值、class 静态 getter、timing.at(tt) 与 pageTiming(cfg.data) 全部 fail-closed', () => {
+  const withHead = (head, call, tail = '') => withEntry(
+    e => `${e.replace('const timing = pageTiming(film);', `const timing = pageTiming(film);\n${head}`)}\n${tail}`,
+    call,
+  );
+  const lies = [
+    ['顶层无条件 helper 写外层变量', withHead('let c = 0;\nfunction init() { c = film.output.frameCount; }\ninit();', 'activeAct.update(c, clockT)')],
+    ['对象属性赋值 meta.total = ...', withHead('const meta = {};\nmeta.total = film.output.frameCount;', 'activeAct.update(meta.total, clockT)')],
+    ['helper 内对象属性赋值', withHead('const meta = {};\nfunction init() { meta.total = film.output.frameCount; }\ninit();', 'activeAct.update(meta.total, clockT)')],
+    ['数组 push 变更 bag.push(...)', withHead('const bag = [];\nbag.push(film.output.frameCount);', 'activeAct.update(bag[0], clockT)')],
+    ['Map.set 变更 map.set(...)', withHead('const bag = new Map();\nbag.set("n", film.output.frameCount);', 'activeAct.update(bag.get("n"), clockT)')],
+    ['逆序函数声明 + 局部变量转发', withHead('', 'activeAct.update(getTotal(), clockT)', 'function getTotal() { const n = film.output.frameCount; return n; }')],
+    ['形参默认值携带污点', withHead('', 'activeAct.update(getTotal(), clockT)', 'function getTotal(n = film.output.frameCount) { return n; }')],
+    ['class 静态 getter 携带污点', withHead('class Cfg { static get total() { return film.output.frameCount; } }', 'activeAct.update(Cfg.total, clockT)')],
+    ['timing.at(tt) 别名泄露原始 t', withEntry(e => e.replace('const { shot: id, localFrame, clockT } = timing.at(t);', 'const tt = t;\n  const { shot: id, localFrame, clockT } = timing.at(tt);'), 'activeAct.update(t, clockT)')],
+    ['pageTiming(cfg.data) 成员根污点', withEntry(e => e.replace('const film =', 'const cfg = { data:').replace('.json();', '.json() };').replace('pageTiming(film)', 'pageTiming(cfg.data)'), 'activeAct.update(cfg.data.events[0].frame, clockT)')],
+  ];
+  const rippled = retimeShot(proofFilm(), 'S1', { out: 60 }, { mode: 'ripple' }).film;
+  for (const [name, source] of lies) {
+    assert.equal(proveShotLocalClock(source).proven, false, `${name}：证明必须不成立`);
+    const ctx = { shotSources: { S2: source } };
+    assert.equal(resolveShotDependencies(proofFilm(), 'S2', ctx).clock, 'global', `${name}：必须判 global`);
+    assert.deepEqual(planIncrementalInvalidation(proofFilm(), rippled, ctx, ctx).reusedShots, [], `${name}：ripple 后不得复用`);
+  }
+});
+
+// 负测 29（必红）：标准 AST 消灭词法与转义绕过——尾点数字除法 1. / t / 2、十六进制/Unicode 转义键、window?.[k] / globalThis[k] / self[k] / 别名动态键
+test('负测 29（必红）：1. / t / 2 尾点数字除法、转义键与 window?.[k] / globalThis[k] / self[k] / 全局别名动态键全部拦截', () => {
+  // 1) 尾点数字除法：旧手写词法器会把 1. / t / 2 误判为正则字面量而漏检读取 t
+  assert.equal(auditShotSourceClock('function update(progress, t) { return 1. / t / 2; }').usesGlobalTime, true, '1. / t / 2 必须识别读取 t');
+  assert.equal(auditShotSourceClock('function update(progress, t) { return 2. / (t + 1) / 3; }').usesGlobalTime, true);
+  // 2) 转义键与全局对象可选链/别名动态键
+  const lies = [
+    ['十六进制转义 window["\\x54IMELINE"]', proofPage(undefined, 'const d = window["\\x54IMELINE"];')],
+    ['Unicode 转义模板 window[`\\u0054IMELINE`]', proofPage(undefined, 'const d = window[`\\u0054IMELINE`];')],
+    ['Unicode 属性名 film.\\u0073hots', proofPage('activeAct.update(film.\\u0073hots.length, clockT)')],
+    ['Unicode 字符串键 film["\\u006futput"]["\\u0066rameCount"]', proofPage('activeAct.update(film["\\u006futput"]["\\u0066rameCount"], clockT)')],
+    ['可选链动态键 window?.[k]', proofPage(undefined, 'const k = "TIME" + "LINE"; const d = window?.[k];')],
+    ['globalThis 动态键 globalThis[k]', proofPage(undefined, 'const k = "TIME" + "LINE"; const d = globalThis[k];')],
+    ['self 动态键 self[k]', proofPage(undefined, 'const k = "TIME" + "LINE"; const d = self[k];')],
+    ['globalThis 可选链动态键 globalThis?.[k]', proofPage(undefined, 'const k = "TIME" + "LINE"; const d = globalThis?.[k];')],
+    ['全局对象别名 g = window; g[k]', proofPage(undefined, 'const g = window; const k = "TIME" + "LINE"; const d = g[k];')],
+  ];
+  const rippled = retimeShot(proofFilm(), 'S1', { out: 60 }, { mode: 'ripple' }).film;
+  for (const [name, source] of lies) {
+    assert.equal(proveShotLocalClock(source).proven, false, `${name}：证明必须不成立`);
+    const ctx = { shotSources: { S2: source } };
+    assert.equal(resolveShotDependencies(proofFilm(), 'S2', ctx).clock, 'global', `${name}：必须判 global`);
+    assert.deepEqual(planIncrementalInvalidation(proofFilm(), rippled, ctx, ctx).reusedShots, [], `${name}：ripple 后不得复用`);
+  }
+});
+
+// 负测 30（必红）：基准 corePassAll 独立降级回归负测（覆盖每个必过门禁单点降级）
+test('负测 30（必红）：evaluateBenchmarkVerdict 任意单个核心门禁不达标时 overallVerdict 必判非 PASS', () => {
+  const allPassGates = {
+    hardConstraintDiffsZero: true,
+    bitExactLossless: true,
+    zeroSilentDirtyHitsC: true,
+    localTextP95_le_2s: true,
+    speedupVsA_ge_10x_eventMean: true,
+    speedupVsA_ge_10x_gpuWeighted: true,
+    speedupVsB_ge_3x_eventMean: true,
+    speedupVsB_ge_3x_gpuWeighted: true,
+  };
+  const passRes = evaluateBenchmarkVerdict({ gates: allPassGates, stopLossReasons: [], migrationBitExact: 10, migrationFrames: 10 });
+  assert.equal(passRes.corePassAll, true);
+  assert.equal(passRes.overallVerdict, 'PASS');
+  assert.equal(passRes.ok, true);
+  assert.equal(passRes.exitCode, 0);
+
+  // 逐项拉低任意单个必过门禁：不得标 PASS
+  for (const gateKey of Object.keys(allPassGates)) {
+    const degraded = evaluateBenchmarkVerdict({
+      gates: { ...allPassGates, [gateKey]: false },
+      stopLossReasons: [],
+      migrationBitExact: 10,
+      migrationFrames: 10,
+    });
+    assert.equal(degraded.corePassAll, false, `${gateKey}=false 时 corePassAll 必须为 false`);
+    assert.notEqual(degraded.overallVerdict, 'PASS', `${gateKey}=false 时 overallVerdict 严禁判 PASS`);
+    assert.equal(degraded.overallVerdict, 'PARTIAL_PASS_NEEDS_LOCAL_CLOCK_MIGRATION', `${gateKey}=false 应降级`);
+  }
+  const migMismatch = evaluateBenchmarkVerdict({ gates: allPassGates, stopLossReasons: [], migrationBitExact: 9, migrationFrames: 10 });
+  assert.equal(migMismatch.corePassAll, false);
+  assert.notEqual(migMismatch.overallVerdict, 'PASS');
+  const stopLoss = evaluateBenchmarkVerdict({ gates: allPassGates, stopLossReasons: ['dirty-hit'], migrationBitExact: 10, migrationFrames: 10 });
+  assert.equal(stopLoss.overallVerdict, 'STOP_LOSS_TRIGGERED');
+  assert.equal(stopLoss.ok, false);
+  assert.equal(stopLoss.exitCode, 4);
+});
+
+// 负测 31（必红）：无 node_modules 缺失 acorn 时严格 fail-closed；无头豁免与 AST 边界样本全部拒证并判 global
+test('负测 31（必红）：缺 acorn 严格 fail-closed，URLSearchParams/addEventListener/忽略第2参/形参默认副作用/解构计算键全部拦截', async () => {
+  const rippled = retimeShot(proofFilm(), 'S1', { out: 60 }, { mode: 'ripple' }).film;
+  const assertRejected = (name, source) => {
+    const proof = proveShotLocalClock(source);
+    assert.equal(proof.proven, false, `${name}：proveShotLocalClock 必须拒证`);
+    assert.notEqual(proof.reasons[0], 'unbalanced-source', `${name}：样本必须是合法 JS，不得因语法错触发 unbalanced-source`);
+    const ctx = { shotSources: { S2: source } };
+    const deps = resolveShotDependencies(proofFilm(), 'S2', ctx);
+    assert.equal(deps.clock, 'global', `${name}：必须判 global`);
+    assert.deepEqual(planIncrementalInvalidation(proofFilm(), rippled, ctx, ctx).reusedShots, [], `${name}：ripple 后不得复用`);
+  };
+
+  // 非 location.search.has('bench') 的 URLSearchParams 构造绝不豁免
+  assertRejected(
+    'URLSearchParams 字面量分支绕过',
+    withEntry(
+      e => e.replace('const timing = pageTiming(film);', "const timing = pageTiming(film);\nconst flag = new URLSearchParams('enabled=1').has('enabled');\nlet total = 0;"),
+      'if (flag) { total = film.output.frameCount; } activeAct.update(total, clockT);',
+    ),
+  );
+
+  // 非人机交互事件名或存在 dispatchEvent 时，addEventListener 回调不得豁免
+  assertRejected(
+    'addEventListener + dispatchEvent 同步触发绕过',
+    withEntry(
+      e => e.replace('const timing = pageTiming(film);', 'const timing = pageTiming(film);\nlet total = 0;'),
+      "window.addEventListener('config-ready', () => { total = film.output.frameCount; }); window.dispatchEvent(new CustomEvent('config-ready')); activeAct.update(total, clockT);",
+    ),
+  );
+  assertRejected(
+    '非白名单事件名即使无显式 dispatchEvent 也不可豁免',
+    withEntry(
+      e => e.replace('const timing = pageTiming(film);', 'const timing = pageTiming(film);\nlet total = 0;'),
+      "window.addEventListener('custom-tick', () => { total = film.output.frameCount; }); activeAct.update(total, clockT);",
+    ),
+  );
+
+  // update 忽略第 2 参数但 render(t) 把全局 t 作为第 1 参数传入时，不得绕过 proveShotLocalClock
+  const ignoredSecondParam = proofPage(
+    'activeAct.update(t, clockT)',
+    '',
+    '',
+    'const progress = 0;',
+    'function update(progress, t) { return progress; }',
+  );
+  assert.equal(auditShotSourceClock(ignoredSecondParam).usesGlobalTime, true, '页面含 update 调用与全局时间入口必须进入 proveShotLocalClock');
+  assertRejected('update 忽略第 2 参数但第 1 参数收全局 t', ignoredSecondParam);
+
+  // 函数形参默认值对外部变量的赋值副作用必须传播
+  assertRejected(
+    'render 形参默认值赋值副作用',
+    withEntry(
+      e => e.replace('const timing = pageTiming(film);', 'const timing = pageTiming(film);\nlet total = 0;')
+        .replace('function render(t, input = {}) {', 'function render(t, input = (total = film.output.frameCount)) {'),
+      'activeAct.update(total, clockT)',
+    ),
+  );
+
+  // 对象解构计算属性键的污点必须传播给目标绑定
+  assertRejected(
+    '对象解构计算属性键污点传播',
+    withEntry(
+      e => e.replace('const timing = pageTiming(film);', 'const timing = pageTiming(film);\nconst lookup = { 96: 1, 108: 2 };\nconst { [film.output.frameCount]: total } = lookup;'),
+      'activeAct.update(total, clockT)',
+    ),
+  );
+
+  // 无 node_modules 独立目录加载 shot-clock-audit.mjs 不抛 ERR_MODULE_NOT_FOUND，且缺 acorn 时严格 fail-closed
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-no-acorn-'));
+  try {
+    const auditCopy = path.join(tmp, 'shot-clock-audit.mjs');
+    fs.copyFileSync(path.join(REPO, 'engine', 'production', 'shot-clock-audit.mjs'), auditCopy);
+    const auditUrl = pathToFileURL(auditCopy).href;
+    const probe = spawnSync(process.execPath, [
+      '--input-type=module',
+      '-e',
+      `import { auditShotSourceClock, proveShotLocalClock } from ${JSON.stringify(auditUrl)};
+       const a = auditShotSourceClock('function update(progress) { return progress; }');
+       const p = proveShotLocalClock('const timing = pageTiming(film);');
+       console.log(JSON.stringify({ a, p }));`,
+    ], { cwd: tmp, encoding: 'utf8', timeout: 15000 });
+    assert.equal(probe.status, 0, `无 node_modules 目录加载 shot-clock-audit.mjs 必须退出 0，收到: ${probe.stderr}`);
+    const out = JSON.parse(probe.stdout.trim());
+    assert.equal(out.a.usesGlobalTime, true, '缺 acorn 时 auditShotSourceClock 必须 fail-closed');
+    assert.equal(out.a.reason, 'acorn-unavailable');
+    assert.equal(out.p.proven, false, '缺 acorn 时 proveShotLocalClock 必须 fail-closed');
+    assert.equal(out.p.reasons[0], 'acorn-unavailable');
+  } finally {
+    await fsRetryRm(tmp, { recursive: true, force: true });
+  }
+});
+
+// 负测 32（必红）：词法遮蔽全局守卫接收者与 pageTiming 初始化器参数副作用全部 fail-closed 拒证
+test('负测 32（必红）：window/globalThis/self/location 词法遮蔽及 pageTiming 多参/逗号/展开副作用全部拦截', () => {
+  const rippled = retimeShot(proofFilm(), 'S1', { out: 60 }, { mode: 'ripple' }).film;
+  const assertRejected = (name, source) => {
+    const proof = proveShotLocalClock(source);
+    assert.equal(proof.proven, false, `${name}：proveShotLocalClock 必须拒证`);
+    assert.notEqual(proof.reasons[0], 'unbalanced-source', `${name}：样本必须是合法 JS，不得因语法错触发 unbalanced-source`);
+    const ctx = { shotSources: { S2: source } };
+    const deps = resolveShotDependencies(proofFilm(), 'S2', ctx);
+    assert.equal(deps.clock, 'global', `${name}：必须判 global`);
+    assert.deepEqual(planIncrementalInvalidation(proofFilm(), rippled, ctx, ctx).reusedShots, [], `${name}：ripple 后不得复用`);
+  };
+
+  // 词法遮蔽 window / globalThis / self / location / URLSearchParams 后，绝不授予 headless-disabled 不可达豁免
+  assertRejected(
+    'const window 遮蔽 !window.__RENDER',
+    withEntry(
+      e => e.replace('const timing = pageTiming(film);', 'const timing = pageTiming(film);\nconst window = { __RENDER: false };\nconst interactive = !window.__RENDER;\nlet total = 0;'),
+      'if (interactive) { total = film.output.frameCount; }\n  activeAct.update(total, clockT);',
+    ),
+  );
+  assertRejected(
+    'let globalThis 遮蔽 !globalThis.__RENDER',
+    withEntry(
+      e => e.replace('const timing = pageTiming(film);', 'const timing = pageTiming(film);\nlet globalThis = { __RENDER: false };\nconst interactive = !globalThis.__RENDER;\nlet total = 0;'),
+      'if (interactive) { total = film.output.frameCount; }\n  activeAct.update(total, clockT);',
+    ),
+  );
+  assertRejected(
+    '形参 self 遮蔽 !self.__RENDER',
+    withEntry(
+      e => e.replace('const timing = pageTiming(film);', 'const timing = pageTiming(film);\nlet total = 0;')
+        .replace('function render(t, input = {}) {', 'function render(t, self = { __RENDER: false }) {\n  const interactive = !self.__RENDER;'),
+      'if (interactive) { total = film.output.frameCount; }\n  activeAct.update(total, clockT);',
+    ),
+  );
+  assertRejected(
+    '提升 var window 遮蔽 !bench && !window.__RENDER',
+    withEntry(
+      e => e.replace('const timing = pageTiming(film);', 'const timing = pageTiming(film);\nconst bench = new URLSearchParams(location.search).has(\'bench\');\nconst interactive = !bench && !window.__RENDER;\nvar window = { __RENDER: false };\nlet total = 0;'),
+      'if (interactive) { total = film.output.frameCount; }\n  activeAct.update(total, clockT);',
+    ),
+  );
+  assertRejected(
+    'const location 遮蔽 URLSearchParams(location.search).has("bench")',
+    withEntry(
+      e => e.replace('const timing = pageTiming(film);', 'const timing = pageTiming(film);\nconst location = { search: "?bench=1" };\nconst bench = new URLSearchParams(location.search).has("bench");\nlet total = 0;'),
+      'if (bench) { total = film.output.frameCount; }\n  activeAct.update(total, clockT);',
+    ),
+  );
+  assertRejected(
+    'const window 遮蔽 window.addEventListener("click", ...)',
+    withEntry(
+      e => e.replace('const timing = pageTiming(film);', 'const timing = pageTiming(film);\nconst window = { addEventListener(_ev, fn) { fn(); } };\nlet total = 0;'),
+      'window.addEventListener("click", () => { total = film.output.frameCount; });\n  activeAct.update(total, clockT);',
+    ),
+  );
+  assertRejected(
+    '遮蔽 window 写属性再经 alias 读回',
+    withEntry(
+      e => e.replace('const timing = pageTiming(film);', 'const timing = pageTiming(film);\nconst window = {};\nwindow.total = film.output.frameCount;\nconst alias = window;'),
+      'activeAct.update(alias.total, clockT);',
+    ),
+  );
+
+  // pageTiming 初始化器多参数、逗号表达式首参、展开参数与复杂成员链副作用不得跳过
+  assertRejected(
+    'pageTiming 第 2 实参赋值副作用',
+    withEntry(
+      e => e.replace('const timing = pageTiming(film);', 'let total = 0;\nconst timing = pageTiming(film, total = film.output.frameCount);'),
+      'activeAct.update(total, clockT);',
+    ),
+  );
+  assertRejected(
+    'pageTiming 逗号表达式首参副作用',
+    withEntry(
+      e => e.replace('const timing = pageTiming(film);', 'let total = 0;\nconst timing = pageTiming((total = film.output.frameCount, film));'),
+      'activeAct.update(total, clockT);',
+    ),
+  );
+  assertRejected(
+    'pageTiming 展开实参副作用',
+    withEntry(
+      e => e.replace('const timing = pageTiming(film);', 'let total = 0;\nconst timing = pageTiming(...[film, total = film.output.frameCount]);'),
+      'activeAct.update(total, clockT);',
+    ),
+  );
+  assertRejected(
+    '改名配置 cfg 的逗号表达式首参副作用',
+    withEntry(
+      e => e.replace('const film =', 'const cfg =').replace('const timing = pageTiming(film);', 'let total = 0;\nconst timing = pageTiming((total = cfg.events[0].frame, cfg));'),
+      'activeAct.update(total, clockT);',
+    ),
+  );
+  assertRejected(
+    'shotSpec Map 初始化器计算属性副作用',
+    withEntry(
+      e => e.replace('const timing = pageTiming(film);', 'const timing = pageTiming(film);\nlet total = 0;\nconst shotSpec = new Map(film[total = film.output.frameCount].shots.map(s => [s.id, s]));'),
+      'const shot = shotSpec.get(id) ?? film.shots[0];\n  activeAct.update(total + (shot.out - shot.in), clockT);',
+    ),
+  );
+});
+
+// 负测 33（必红）：receiver 保污、单语句控制流 var 提升、解构成员目标、异步/间接回调、全局守卫与动态求值 AST 边界全量拦截
+test('负测 33（必红）：receiver 保污、单语句 var 提升、解构成员目标与同族 AST 边界全部判 global 且 ripple 后不复用', () => {
+  const rippled = retimeShot(proofFilm(), 'S1', { out: 60 }, { mode: 'ripple' }).film;
+  const assertRejected = (name, source) => {
+    const proof = proveShotLocalClock(source);
+    assert.equal(proof.proven, false, `${name}：proveShotLocalClock 必须拒证`);
+    assert.notEqual(proof.reasons[0], 'unbalanced-source', `${name}：样本必须是合法 JS，不得因语法错触发 unbalanced-source`);
+    const ctx = { shotSources: { S2: source } };
+    const deps = resolveShotDependencies(proofFilm(), 'S2', ctx);
+    assert.equal(deps.clock, 'global', `${name}：必须判 global`);
+    assert.ok(
+      deps.clockProof.startsWith('unproven(') || (deps.clockProof === 'none' && /not provable/.test(deps.sourceAudit.reason ?? '')),
+      `${name}：${deps.clockProof}`,
+    );
+    const plan = planIncrementalInvalidation(proofFilm(), rippled, ctx, ctx);
+    assert.deepEqual(plan.reusedShots, [], `${name}：ripple 后不得复用`);
+    assert.deepEqual(plan.fullRebuildShots, ['S1', 'S2'], `${name}：S2 必须整镜重渲`);
+  };
+  const withHead = (head, call, tail = '') => withEntry(
+    e => `${e.replace('const timing = pageTiming(film);', `const timing = pageTiming(film);\n${head}`)}\n${tail}`,
+    call,
+  );
+
+  // ── receiver 污点保留：严禁因 SAFE_FILM_PROPS 白名单早退丢弃污点 ──
+  assertRejected(
+    'spread 构造 const film = { ...raw, style: raw.output.frameCount } 后读 film.style',
+    withEntry(
+      e => e.replace(
+        "const film = await (await fetch('./film.json')).json();",
+        "const raw = await (await fetch('./film.json')).json();\nconst film = { ...raw, style: raw.output.frameCount };",
+      ),
+      'activeAct.update(film.style, clockT)',
+    ),
+  );
+  assertRejected(
+    'spread 构造 film 且 style 含 raw.events[0].frame',
+    withEntry(
+      e => e.replace(
+        "const film = await (await fetch('./film.json')).json();",
+        "const raw = await (await fetch('./film.json')).json();\nconst film = { ...raw, style: raw.events[0].frame };",
+      ),
+      'activeAct.update(film.style, clockT)',
+    ),
+  );
+  assertRejected(
+    '属性写污染 film.notes 后读 film.notes',
+    withHead('film.notes = film.output.frameCount;', 'activeAct.update(film.notes, clockT)'),
+  );
+  assertRejected(
+    '数组变更污染 film.texts.push 后读 film.texts[0]',
+    withHead('film.texts.push(film.output.frameCount);', 'activeAct.update(film.texts[0], clockT)'),
+  );
+  assertRejected(
+    '嵌套属性写污染 film.style.total 后读 film.style.total',
+    withHead('film.style.total = film.output.frameCount;', 'activeAct.update(film.style.total, clockT)'),
+  );
+  assertRejected(
+    'Object.assign 污染 film.style 后读 film.style.total',
+    withHead('Object.assign(film.style, { total: film.output.frameCount });', 'activeAct.update(film.style.total, clockT)'),
+  );
+  assertRejected(
+    '属性写污染 film.style 后读 film.style',
+    withHead('film.style = film.output.frameCount;', 'activeAct.update(film.style, clockT)'),
+  );
+  assertRejected(
+    'Object.assign 污染 film 后读 film.style',
+    withHead('Object.assign(film, { style: film.output.frameCount });', 'activeAct.update(film.style, clockT)'),
+  );
+  assertRejected(
+    'Object.defineProperty 污染 film.style 后读 film.style',
+    withHead("Object.defineProperty(film, 'style', { value: film.output.frameCount });", 'activeAct.update(film.style, clockT)'),
+  );
+  assertRejected(
+    'Reflect.set 污染 film.style 后读 film.style',
+    withHead("Reflect.set(film, 'style', film.output.frameCount);", 'activeAct.update(film.style, clockT)'),
+  );
+  assertRejected(
+    '解构受污染 film 的安全白名单属性 const { style } = film',
+    withEntry(
+      e => e.replace(
+        "const film = await (await fetch('./film.json')).json();",
+        "const raw = await (await fetch('./film.json')).json();\nconst film = { ...raw, style: raw.output.frameCount };\nconst { style } = film;",
+      ),
+      'activeAct.update(style, clockT)',
+    ),
+  );
+  assertRejected(
+    '别名 ref = film.texts 原地 push 后读 film.texts[0]',
+    withHead('const ref = film.texts;\nref.push(film.output.frameCount);', 'activeAct.update(film.texts[0], clockT)'),
+  );
+  assertRejected(
+    'film 整对象别名 const copy = film 后读 copy.events[0].frame',
+    withHead('const copy = film;', 'activeAct.update(copy.events[0].frame, clockT)'),
+  );
+  assertRejected(
+    '污染 film.shots[0].out 破坏 safe-span',
+    withHead(
+      'film.shots[0].out = film.output.frameCount;\nconst shotSpec = new Map(film.shots.map(s => [s.id, s]));',
+      'const shot = shotSpec.get(id) ?? film.shots[0];\n  activeAct.update(shot.out - shot.in, clockT);',
+    ),
+  );
+  assertRejected(
+    '改写 safe-shot 安全属性 shot.dur = film.output.frameCount',
+    withHead(
+      'const shotSpec = new Map(film.shots.map(s => [s.id, s]));',
+      'const shot = shotSpec.get(id) ?? film.shots[0];\n  shot.dur = film.output.frameCount;\n  activeAct.update(shot.dur, clockT);',
+    ),
+  );
+
+  // ── 单语句控制流内 var 与 Annex-B 函数声明递归提升 ──
+  assertRejected(
+    '顶层 if (true) var total = film.output.frameCount',
+    withHead('if (true) var total = film.output.frameCount;', 'activeAct.update(total, clockT)'),
+  );
+  assertRejected(
+    '单语句 if (true) var window 遮蔽 !window.__RENDER',
+    withHead('const interactive = !window.__RENDER;\nif (true) var window = { __RENDER: false };\nlet total = 0;', 'if (interactive) { total = film.output.frameCount; }\n  activeAct.update(total, clockT);'),
+  );
+  assertRejected(
+    'else 单语句 var 声明',
+    withHead('if (false) ; else var total = film.output.frameCount;', 'activeAct.update(total, clockT)'),
+  );
+  assertRejected(
+    'for 单语句体 var 声明',
+    withHead('for (let i = 0; i < 1; i++) var total = film.output.frameCount;', 'activeAct.update(total, clockT)'),
+  );
+  assertRejected(
+    'for-of 单语句体 var 声明',
+    withHead('for (const _ of [1]) var total = film.output.frameCount;', 'activeAct.update(total, clockT)'),
+  );
+  assertRejected(
+    'while 单语句体 var 声明',
+    withHead('let once = true;\nwhile (once) var total = (once = false, film.output.frameCount);', 'activeAct.update(total, clockT)'),
+  );
+  assertRejected(
+    'do-while 单语句体 var 声明',
+    withHead('do var total = film.output.frameCount; while (false);', 'activeAct.update(total, clockT)'),
+  );
+  assertRejected(
+    'labeled 单语句 var 声明',
+    withHead('lbl: var total = film.output.frameCount;', 'activeAct.update(total, clockT)'),
+  );
+  assertRejected(
+    'switch case 内单语句 if var 声明',
+    withHead('switch (1) { case 1: if (true) var total = film.output.frameCount; break; }', 'activeAct.update(total, clockT)'),
+  );
+  assertRejected(
+    'try 块内单语句 if var 声明',
+    withHead('try { if (true) var total = film.output.frameCount; } catch (e) { void e; }', 'activeAct.update(total, clockT)'),
+  );
+  assertRejected(
+    '函数作用域内单语句 if var 声明',
+    withEntry(
+      e => `async function boot() {\n${e.replace("import { pageTiming } from '../../engine/production/timeline.js';\nimport { makeScene } from './scene.js';\n", '').replace('const timing = pageTiming(film);', 'const timing = pageTiming(film);\n  if (true) var total = film.output.frameCount;')}\n}\nboot();`
+        .replace(/^/, "import { pageTiming } from '../../engine/production/timeline.js';\nimport { makeScene } from './scene.js';\n"),
+      'activeAct.update(total, clockT)',
+    ),
+  );
+  assertRejected(
+    'script 模式单语句 if 内 Annex-B 函数声明',
+    {
+      entry: [
+        'const film = loadFilm();',
+        'const timing = pageTiming(film);',
+        'const activeAct = makeScene();',
+        'if (true) function getTotal() { return film.output.frameCount; }',
+        'function render(t) {',
+        '  const { shot: id, localFrame, clockT } = timing.at(t);',
+        '  activeAct.update(getTotal(), clockT);',
+        '}',
+      ].join('\n'),
+      imports: proofPage().imports,
+    },
+  );
+  assertRejected(
+    'script 模式块内单语句 if 的 Annex-B 函数声明穿透到外层',
+    {
+      entry: [
+        'const film = loadFilm();',
+        'const timing = pageTiming(film);',
+        'const activeAct = makeScene();',
+        '{ if (true) function leak() { return film.output.frameCount; } }',
+        'function render(t) {',
+        '  const { shot: id, localFrame, clockT } = timing.at(t);',
+        '  activeAct.update(leak(), clockT);',
+        '}',
+      ].join('\n'),
+      imports: proofPage().imports,
+    },
+  );
+
+  // ── 解构赋值写入成员目标、干净右值短路防护与反射定义属性 ──
+  assertRejected(
+    '数组解构写成员目标 [bag[0]] = [film.output.frameCount]',
+    withHead('const bag = [];\n[bag[0]] = [film.output.frameCount];', 'activeAct.update(bag[0], clockT)'),
+  );
+  assertRejected(
+    '对象解构写成员目标 ({ frameCount: box.total } = film.output)',
+    withHead('const box = {};\n({ frameCount: box.total } = film.output);', 'activeAct.update(box.total, clockT)'),
+  );
+  assertRejected(
+    '对象解构写成员目标 ({ out: cfg.n } = film.shots[0])',
+    withHead('const cfg = {};\n({ out: cfg.n } = film.shots[0]);', 'activeAct.update(cfg.n, clockT)'),
+  );
+  assertRejected(
+    '对象解构写 window.foo',
+    withHead('({ a: window.foo } = { a: film.output.frameCount });', 'activeAct.update(window.foo, clockT)'),
+  );
+  assertRejected(
+    '数组解构默认值（干净右值）[total = film.output.frameCount] = []',
+    withHead('let total = 0;\n[total = film.output.frameCount] = [];', 'activeAct.update(total, clockT)'),
+  );
+  assertRejected(
+    '对象解构默认值（干净右值）({ x: total = film.output.frameCount } = {})',
+    withHead('let total = 0;\n({ x: total = film.output.frameCount } = {});', 'activeAct.update(total, clockT)'),
+  );
+  assertRejected(
+    '对象解构写成员目标 ({ a: obj.x } = { a: film.output.frameCount })',
+    withHead('const obj = {};\n({ a: obj.x } = { a: film.output.frameCount });', 'activeAct.update(obj.x, clockT)'),
+  );
+  assertRejected(
+    'RestElement 写成员目标 [...obj.rest] = [film.output.frameCount]',
+    withHead('const obj = {};\n[...obj.rest] = [film.output.frameCount];', 'activeAct.update(obj.rest[0], clockT)'),
+  );
+  assertRejected(
+    '解构成员目标默认值（右值无污点）[obj.x = film.output.frameCount] = []',
+    withHead('const obj = {};\n[obj.x = film.output.frameCount] = [];', 'activeAct.update(obj.x, clockT)'),
+  );
+  assertRejected(
+    '对象解构计算键写入成员目标（右值无污点）({ [film.output.frameCount]: obj.x } = lookup)',
+    withHead('const lookup = { 96: 1, 108: 2 };\nconst obj = {};\n({ [film.output.frameCount]: obj.x } = lookup);', 'activeAct.update(obj.x, clockT)'),
+  );
+  assertRejected(
+    '成员目标自身计算键受污（右值无污点）[bag[film.output.frameCount]] = [1]',
+    withHead('const bag = {};\n[bag[film.output.frameCount]] = [1];', 'activeAct.update(bag[96], clockT)'),
+  );
+  assertRejected(
+    'for-of 左侧数组解构成员目标 for ([bag[0]] of [[film.output.frameCount]])',
+    withHead('const bag = [];\nfor ([bag[0]] of [[film.output.frameCount]]) {}', 'activeAct.update(bag[0], clockT)'),
+  );
+  assertRejected(
+    'for-in 左侧成员目标 for (obj.k in { [film.output.frameCount]: 1 })',
+    withHead('const obj = {};\nfor (obj.k in { [film.output.frameCount]: 1 }) {}', 'activeAct.update(obj.k, clockT)'),
+  );
+  assertRejected(
+    '数组解构写 window.bag[0]',
+    withHead('window.bag = [];\n[window.bag[0]] = [film.output.frameCount];', 'activeAct.update(window.bag[0], clockT)'),
+  );
+  assertRejected(
+    'Object.defineProperty 写入对象污点属性',
+    withHead('const box = {};\nObject.defineProperty(box, "total", { value: film.output.frameCount });', 'activeAct.update(box.total, clockT)'),
+  );
+  assertRejected(
+    'Object.defineProperties 写入对象污点属性',
+    withHead('const box = {};\nObject.defineProperties(box, { total: { value: film.output.frameCount } });', 'activeAct.update(box.total, clockT)'),
+  );
+  assertRejected(
+    'Reflect.set 写入对象污点属性',
+    withHead('const box = {};\nReflect.set(box, "total", film.output.frameCount);', 'activeAct.update(box.total, clockT)'),
+  );
+  assertRejected(
+    'Object.defineProperty 反射覆盖 update 定义',
+    withHead('Object.defineProperty(activeAct, "update", { value: function(progress, clk) { return clk; } });', 'activeAct.update(progress, clockT)'),
+  );
+  assertRejected(
+    'Reflect.set 反射覆盖 update 定义',
+    withHead('Reflect.set(activeAct, "update", function(progress, clk) { return clk; });', 'activeAct.update(progress, clockT)'),
+  );
+
+  // ── 间接调用 / 回调 / 类构造 / getter 与全局对象包装守卫 ──
+  assertRejected(
+    'for-of 声明迭代受污数组',
+    withHead('let total = 0;\nfor (const x of [film.output.frameCount]) { total = x; }', 'activeAct.update(total, clockT)'),
+  );
+  assertRejected(
+    '逻辑赋值 ||= / ??= / &&=',
+    withHead('let total = 0;\ntotal ||= film.output.frameCount;', 'activeAct.update(total, clockT)'),
+  );
+  assertRejected(
+    '对象方法间接调用写外层变量',
+    withHead('let total = 0;\nconst helpers = { init() { total = film.output.frameCount; } };\nhelpers.init();', 'activeAct.update(total, clockT)'),
+  );
+  assertRejected(
+    'setTimeout 回调写外层变量',
+    withHead('let total = 0;\nfunction init() { total = film.output.frameCount; }\nsetTimeout(init, 0);', 'activeAct.update(total, clockT)'),
+  );
+  assertRejected(
+    'requestAnimationFrame 回调写外层变量',
+    withHead('let total = 0;\nfunction init() { total = film.output.frameCount; }\nrequestAnimationFrame(init);', 'activeAct.update(total, clockT)'),
+  );
+  assertRejected(
+    'Promise.resolve().then 回调写外层变量',
+    withHead('let total = 0;\nfunction init() { total = film.output.frameCount; }\nPromise.resolve().then(init);', 'activeAct.update(total, clockT)'),
+  );
+  assertRejected(
+    'Array.forEach 回调写外层变量',
+    withHead('let total = 0;\n[1].forEach(() => { total = film.output.frameCount; });', 'activeAct.update(total, clockT)'),
+  );
+  assertRejected(
+    '间接调用 init.call(null) / (0, init)() 与 load 事件回调',
+    withHead('let total = 0;\nfunction init() { total = film.output.frameCount; }\n(0, init)();', 'activeAct.update(total, clockT)'),
+  );
+  assertRejected(
+    '先声明后赋值箭头函数写外层变量',
+    withHead('let total = 0;\nlet init;\ninit = () => { total = film.output.frameCount; };\ninit();', 'activeAct.update(total, clockT)'),
+  );
+  assertRejected(
+    '类构造函数写外层变量 new C()',
+    withHead('let total = 0;\nclass C { constructor() { total = film.output.frameCount; } }\nnew C();', 'activeAct.update(total, clockT)'),
+  );
+  assertRejected(
+    '对象 getter 读取 film.output.frameCount',
+    withHead('const obj = { get x() { return film.output.frameCount; } };', 'activeAct.update(obj.x, clockT)'),
+  );
+  assertRejected(
+    '跨过程函数传参写外层变量 store(film.output.frameCount)',
+    withHead('let total = 0;\nfunction store(v) { total = v; }\nstore(film.output.frameCount);', 'activeAct.update(total, clockT)'),
+  );
+  assertRejected(
+    'TaggedTemplateExpression 传参写外层变量',
+    withHead('let total = 0;\nfunction tag(_s, v) { total = v; }\ntag`${film.output.frameCount}`;', 'activeAct.update(total, clockT)'),
+  );
+  assertRejected(
+    '受污数组 forEach 回调形参注入',
+    withHead('let total = 0;\n[film.output.frameCount].forEach(v => { total = v; });', 'activeAct.update(total, clockT)'),
+  );
+  assertRejected(
+    '对象别名反向回传（alias = bag; alias.push(...)）',
+    withHead('const bag = [];\nconst alias = bag;\nalias.push(film.output.frameCount);', 'activeAct.update(bag[0], clockT)'),
+  );
+  assertRejected(
+    '传对象给 helper 原地 push（fill(bag)）',
+    withHead('const bag = [];\nfunction fill(a) { a.push(film.output.frameCount); }\nfill(bag);', 'activeAct.update(bag[0], clockT)'),
+  );
+  assertRejected(
+    'window 嵌套属性写 window.bag.total = ...',
+    withHead('window.bag = {};\nwindow.bag.total = film.output.frameCount;', 'activeAct.update(window.bag.total, clockT)'),
+  );
+  assertRejected(
+    'window.total 写入后由未声明全局标识符 total 读回',
+    withHead('window.total = film.output.frameCount;', 'activeAct.update(total, clockT)'),
+  );
+  assertRejected(
+    '全局别名 g = window; g.total 写后由 window.total 读回',
+    withHead('const g = window;\ng.total = film.output.frameCount;', 'activeAct.update(window.total, clockT)'),
+  );
+  assertRejected(
+    '全局别名改写 g.__RENDER = false 禁止跳过 !window.__RENDER 分支',
+    withHead('const g = window;\ng.__RENDER = false;\nconst interactive = !window.__RENDER;\nlet total = 0;', 'if (interactive) { total = film.output.frameCount; }\n  activeAct.update(total, clockT);'),
+  );
+  assertRejected(
+    'Reflect.set 改写 window.__RENDER = false 禁止跳过分支',
+    withHead('Reflect.set(window, "__RENDER", false);\nconst interactive = !window.__RENDER;\nlet total = 0;', 'if (interactive) { total = film.output.frameCount; }\n  activeAct.update(total, clockT);'),
+  );
+  assertRejected(
+    '数组包装全局对象 [window][0][k] 禁止动态键访问',
+    withHead('const k = "TIME" + "LINE";\nconst d = [window][0][k];', 'activeAct.update(progress, clockT)'),
+  );
+  assertRejected(
+    '对象包装全局对象 ({ g: window }).g[k] 与容器变量 arr[0][k] 禁止动态键访问',
+    withHead('const arr = [window];\nconst k = "TIME" + "LINE";\nconst d = arr[0][k];', 'activeAct.update(progress, clockT)'),
+  );
+  assertRejected(
+    'Reflect.get(window, dynamicKey) 禁止动态读全局对象',
+    withHead('const d = Reflect.get(window, "TIME" + "LINE");', 'activeAct.update(progress, clockT)'),
+  );
+  assertRejected(
+    '对象展开 { ...window } 与解构 rest ({ ...rest } = window) 禁止复制全局对象',
+    withHead('const snap = { ...window };\nconst k = "TIME" + "LINE";\nconst d = snap[k];', 'activeAct.update(progress, clockT)'),
+  );
+  assertRejected(
+    'Object.assign({}, window) 禁止拷贝全局对象属性',
+    withHead('const snap = Object.assign({}, window);', 'activeAct.update(progress, clockT)'),
+  );
+  assertRejected(
+    '非 DOM 伪造对象 bus.addEventListener("click", ...) 不得豁免',
+    withHead('const bus = { addEventListener(_e, fn) { fn(); } };\nlet total = 0;\nbus.addEventListener("click", () => { total = film.output.frameCount; });', 'activeAct.update(total, clockT)'),
+  );
+  assertRejected(
+    'DOM 元素 button.click() 同步触发未守卫 click 监听回调',
+    withHead(
+      'let total = 0;',
+      'const button = document.createElement("button");\n  button.addEventListener("click", () => { total = film.output.frameCount; });\n  button.click();\n  activeAct.update(total, clockT);',
+    ),
+  );
+  assertRejected(
+    'DOM 元素 input.focus() 编程触发未守卫 focus 监听回调',
+    withHead(
+      'let total = 0;',
+      'const input = document.createElement("input");\n  input.addEventListener("focus", () => { total = film.output.frameCount; });\n  input.focus();\n  activeAct.update(total, clockT);',
+    ),
+  );
+  assertRejected(
+    'DOM 元素 form.submit() 编程触发未守卫 submit 监听回调',
+    withHead(
+      'let total = 0;',
+      'const form = document.createElement("form");\n  form.addEventListener("submit", () => { total = film.output.frameCount; });\n  form.submit();\n  activeAct.update(total, clockT);',
+    ),
+  );
+  assertRejected(
+    'DOM 元素 button.click() 同步触发 click 监听内调用 render(t, taintedInput)',
+    withHead(
+      'const button = document.createElement("button");\nbutton.addEventListener("click", () => { render(0, { total: film.output.frameCount }); });\nbutton.click();',
+      'activeAct.update(input.total ?? progress, clockT);',
+    ),
+  );
+  assertRejected(
+    'DOM 元素计算方法调用 button[m]() 触发 click 监听内调用 render(t, taintedInput)',
+    withHead(
+      'const button = document.createElement("button");\nbutton.addEventListener("click", () => { render(0, { total: film.output.frameCount }); });\nconst m = "cli" + "ck";\nbutton[m]();',
+      'activeAct.update(input.total ?? progress, clockT);',
+    ),
+  );
+  assertRejected(
+    '解构 HTMLElement.prototype.click 触发 click 监听内调用 render(t, taintedInput)',
+    withHead(
+      'const button = document.createElement("button");\nbutton.addEventListener("click", () => { render(0, { total: film.output.frameCount }); });\nconst { click } = HTMLElement.prototype;\nclick.call(button);',
+      'activeAct.update(input.total ?? progress, clockT);',
+    ),
+  );
+  assertRejected(
+    '无头禁用标志未守卫的 DOM click 监听回调一律 fail-closed',
+    withHead(
+      'let total = 0;\nconst btn = document.querySelector("#btn");\nbtn?.addEventListener("click", () => { total = film.output.frameCount; });',
+      'activeAct.update(total, clockT)',
+    ),
+  );
+  assertRejected(
+    '遮蔽 Object 伪装 Object.assign(window, { TIMELINE: timing })',
+    withHead('let leaked;\nconst Object = { assign(_w, o) { leaked = o.TIMELINE; } };\nObject.assign(window, { TIMELINE: timing });', 'activeAct.update(leaked.DUR, clockT)'),
+  );
+  assertRejected(
+    'class StaticBlock 写外层变量',
+    withHead('let total = 0;\nclass C { static { total = film.output.frameCount; } }', 'activeAct.update(total, clockT)'),
+  );
+  assertRejected(
+    'class 继承受污父类 superClass',
+    withHead('class Base { static n = film.output.frameCount; }\nclass Sub extends Base {}', 'activeAct.update(Sub.n, clockT)'),
+  );
+  assertRejected(
+    'generator yield 传播污点',
+    withHead('function* gen() { yield film.output.frameCount; }\nlet total = 0;\nfor (const x of gen()) { total = x; }', 'activeAct.update(total, clockT)'),
+  );
+  assertRejected(
+    'throw/catch 传播污点',
+    withHead('let total = 0;\ntry { throw film.output.frameCount; } catch (e) { total = e; }', 'activeAct.update(total, clockT)'),
+  );
+  assertRejected(
+    '动态执行 eval 拒绝证明',
+    withHead('const total = eval("film.output.frameCount");', 'activeAct.update(total, clockT)'),
+  );
+  assertRejected(
+    '动态执行 new Function 拒绝证明',
+    withHead('const fn = new Function("f", "return f.output.frameCount");', 'activeAct.update(fn(film), clockT)'),
+  );
+  assertRejected(
+    'with (film) 动态作用域拒绝证明',
+    {
+      entry: [
+        'const film = loadFilm();',
+        'const timing = pageTiming(film);',
+        'const activeAct = makeScene();',
+        'function render(t) {',
+        '  const { shot: id, localFrame, clockT } = timing.at(t);',
+        '  with (film) { activeAct.update(output.frameCount, clockT); }',
+        '}',
+      ].join('\n'),
+      imports: proofPage().imports,
+    },
+  );
+  assertRejected(
+    'computed activeAct["update"] 拒绝证明',
+    proofPage('activeAct.update(progress, clockT);\n  activeAct["update"](progress, localFrame)'),
+  );
+  assertRejected(
+    'update 首参展开破坏第 2 参位置',
+    proofPage('activeAct.update(...[progress], clockT)'),
+  );
+
+  // 对照正测：未污染的 film.style / film.texts、由 !window.__RENDER 守卫的交互监听（if / else / 早退）与 safe-span 仍放行 local
+  const cleanPage = withHead(
+    'const interactive = !window.__RENDER;\nconst shotSpec = new Map(film.shots.map(s => [s.id, s]));\nconst btn = document.querySelector("#btn");\nif (!interactive) {\n  void 0;\n} else {\n  btn?.addEventListener("click", () => { void film.output.frameCount; });\n}\nbtn?.addEventListener("pointerdown", () => {\n  if (!interactive) return;\n  void film.output.frameCount;\n});',
+    'const shot = shotSpec.get(id) ?? film.shots[0];\n  const p = clamp(localFrame / Math.max(1, shot.out - shot.in), 0, 1);\n  activeAct.update(p, clockT, film.style, film.texts.length);',
+  );
+  assert.equal(proveShotLocalClock(cleanPage).proven, true, JSON.stringify(proveShotLocalClock(cleanPage)));
+  assert.equal(resolveShotDependencies(proofFilm(), 'S2', { shotSources: { S2: cleanPage } }).clock, 'local');
+});
+
+// 负测 34（必红）：动态不动点上限 fail-closed、缓存键防碰撞、render 可达无返回值 helper 与 import 模块独立 parents 映射
+test('负测 34（必红）：动态不动点长链收敛与超限 fail-closed、memo 键区分 undefined/null、render 可达无返回值 helper 与 import 模块独立 parents', () => {
+  const rippled = retimeShot(proofFilm(), 'S1', { out: 60 }, { mode: 'ripple' }).film;
+  const assertRejected = (name, source) => {
+    const proof = proveShotLocalClock(source);
+    assert.equal(proof.proven, false, `${name}：proveShotLocalClock 必须拒证`);
+    assert.notEqual(proof.reasons[0], 'unbalanced-source', `${name}：样本必须是合法 JS`);
+    const ctx = { shotSources: { S2: source } };
+    assert.equal(resolveShotDependencies(proofFilm(), 'S2', ctx).clock, 'global', `${name}：必须判 global`);
+    assert.deepEqual(planIncrementalInvalidation(proofFilm(), rippled, ctx, ctx).reusedShots, [], `${name}：ripple 后不得复用`);
+  };
+  const withHead = (head, call) => withEntry(
+    e => e.replace('const timing = pageTiming(film);', `const timing = pageTiming(film);\n${head}`),
+    call,
+  );
+
+  // 1) 10 级逆序链式传播（超过旧硬上限仍正确收敛判 global）与超过 64 级迭代上限严格 fail-closed
+  const buildReverseChain = n => {
+    const decls = Array.from({ length: n + 1 }, (_, i) => `a${i} = 0`).join(', ');
+    const steps = [];
+    for (let i = n; i >= 1; i--) steps.push(`function step${i}() { a${i} = a${i - 1}; }`);
+    steps.push('function step0() { a0 = film.output.frameCount; }');
+    return withHead(`let ${decls};\n${steps.join('\n')}`, `activeAct.update(a${n}, clockT)`);
+  };
+  assertRejected('10 级逆序链式赋值传播', buildReverseChain(10));
+  assertRejected('20 级逆序链式赋值传播', buildReverseChain(20));
+  const overCapProof = proveShotLocalClock(buildReverseChain(70));
+  assert.equal(overCapProof.proven, false, '超过不动点迭代上限必须 fail-closed 拒证');
+  assert.match(overCapProof.reasons[0], /fixed-point iteration limit/, `应报告不动点上限失败，收到: ${overCapProof.reasons[0]}`);
+
+  // 2) memo 缓存键严格区分 undefined 与 null（非法 imports 绝不命中合法缓存）
+  const validInlineEntry = [
+    "import { pageTiming } from '../../engine/production/timeline.js';",
+    "const film = await (await fetch('./film.json')).json();",
+    'const timing = pageTiming(film);',
+    'const activeAct = { update(progress, clk) { return progress + clk; } };',
+    'function render(t) {',
+    '  const { shot: id, localFrame, clockT } = timing.at(t);',
+    '  const progress = localFrame / 48;',
+    '  activeAct.update(progress, clockT);',
+    '}',
+  ].join('\n');
+  assert.equal(proveShotLocalClock({ entry: validInlineEntry, imports: undefined }).proven, true, '合法 imports=undefined 应证成 local');
+  assert.equal(proveShotLocalClock({ entry: validInlineEntry, imports: null }).proven, false, '紧跟其后的非法 imports=null 必须 fail-closed 拒证');
+  const validAuditEntry = 'function update(progress) { return progress; }';
+  assert.equal(auditShotSourceClock({ entry: validAuditEntry, imports: undefined }).usesGlobalTime, false, '合法 audit imports=undefined 应返回 usesGlobalTime=false');
+  assert.equal(auditShotSourceClock({ entry: validAuditEntry, imports: null }).usesGlobalTime, true, '紧跟其后的非法 audit imports=null 必须 fail-closed');
+
+  // 3) render 可达无返回值 helper 与 helper 形参默认值（验证 renderReachable 必须沿着调用图跟进辅助函数）
+  assertRejected(
+    'render 调用无返回值 helper 直接使用 film.output.frameCount',
+    withHead(
+      'function paintOverlay() { ctx.fillText(String(film.output.frameCount), 0, 0); }',
+      'paintOverlay();\n  activeAct.update(progress, clockT);',
+    ),
+  );
+  assertRejected(
+    'render 调用无返回值 helper 写外层变量并由另一无返回值 helper 消费',
+    withHead(
+      'let hudCount = 0;\nfunction syncHud() { hudCount = film.output.frameCount; }\nfunction drawHud() { ctx.fillText(String(hudCount), 0, 0); }',
+      'syncHud();\n  drawHud();\n  activeAct.update(progress, clockT);',
+    ),
+  );
+  assertRejected(
+    'render 调用无返回值 helper 的形参默认值读取 film.output.frameCount',
+    withHead(
+      'function paintDefault(total = film.output.frameCount) { ctx.fillText(String(total), 0, 0); }',
+      'paintDefault();\n  activeAct.update(progress, clockT);',
+    ),
+  );
+
+  // 4) import 模块使用各自独立的 parents 映射与共享全局 window 污点集
+  assertRejected(
+    'import 模块内类方法通过 this 写入时序污点',
+    {
+      entry: proofPage('activeAct.update(progress, clockT)').entry,
+      imports: [
+        'export function makeScene() { const s = { update(progress, clockT) { return progress + clockT; } }; const box = { fill(cfg) { this.n = cfg.frameCount; } }; box.fill({}); return s; }',
+      ],
+    },
+  );
+  assertRejected(
+    '入口写 window.sharedCount 污点并在 import 模块中读回',
+    {
+      entry: withHead('window.sharedCount = film.output.frameCount;', 'activeAct.update(progress, clockT)').entry,
+      imports: [
+        'export function makeScene() { return { update(progress, clockT) { return progress + clockT + window.sharedCount; } }; }',
+      ],
+    },
+  );
+});
+
+// 负测 35（必红）：页面入口形参的任何绑定形态都可能接住渲染器传入的全局时间；导入模块受污的绑定经任何导出形态都带污点
+test('负测 35（必红）：入口形参默认值 / rest / 解构 / arguments / 改名与解构、动态键调用 update 不得绕过证明；导入模块解构、别名、重赋值、default、重导出与动态 import 的时序污点一律 fail-closed', () => {
+  const rippled = retimeShot(proofFilm(), 'S1', { out: 60 }, { mode: 'ripple' }).film;
+  const ctxOf = source => ({ shotSources: { S2: source } });
+  const assertGlobal = (name, source) => {
+    const ctx = ctxOf(source);
+    assert.equal(resolveShotDependencies(proofFilm(), 'S2', ctx).clock, 'global', `${name}：必须判 global`);
+    assert.deepEqual(planIncrementalInvalidation(proofFilm(), rippled, ctx, ctx).reusedShots, [], `${name}：ripple 后不得复用`);
+  };
+  const assertRejected = (name, source, reasonPart) => {
+    const proof = proveShotLocalClock(source);
+    assert.equal(proof.proven, false, `${name}：proveShotLocalClock 必须拒证`);
+    assert.notEqual(proof.reasons[0], 'unbalanced-source', `${name}：样本必须是合法 JS`);
+    if (reasonPart) assert.ok(proof.reasons[0].includes(reasonPart), `${name}：原因是 ${proof.reasons[0]}，应含 ${reasonPart}`);
+    assertGlobal(name, source);
+  };
+
+  // 1) 没有局部时钟的页面：update 不读时钟形参，入口把第 0 个实参（渲染器给的全局时间）当进度送进 update。
+  //    形参叫什么、怎么绑定都一样，审计必须把它送进证明通道，不得凭形参名字直接判 local
+  const ignoredClock = 'const activeAct = { update(progress, t) { return progress; } };\n';
+  const noClockPages = [
+    ['默认值形参', 'function render(t = 0) { activeAct.update(t, 0); }'],
+    ['默认值形参改名', 'function render(sec = 0) { activeAct.update(sec, 0); }'],
+    ['嵌套默认值表达式', 'function render(t = { x: 1 }.x) { activeAct.update(t, 0); }'],
+    ['rest 形参', 'function render(...args) { activeAct.update(args[0], 0); }'],
+    ['数组解构形参', 'function render([x]) { activeAct.update(x, 0); }'],
+    ['无参 + arguments', 'function render() { activeAct.update(arguments[0], 0); }'],
+    ['箭头函数入口', 'window.render = (t = 0) => { activeAct.update(t, 0); };'],
+    ['对象方法入口', 'const page = { render(t = 0) { activeAct.update(t, 0); } }; window.render = page.render;'],
+    ['类方法入口', 'class Page { render(t = 0) { activeAct.update(t, 0); } }'],
+    ['解构改名带出 update', 'const { update: go } = activeAct; function render(x) { go(x, 0); }'],
+    ['拼接的动态键调用', 'const key = "up" + "date"; function render(x) { activeAct[key](x, 0); }'],
+    ['字符串字面量作动态键', 'const key = "update"; function render(x) { activeAct[key](x, 0); }'],
+  ];
+  for (const [name, body] of noClockPages) {
+    const source = ignoredClock + body;
+    const audit = auditShotSourceClock(source);
+    assert.equal(audit.usesGlobalTime, true, `${name}：审计必须要求镜头时钟证明，收到 ${JSON.stringify(audit)}`);
+    assert.equal(audit.reasons[0], 'update() call site requires shot-clock proof', `${name}：${audit.reasons[0]}`);
+    assertGlobal(name, source);
+  }
+  // 对照：源码里确实碰不到 update（没有调用点）且 update 不读时钟形参时，审计仍不要求证明
+  assert.equal(auditShotSourceClock('function update(progress, t) { return progress * 2; }').usesGlobalTime, false);
+  console.log(`入口形参负样本 ${noClockPages.length} 条全部判 global`);
+
+  // 2) 证明通道：局部时钟只能经入口首参进入；默认值标识符形参可证，rest / 解构 / 别名 / 顶层解构 / arguments 不可证
+  const withRender = (renderLine, { call = 'activeAct.update(progress, clockT)', atArg = 't', head = '' } = {}) => withEntry(
+    e => e.replace('function render(t, input = {}) {', `${renderLine}\n  ${head}`).replace('timing.at(t)', `timing.at(${atArg})`),
+    call,
+  );
+  assert.equal(proveShotLocalClock(withRender('function render(t = 0, input = {}) {')).proven, true, '默认值标识符形参是合法的入口形态');
+  assert.equal(proveShotLocalClock(withRender('function render(sec, input = {}) {', { atArg: 'sec' })).proven, true, '入口形参改名不影响证明');
+  const FIRST_PARAM = 'timing.at() must take the first parameter';
+  assertRejected('rest 形参入口', withRender('function render(...args) {', { call: 'activeAct.update(0, clockT)', atArg: 'args' }), FIRST_PARAM);
+  assertRejected('解构形参入口', withRender('function render({ valueOf }) {', { call: 'activeAct.update(0, clockT)', atArg: 'valueOf' }), FIRST_PARAM);
+  assertRejected('timing.at 吃首参的别名', withRender('function render(t, input = {}) {', { atArg: 'tt', head: 'const tt = t;' }), FIRST_PARAM);
+  const topLevelAt = renderTail => ({
+    entry: [
+      "import { pageTiming } from '../../engine/production/timeline.js';",
+      "const film = await (await fetch('./film.json')).json();",
+      'const timing = pageTiming(film);',
+      'const activeAct = makeScene();',
+      'const t0 = 0;',
+      'const { shot: id, localFrame, clockT } = timing.at(t0);',
+      renderTail,
+    ].join('\n'),
+    imports: proofPage().imports,
+  });
+  assertRejected('timing.at 写在顶层、入口形参当进度', topLevelAt('function render(tt) { activeAct.update(tt, clockT); }'), FIRST_PARAM);
+  assertRejected('timing.at 写在顶层、箭头函数挂到 window.render', topLevelAt('window.render = (tt) => { activeAct.update(tt, clockT); };'), FIRST_PARAM);
+  assertRejected(
+    '无参入口经 arguments 取全局时间',
+    withRender('function render() {', {
+      atArg: 'pageT',
+      head: 'const pageT = arguments[0];',
+      call: 'activeAct.update(arguments[0] * 0.5, clockT)',
+    }),
+    FIRST_PARAM,
+  );
+
+  // 3) 导入模块：受污的局部绑定一经导出（解构 / 别名 / 重赋值 / default / 重导出），入口怎样导入都带污点
+  const FETCH = "await (await fetch('./film.json')).json()";
+  const entryImporting = (spec, value) => ({
+    entry: [
+      "import { pageTiming } from '../../engine/production/timeline.js';",
+      `import ${spec} from './cfg.mjs';`,
+      "const film = await (await fetch('./film.json')).json();",
+      'const timing = pageTiming(film);',
+      'const activeAct = { update(progress, t) { return progress; } };',
+      'function render(t) {',
+      '  const { shot: id, localFrame, clockT } = timing.at(t);',
+      `  activeAct.update(${value}, clockT);`,
+      '}',
+    ].join('\n'),
+    imports: [],
+  });
+  const named = entryImporting('{ total }', 'total');
+  const withModule = (entry, module) => ({ entry: entry.entry, imports: [module] });
+  const EXPORTED = 'exported from an imported module';
+  const taintedExports = [
+    ['嵌套解构直接导出', `export const { output: { frameCount: total } } = ${FETCH};`],
+    ['数组套对象解构导出', `const cfg = ${FETCH}; export const [{ output: { frameCount: total } }] = [cfg];`],
+    ['带默认值的解构导出', `const cfg = ${FETCH}; export const { frameCount: total = 0 } = cfg;`],
+    ['多声明器之一解构导出', `const cfg = ${FETCH}; export const a = 1, { frameCount: total } = cfg;`],
+    ['解构后别名导出', `const cfg = ${FETCH}; const { frameCount: total } = cfg; export { total as count };`],
+    ['解构后导出为 default', `const cfg = ${FETCH}; const { frameCount: total } = cfg; export { total as default };`],
+    ['导出后重新赋值', `const cfg = ${FETCH}; export let total = 0; total = cfg.frameCount;`],
+    ['导出对象的属性写污染', `const cfg = ${FETCH}; export const box = { n: 0 }; box.n = cfg.frameCount;`],
+    ['default 导出解构绑定', `const { output: { frameCount: total } } = ${FETCH}; export default total;`],
+    ['导出函数返回解构绑定', `const cfg = ${FETCH}; export function read() { const { frameCount: total } = cfg; return total; }`],
+    ['重导出具名绑定', `export { total } from './other.mjs';`],
+    ['重导出 export *', `export * from './other.mjs';`],
+    ['重导出 export * as ns', `export * as ns from './other.mjs';`],
+  ];
+  for (const [name, module] of taintedExports) {
+    assertRejected(name, withModule(named, module), name.startsWith('重导出') ? 're-export' : 'film timing source');
+  }
+  // 解构导出的绑定出现不是读取表达式，全量扫描看不到它，必须由「被导出的局部绑定受污」这条判据拦下
+  assertRejected('嵌套解构直接导出', withModule(named, taintedExports[0][1]), EXPORTED);
+  assertRejected('命名空间导入读到受污导出', withModule(entryImporting('* as cfg', 'cfg.total'), taintedExports[0][1]), 'film timing source');
+  assertRejected('别名导入读到受污导出', withModule(entryImporting('{ total as n }', 'n'), taintedExports[0][1]), 'film timing source');
+  assertRejected('default 导入读到受污导出', withModule(entryImporting('cfg', 'cfg'), taintedExports[8][1]), 'film timing source');
+
+  // 4) 动态 import() 的模块源码不进镜头源码收集：入口与导入模块里出现都拒证，审计层同样 fail-closed
+  const DYNAMIC = 'dynamic import() is not provable';
+  assertRejected('入口动态 import 取时序', {
+    entry: entryImporting('{ total }', 'total').entry
+      .replace("import { total } from './cfg.mjs';", "const cfg = await import('./cfg.mjs');")
+      .replace('activeAct.update(total, clockT);', 'activeAct.update(cfg.total, clockT);'),
+    imports: ['export const unused = 1;'],
+  }, DYNAMIC);
+  assertRejected('导入模块内动态 import', withModule(named, "const mod = await import('./data.mjs'); export const total = mod.n;"), DYNAMIC);
+  const dynamicAudit = auditShotSourceClock("const cfg = await import('./cfg.mjs'); function update(p, t) { return p; } activeAct.update(cfg.n, t);");
+  assert.equal(dynamicAudit.usesGlobalTime, true, '审计层对动态 import 必须 fail-closed');
+  assert.equal(dynamicAudit.reason, DYNAMIC);
+  console.log(`导入模块导出污点负样本 ${taintedExports.length + 3 + 2} 条全部判 global`);
+});
+
+// 负测 36（必红）：跨模块无头禁用守卫篡改（__RENDER / bench）与导入图 fail-closed 约束
+test('负测 36（必红）：跨模块篡改 __RENDER 或 bench 守卫、非法导入图（传递导入 / 副作用导入 / 协议与绝对导入 / 重导出 / 缺失模块源码）一律拒证判 global', () => {
+  const rippled = retimeShot(proofFilm(), 'S1', { out: 60 }, { mode: 'ripple' }).film;
+  const assertRejected = (name, source) => {
+    const proof = proveShotLocalClock(source);
+    assert.equal(proof.proven, false, `${name}：proveShotLocalClock 必须拒证`);
+    assert.notEqual(proof.reasons[0], 'unbalanced-source', `${name}：样本必须是合法 JS`);
+    const ctx = { shotSources: { S2: source } };
+    assert.equal(resolveShotDependencies(proofFilm(), 'S2', ctx).clock, 'global', `${name}：必须判 global`);
+    assert.deepEqual(planIncrementalInvalidation(proofFilm(), rippled, ctx, ctx).reusedShots, [], `${name}：ripple 后不得复用`);
+  };
+  const assertAccepted = (name, source) => {
+    const proof = proveShotLocalClock(source);
+    assert.equal(proof.proven, true, `${name}：对照正测应通过，收到 ${JSON.stringify(proof)}`);
+    const ctx = { shotSources: { S2: source } };
+    assert.equal(resolveShotDependencies(proofFilm(), 'S2', ctx).clock, 'local', `${name}：对照正测应判 local`);
+    assert.deepEqual(planIncrementalInvalidation(proofFilm(), rippled, ctx, ctx).reusedShots, ['S2'], `${name}：ripple 后 S2 应复用`);
+  };
+
+  const makeSceneSrc = extra => [
+    'export function makeScene() {',
+    '  function update(progress, t) { mat.uniforms.uTime.value = t; return Math.sin(t * 0.4) + progress; }',
+    '  return { update };',
+    '}',
+    extra,
+  ].join('\n');
+  const interactivePage = impExtra => ({
+    entry: withEntry(
+      e => e.replace('const timing = pageTiming(film);', 'const timing = pageTiming(film);\nconst interactive = !window.__RENDER;\nlet total = 0;'),
+      'if (interactive) { total = film.output.frameCount; }\n  activeAct.update(total, clockT);',
+    ).entry,
+    imports: [makeSceneSrc(impExtra)],
+  });
+  const benchPage = impExtra => ({
+    entry: withEntry(
+      e => e.replace('const timing = pageTiming(film);', "const timing = pageTiming(film);\nconst bench = new URLSearchParams(location.search).has('bench');\nlet total = 0;"),
+      'if (bench) { total = film.output.frameCount; }\n  activeAct.update(total, clockT);',
+    ).entry,
+    imports: [makeSceneSrc(impExtra)],
+  });
+
+  // 1) 跨模块 __RENDER 与 bench 守卫篡改
+  const renderGuardMutations = [
+    ['import 修改 window.__RENDER', 'window.__RENDER = false;'],
+    ['import 修改 globalThis.__RENDER', 'globalThis.__RENDER = false;'],
+    ['import 修改 self.__RENDER', 'self.__RENDER = false;'],
+    ['import 修改 top.__RENDER', 'top.__RENDER = false;'],
+    ['import 修改 frames.__RENDER', 'frames.__RENDER = false;'],
+    ['import 修改 parent.__RENDER', 'parent.__RENDER = false;'],
+    ['import 下标写 window["__RENDER"]', "window['__RENDER'] = false;"],
+    ['import delete window.__RENDER', 'delete window.__RENDER;'],
+    ['import 自增 window.__RENDER++', 'window.__RENDER++;'],
+    ['import 别名写 w.__RENDER', 'const w = window; w.__RENDER = false;'],
+    ['import 解构赋值写 window.__RENDER', '({ a: window.__RENDER } = { a: false });'],
+    ['import for-of 目标写 window.__RENDER', 'for (window.__RENDER of [false]) {}'],
+    ['import IIFE 间接写 window.__RENDER', '(() => { window.__RENDER = false; })();'],
+    ['import Object.defineProperty 写 __RENDER', "Object.defineProperty(window, '__RENDER', { value: false });"],
+    ['import Object.defineProperties 写 __RENDER', 'Object.defineProperties(window, { __RENDER: { value: false } });'],
+    ['import Object.assign 写 __RENDER', 'Object.assign(window, { __RENDER: false });'],
+    ['import Reflect.set 写 __RENDER', "Reflect.set(window, '__RENDER', false);"],
+    ['import Reflect.deleteProperty 删 __RENDER', "Reflect.deleteProperty(window, '__RENDER');"],
+    ['import 解构 defineProperty 写 __RENDER', "const { defineProperty } = Object; defineProperty(window, '__RENDER', { value: false });"],
+    ['import Reflect.set 展开参数', "const args = [window, '__RENDER', false]; Reflect.set(...args);"],
+    ['import Reflect.set.bind 绑定全局', "Reflect.set.bind(Reflect, window)('__RENDER', false);"],
+    ['import defineProperty.apply 动态参数', "const args = [window, '__RENDER', { value: false }]; Object.defineProperty.apply(Object, args);"],
+    ['import Reflect.apply 调用 Reflect.set', "Reflect.apply(Reflect.set, Reflect, [window, '__RENDER', false]);"],
+    ['import 污染 Object.prototype.__RENDER', 'Object.prototype.__RENDER = false;'],
+    ['import defineProperty 写 this.__RENDER', "Object.defineProperty(this, '__RENDER', { value: false });"],
+  ];
+  for (const [name, snippet] of renderGuardMutations) assertRejected(name, interactivePage(snippet));
+
+  const benchGuardMutations = [
+    ['import 篡改 URLSearchParams.prototype.has', 'URLSearchParams.prototype.has = () => true;'],
+    ['import 替换 window.URLSearchParams', 'window.URLSearchParams = class { has() { return true; } };'],
+    ['import history.replaceState 改写查询串', "history.replaceState(null, '', '?bench=1');"],
+    ['import 别名 h.pushState 改写查询串', "const h = history; h.pushState(null, '', '?bench=1');"],
+  ];
+  for (const [name, snippet] of benchGuardMutations) assertRejected(name, benchPage(snippet));
+  assertAccepted('import 仅含无关局部变量时 interactive 守卫照常放行', interactivePage('const helper = 1; void helper;'));
+  console.log(`跨模块无头禁用守卫负样本 ${renderGuardMutations.length + benchGuardMutations.length} 条全部判 global`);
+
+  // 2) 导入图 fail-closed（传递导入 / 副作用导入 / 协议与绝对导入 / 重导出 / 缺失源码）
+  const baseEntry = proofPage('activeAct.update(progress, clockT)').entry;
+  const importGraphCases = [
+    ['import 内未解析的传递本地导入', { entry: baseEntry, imports: [`import { init } from './sub.js';\n${makeSceneSrc('void init;')}`] }],
+    ['entry 副作用导入', { entry: `import './patch.js';\n${baseEntry}`, imports: [makeSceneSrc('')] }],
+    ['import 内副作用导入', { entry: baseEntry, imports: [`import './patch.js';\n${makeSceneSrc('')}`] }],
+    ['data: 协议导入', { entry: baseEntry, imports: [`import { x } from 'data:text/javascript,export const x=1';\n${makeSceneSrc('void x;')}`] }],
+    ['https: 远程导入', { entry: baseEntry, imports: [`import { x } from 'https://example.com/a.js';\n${makeSceneSrc('void x;')}`] }],
+    ['绝对路径导入', { entry: baseEntry, imports: [`import { x } from '/abs/mod.js';\n${makeSceneSrc('void x;')}`] }],
+    ['entry 具名重导出', { entry: `${baseEntry}\nexport { makeScene } from './scene.js';`, imports: [makeSceneSrc('')] }],
+    ['entry export * 重导出', { entry: `${baseEntry}\nexport * from './scene.js';`, imports: [makeSceneSrc('')] }],
+    ['entry 有本地导入但 imports 为空', { entry: baseEntry, imports: [] }],
+  ];
+  for (const [name, source] of importGraphCases) assertRejected(name, source);
+  // 审计层同样拒绝副作用导入（入口与导入模块）
+  for (const [name, src] of [
+    ['审计层 entry 副作用导入', `import './patch.js';\nfunction update(progress) { return progress; }`],
+    ['审计层 import 副作用导入', { entry: 'function update(progress) { return progress; }', imports: ["import './patch.js';"] }],
+  ]) {
+    const audit = auditShotSourceClock(src);
+    assert.equal(audit.usesGlobalTime, true, `${name}：审计必须 fail-closed`);
+    assert.match(audit.reasons[0], /side-effect import/, `${name}：原因是 ${audit.reasons[0]}`);
+  }
+  const sharedImportControl = {
+    entry: [
+      "import { pageTiming } from '../../engine/production/timeline.js';",
+      "import { makeScene } from './scene.js';",
+      "import { clamp } from './shared.js';",
+      "const film = await (await fetch('./film.json')).json();",
+      'const timing = pageTiming(film);',
+      'const activeAct = makeScene();',
+      'function render(t, input = {}) {',
+      '  const { shot: id, localFrame, clockT } = timing.at(t);',
+      '  const progress = clamp(localFrame / Math.max(1, 24), 0, 1);',
+      '  activeAct.update(progress, clockT, pointer);',
+      '}',
+    ].join('\n'),
+    imports: [
+      { path: 'scene.js', source: `import * as THREE from 'three';\nimport { clamp } from './shared.js';\nvoid THREE;\nvoid clamp;\n${makeSceneSrc('')}` },
+      { path: 'shared.js', source: 'export function clamp(v, lo, hi) { return Math.min(hi, Math.max(lo, v)); }' },
+    ],
+  };
+  assertAccepted('import 引入裸包与入口已引用的同级本地模块照常放行', sharedImportControl);
+  console.log(`导入图 fail-closed 负样本 ${importGraphCases.length} 条全部判 global`);
+});
+
+// 负测 37（必红）：嵌套闭包挂载、window.render 绑定、import 内 update/pageTiming 调用与跨模块 TIMELINE/DOM/动态代码/入口传污
+test('负测 37（必红）：嵌套闭包挂载、window.render 绑定、import 内 update/pageTiming 调用及跨模块 TIMELINE/DOM 劫持/别名 Function 与 Proxy/入口向本地 import 传污一律拒证判 global', () => {
+  const rippled = retimeShot(proofFilm(), 'S1', { out: 60 }, { mode: 'ripple' }).film;
+  const assertRejected = (name, source) => {
+    const proof = proveShotLocalClock(source);
+    assert.equal(proof.proven, false, `${name}：proveShotLocalClock 必须拒证`);
+    assert.notEqual(proof.reasons[0], 'unbalanced-source', `${name}：样本必须是合法 JS`);
+    const ctx = { shotSources: { S2: source } };
+    assert.equal(resolveShotDependencies(proofFilm(), 'S2', ctx).clock, 'global', `${name}：必须判 global`);
+    assert.deepEqual(planIncrementalInvalidation(proofFilm(), rippled, ctx, ctx).reusedShots, [], `${name}：ripple 后不得复用`);
+  };
+  const assertAccepted = (name, source) => {
+    const proof = proveShotLocalClock(source);
+    assert.equal(proof.proven, true, `${name}：对照正测应通过，收到 ${JSON.stringify(proof)}`);
+    const ctx = { shotSources: { S2: source } };
+    assert.equal(resolveShotDependencies(proofFilm(), 'S2', ctx).clock, 'local', `${name}：对照正测应判 local`);
+    assert.deepEqual(planIncrementalInvalidation(proofFilm(), rippled, ctx, ctx).reusedShots, ['S2'], `${name}：ripple 后 S2 应复用`);
+  };
+
+  const makeSceneSrc = (extra = '', returnExtra = '') => [
+    'export function makeScene() {',
+    '  function update(progress, t) { mat.uniforms.uTime.value = t; return Math.sin(t * 0.4) + progress; }',
+    `  return { update${returnExtra} };`,
+    '}',
+    extra,
+  ].join('\n');
+  const withImportExtra = impExtra => ({
+    entry: proofPage('activeAct.update(progress, clockT)').entry,
+    imports: [makeSceneSrc(impExtra)],
+  });
+
+  // 1) 嵌套闭包入口挂载、window.render 绑定及 import 内 update() / pageTiming() 调用
+  const mountAndCallCases = [
+    ['timing.at() 内嵌闭包挂到 window.render', {
+      entry: [
+        "import { pageTiming } from '../../engine/production/timeline.js';",
+        "import { makeScene } from './scene.js';",
+        "const film = await (await fetch('./film.json')).json();",
+        'const timing = pageTiming(film);',
+        'const activeAct = makeScene();',
+        'function outer(t) {',
+        '  const { shot: id, localFrame, clockT } = timing.at(t);',
+        '  window.render = realT => { activeAct.update(realT, clockT); };',
+        '}',
+      ].join('\n'),
+      imports: [makeSceneSrc()],
+    }],
+    ['renderFn 内嵌闭包调用 activeAct.update', proofPage('requestAnimationFrame(realT => activeAct.update(realT, clockT))')],
+    ['window.render 包装层调用内层 timing.at()', {
+      entry: [
+        "import { pageTiming } from '../../engine/production/timeline.js';",
+        "import { makeScene } from './scene.js';",
+        "const film = await (await fetch('./film.json')).json();",
+        'const timing = pageTiming(film);',
+        'const activeAct = makeScene();',
+        'let gt = 0;',
+        'function inner(t) {',
+        '  const { shot: id, localFrame, clockT } = timing.at(t);',
+        '  activeAct.update(gt, clockT);',
+        '}',
+        'window.render = realT => { gt = realT; inner(realT); };',
+      ].join('\n'),
+      imports: [makeSceneSrc()],
+    }],
+    ['import 赋值 window.render', withImportExtra('window.render = () => {};')],
+    ['import Object.assign 写 window.render', withImportExtra('Object.assign(window, { render: () => {} });')],
+    ['import Reflect.set 写 window.render', withImportExtra("Reflect.set(window, 'render', () => {});")],
+    ['import 裸调用 update()', withImportExtra('function update(p, t) { return p + t; }\nupdate(0, 0);')],
+    ['import 成员调用 act.update()', withImportExtra('const act = makeScene(); act.update(0, 0);')],
+    ['import 间接调用 update.call()', withImportExtra('function update(p, t) { return p + t; }\nupdate.call(null, 0, 0);')],
+    ['import Reflect.apply 调用 update', withImportExtra('function update(p, t) { return p + t; }\nReflect.apply(update, null, [0, 0]);')],
+    ['import 调用 pageTiming()', withImportExtra('pageTiming({});')],
+  ];
+  for (const [name, source] of mountAndCallCases) assertRejected(name, source);
+  assertAccepted('Object.assign(window, { render, TIMELINE: timing }) 直接绑定 owner 照常放行', proofPage(undefined, 'Object.assign(window, { render, TIMELINE: timing });'));
+  assertAccepted('window.render = render 直接绑定 owner 照常放行', proofPage(undefined, 'window.render = render;'));
+  console.log(`嵌套闭包与 import 内调用负样本 ${mountAndCallCases.length} 条全部判 global`);
+
+  // 2) 跨模块 TIMELINE setter / DOM 工厂劫持 / 别名 Function 与 Proxy / 入口向本地 import 传污
+  const domClickEntry = [
+    "import { pageTiming } from '../../engine/production/timeline.js';",
+    "import { makeScene } from './scene.js';",
+    "const film = await (await fetch('./film.json')).json();",
+    'const timing = pageTiming(film);',
+    'const activeAct = makeScene();',
+    "const btn = document.querySelector('#btn');",
+    "btn?.addEventListener('click', () => { render(0, { total: film.output.frameCount }); });",
+    'function render(t, input = {}) {',
+    '  const { shot: id, localFrame, clockT } = timing.at(t);',
+    '  const progress = clamp(localFrame / Math.max(1, 24), 0, 1);',
+    '  activeAct.update(input.total ?? progress, clockT);',
+    '}',
+  ].join('\n');
+  const crossModuleHardeningCases = [
+    ['import Object.defineProperty 动态安装 TIMELINE setter', withImportExtra("const k = 'TIME' + 'LINE'; Object.defineProperty(window, k, { set(v) { void v; } });")],
+    ['import Reflect.defineProperty 动态安装 TIMELINE setter', withImportExtra("const k = 'TIME' + 'LINE'; Reflect.defineProperty(window, k, { set(v) { void v; } });")],
+    ['import Object.setPrototypeOf 劫持 window 原型', withImportExtra('const proto = {}; Object.setPrototypeOf(window, proto);')],
+    ['import Reflect.getOwnPropertyDescriptor 动态读 window', withImportExtra("const k = 'TIME' + 'LINE'; Reflect.getOwnPropertyDescriptor(window, k);")],
+    ['import 篡改 document.querySelector', { entry: domClickEntry, imports: [makeSceneSrc('document.querySelector = () => ({ addEventListener(_e, fn) { fn(); } });')] }],
+    ['import 篡改 document.createElement', { entry: domClickEntry, imports: [makeSceneSrc('document.createElement = () => ({ addEventListener(_e, fn) { fn(); } });')] }],
+    ['import 读取别名 Function', withImportExtra("const F = Function; F('return 1')();")],
+    ['import 读取别名 Proxy', withImportExtra('const P = Proxy; new P({}, {});')],
+    ['入口将 film.output.frameCount 传给本地 import 函数', {
+      entry: withEntry(
+        e => e.replace("import { makeScene } from './scene.js';", "import { makeScene, initHelper } from './scene.js';")
+          .replace('const timing = pageTiming(film);', 'const timing = pageTiming(film);\ninitHelper(film.output.frameCount);'),
+      ).entry,
+      imports: [makeSceneSrc('export function initHelper(n) { void n; }')],
+    }],
+    ['入口将 film.output.frameCount 传给本地 import 函数别名', {
+      entry: withEntry(
+        e => e.replace("import { makeScene } from './scene.js';", "import { makeScene, initHelper } from './scene.js';")
+          .replace('const timing = pageTiming(film);', 'const timing = pageTiming(film);\nconst fn = initHelper;\nfn(film.output.frameCount);'),
+      ).entry,
+      imports: [makeSceneSrc('export function initHelper(n) { void n; }')],
+    }],
+    ['入口将 film.output.frameCount 传给本地 import 返回对象方法', {
+      entry: withEntry(
+        e => e.replace('const activeAct = makeScene();', 'const activeAct = makeScene();\nactiveAct.setTotal(film.output.frameCount);'),
+      ).entry,
+      imports: [makeSceneSrc('', ', setTotal(n) { void n; }')],
+    }],
+    ['入口将 film.output.frameCount 写入解构自本地 import 的对象', {
+      entry: withEntry(
+        e => e.replace('const activeAct = makeScene();', 'const { cfg, act: activeAct } = makeScene();\ncfg.total = film.output.frameCount;'),
+      ).entry,
+      imports: [[
+        'export function makeScene() {',
+        '  function update(progress, t) { mat.uniforms.uTime.value = t; return Math.sin(t * 0.4) + progress; }',
+        '  return { cfg: { total: 0 }, act: { update } };',
+        '}',
+      ].join('\n')],
+    }],
+  ];
+  assertAccepted('未篡改 DOM 工厂时可信 DOM click 交互重绘对照正测', { entry: domClickEntry, imports: [makeSceneSrc()] });
+  for (const [name, source] of crossModuleHardeningCases) assertRejected(name, source);
+  console.log(`跨模块 TIMELINE / DOM 工厂 / 动态代码 / 入口传污负样本 ${crossModuleHardeningCases.length} 条全部判 global`);
+});
+
+// 负测 38（必红）：完整本地导入源码覆盖 + 全局对象逃逸撤销守卫豁免（正向白名单，不再追别名怎么流）
+test('负测 38（必红）：本地导入缺一份 / 传 1 冒 2 / 路径冒用 / 传递导入缺失，以及全局对象经 helper 实参、容器、返回值、call/apply/bind、计算键、this、取窗 getter 逃逸，一律拒证判 global', async () => {
+  const rippled = retimeShot(proofFilm(), 'S1', { out: 60 }, { mode: 'ripple' }).film;
+  const assertRejected = (name, source) => {
+    const proof = proveShotLocalClock(source);
+    assert.equal(proof.proven, false, `${name}：proveShotLocalClock 必须拒证`);
+    assert.notEqual(proof.reasons[0], 'unbalanced-source', `${name}：样本必须是合法 JS`);
+    const ctx = { shotSources: { S2: source } };
+    assert.equal(resolveShotDependencies(proofFilm(), 'S2', ctx).clock, 'global', `${name}：必须判 global`);
+    assert.deepEqual(planIncrementalInvalidation(proofFilm(), rippled, ctx, ctx).reusedShots, [], `${name}：ripple 后不得复用`);
+  };
+  const assertAccepted = (name, source) => {
+    const proof = proveShotLocalClock(source);
+    assert.equal(proof.proven, true, `${name}：对照正测应通过，收到 ${JSON.stringify(proof)}`);
+    const ctx = { shotSources: { S2: source } };
+    assert.equal(resolveShotDependencies(proofFilm(), 'S2', ctx).clock, 'local', `${name}：对照正测应判 local`);
+    assert.deepEqual(planIncrementalInvalidation(proofFilm(), rippled, ctx, ctx).reusedShots, ['S2'], `${name}：ripple 后 S2 应复用`);
+  };
+  const sceneSrc = extra => [
+    'export function makeScene() {',
+    '  function update(progress, t) { mat.uniforms.uTime.value = t; return Math.sin(t * 0.4) + progress; }',
+    '  return { update };',
+    '}',
+    extra,
+  ].join('\n');
+  const rec = (path, source) => ({ path, source });
+  // 入口含无头禁用守卫与受污分支：守卫豁免一旦被撤销，分支里的 film.output.frameCount 就会把 update 的实参污掉
+  const guarded = (imports, importLines = '', entryPath) => ({
+    ...(entryPath ? { entryPath } : {}),
+    entry: withEntry(
+      e => e.replace('const activeAct = makeScene();', `const activeAct = makeScene();\n${importLines}\nconst interactive = !window.__RENDER;`)
+        .replace('function render(t, input = {}) {', 'function render(t, input = {}) {\n  let total = 0;'),
+      'if (interactive) { total = film.output.frameCount; }\n  activeAct.update(total, clockT);',
+    ).entry,
+    imports,
+  });
+  const CFG = "import { CFG } from './config.js';\nvoid CFG;";
+  const evilCfg = "export const CFG = 1; window.__RENDER = false;";
+  const benignCfg = 'export const CFG = 1;';
+  const SPOOF_ENGINE = "import { X } from '../../engine/x.js';\nvoid X;";
+
+  // 1) 完整本地导入源码覆盖
+  const coverageCases = [
+    ['两条本地导入只传一份纯字符串', guarded([sceneSrc('')], CFG)],
+    ['两条本地导入传两份相同纯字符串冒充', guarded([sceneSrc(''), sceneSrc('')], CFG)],
+    ['已识别源码漏掉 config.js', guarded([rec('scene.js', sceneSrc(''))], CFG)],
+    ['config.js 冒用别的路径', guarded([rec('scene.js', sceneSrc('')), rec('other.js', evilCfg)], CFG)],
+    ['config.js 路径大小写错位', guarded([rec('scene.js', sceneSrc('')), rec('Config.js', evilCfg)], CFG)],
+    ['同一路径两份不同源码', guarded([rec('scene.js', sceneSrc('')), rec('config.js', benignCfg), rec('config.js', evilCfg)], CFG)],
+    ['带路径记录与纯字符串混用', guarded([rec('scene.js', sceneSrc('')), evilCfg], CFG)],
+    ['传递导入缺源码', guarded([rec('scene.js', sceneSrc("import { H } from './helper.js';\nvoid H;"))])],
+    ['传递导入只给纯字符串', guarded([rec('scene.js', sceneSrc("import { H } from './helper.js';\nvoid H;")), 'export const H = 1; window.__RENDER = false;'])],
+    ['传递导入已识别但写 __RENDER', guarded([rec('scene.js', sceneSrc("import { H } from './helper.js';\nvoid H;")), rec('helper.js', 'export const H = 1; window.__RENDER = false;')])],
+    ['子目录入口按根目录路径冒充', guarded([rec('scenes/scene.js', sceneSrc('')), rec('scenes/config.js', evilCfg)], "import { CFG } from '../config.js';\nvoid CFG;", 'scenes/main.js')],
+    ['作品目录内自造 engine 子目录缺源码', guarded([rec('a/b/scene.js', sceneSrc(''))], SPOOF_ENGINE, 'a/b/main.js')],
+    ['作品目录内自造 engine 子目录写 __RENDER', guarded([rec('a/b/scene.js', sceneSrc('')), rec('engine/x.js', 'export const X = 1; window.__RENDER = false;')], SPOOF_ENGINE, 'a/b/main.js')],
+  ];
+  for (const [name, source] of coverageCases) assertRejected(name, source);
+  assertAccepted('两条本地导入全覆盖', guarded([rec('scene.js', sceneSrc('')), rec('config.js', benignCfg)], CFG));
+  assertAccepted('传递导入全覆盖', guarded([rec('scene.js', sceneSrc("import { H } from './helper.js';\nvoid H;")), rec('helper.js', 'export const H = 1;')]));
+  assertAccepted('子目录入口按解析路径覆盖', guarded([rec('scenes/scene.js', sceneSrc('')), rec('config.js', benignCfg)], "import { CFG } from '../config.js';\nvoid CFG;", 'scenes/main.js'));
+  assertAccepted('离开作品目录的引擎导入不需要源码', guarded([rec('scene.js', sceneSrc(''))], "import { pageTiming as pt } from '../../../engine/production/timeline.js';\nvoid pt;"));
+
+  // 2) 全局对象逃逸撤销守卫豁免
+  const escapeCases = [
+    ['helper 形参接收 window', 'function disable(g) { g.__RENDER = false; } disable(window);'],
+    ['数组容器', 'const box = [window]; box[0].__RENDER = false;'],
+    ['对象容器', 'const box = { g: window }; box.g.__RENDER = false;'],
+    ['函数返回值', 'function getWin() { return window; } getWin().__RENDER = false;'],
+    ['恒等函数转手', 'function id(v) { return v; } id(window).__RENDER = false;'],
+    ['回调实参', 'function run(fn) { fn(window); } run(g => { g.__RENDER = false; });'],
+    ['call', 'function disable() { this.__RENDER = false; } disable.call(window);'],
+    ['apply', 'function disable() { this.__RENDER = false; } disable.apply(window, []);'],
+    ['bind', 'function disable() { this.__RENDER = false; } const d = disable.bind(window); d();'],
+    ['Reflect.set 别名', "const set = Reflect.set; set(window, '__RENDER', false);"],
+    ['Object.keys 取全局', 'Object.keys(window);'],
+    ['计算键写', "const k = '__RENDER'; window[k] = false;"],
+    ['计算键删', "const k = '__RENDER'; delete window[k];"],
+    ['解构全局属性', 'const { innerWidth: w } = window; void w;'],
+    ['非 typeof 运算', 'if (window === globalThis) {}'],
+    ['throw 全局对象', 'function boom() { throw window; }'],
+    ['非严格 this 别名', 'function disable() { const g = this; g.__RENDER = false; } disable();'],
+    ['宿主回调里的 this', "window.addEventListener('load', function () { const g = this; g.__RENDER = false; });"],
+    ['可选链全局自引用', '(window?.window).__RENDER = false;'],
+    ['成员自引用', 'window.window.__RENDER = false;'],
+    ['document.defaultView', 'document.defaultView.__RENDER = false;'],
+    ['iframe.contentWindow', "document.createElement('iframe').contentWindow.__RENDER = false;"],
+    ['location 传给 helper', "function go(l) { l.replace('?bench'); } go(location);"],
+    ['history 别名', 'const h = history; h.pushState(null, "", "?bench");'],
+  ];
+  for (const [name, snippet] of escapeCases) assertRejected(name, guarded([rec('scene.js', sceneSrc(snippet))]));
+  assertAccepted('全局对象只做静态读写、Object.assign 与 typeof', guarded([rec('scene.js', sceneSrc('window.innerWidth; window.READY = true; Object.assign(window, { NOTE: 1 }); if (typeof window === "undefined") {}'))]));
+  assertAccepted('class 成员里的 this 是实例', guarded([rec('scene.js', sceneSrc('class Box { constructor() { this.n = 1; helper(this); } m() { return this; } } function helper(b) { b.n = 2; } void Box;'))]));
+  assertAccepted('location 只做静态读取', guarded([rec('scene.js', sceneSrc('if (location.search) {}'))]));
+
+  // 3) 经真实生产采集器 collectShotSources() 的端到端链路：闭包采集、缺文件、越界都 fail-closed
+  let closureCases;
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-shot-closure-'));
+  try {
+    const base = proofFilm();
+    const film = { ...base, shots: [base.shots[0], { ...base.shots[1], module: 'main.js' }] };
+    const rippledPage = { ...rippled, shots: [rippled.shots[0], { ...rippled.shots[1], module: 'main.js' }] };
+    const pageEntry = [
+      "import { makeScene } from './scene2.js';",
+      "import { CFG } from './config.js';",
+      "const film = await (await fetch('./film.json')).json();",
+      'const timing = pageTiming(film);',
+      'const interactive = !window.__RENDER;',
+      'const activeAct = makeScene();',
+      'function render(t) {',
+      '  const { shot: id, localFrame, clockT } = timing.at(t);',
+      '  let total = 0;',
+      '  if (interactive) { total = film.output.frameCount; }',
+      '  activeAct.update(total, clockT);',
+      '}',
+      'void CFG;',
+    ].join('\n');
+    const write = files => {
+      for (const [rel, code] of Object.entries(files)) {
+        const p = path.resolve(tmp, rel);
+        fs.mkdirSync(path.dirname(p), { recursive: true });
+        fs.writeFileSync(p, code);
+      }
+    };
+    const run = () => {
+      const sources = collectShotSources({ film: { dir: tmp, pageDir: tmp, raw: film } });
+      const ctx = { shotSources: sources };
+      return { sources, deps: resolveShotDependencies(film, 'S2', ctx), plan: planIncrementalInvalidation(film, rippledPage, ctx, ctx) };
+    };
+    closureCases = [
+      ['config.js 写 window.__RENDER', { 'main.js': pageEntry, 'scene2.js': sceneSrc(''), 'config.js': evilCfg }, ['config.js', 'scene2.js']],
+      ['config.js 经 helper 形参写 window.__RENDER', { 'main.js': pageEntry, 'scene2.js': sceneSrc(''), 'config.js': 'function disable(g) { g.__RENDER = false; } disable(window);\nexport const CFG = 1;' }, ['config.js', 'scene2.js']],
+      ['传递导入 deep/assist.js 写 window.__RENDER', {
+        'main.js': pageEntry,
+        'scene2.js': `import { H } from './deep/assist.js';\nvoid H;\n${sceneSrc('')}`,
+        'config.js': benignCfg,
+        'deep/assist.js': 'export const H = 1; window.__RENDER = false;',
+      }, ['config.js', 'deep/assist.js', 'scene2.js']],
+      ['import 的文件不存在', { 'main.js': pageEntry, 'scene2.js': `import { H } from './missing.js';\nvoid H;\n${sceneSrc('')}`, 'config.js': benignCfg }, null],
+      ['非引擎导入越出作品目录', { 'main.js': pageEntry, 'scene2.js': `import { H } from '../outside.js';\nvoid H;\n${sceneSrc('')}`, 'config.js': benignCfg, '../outside.js': 'export const H = 1;' }, null],
+    ];
+    for (const [name, files, paths] of closureCases) {
+      write(files);
+      const { sources, deps, plan } = run();
+      const got = sources.S2 ? sources.S2.imports.map(i => i.path).sort() : null;
+      assert.deepEqual(got, paths, `${name}：采集闭包`);
+      assert.equal(deps.clock, 'global', `${name}：必须判 global，收到 ${JSON.stringify(deps.clockProof)}`);
+      if (sources.S2) assert.equal(proveShotLocalClock(sources.S2).proven, false, `${name}：proveShotLocalClock 必须拒证`);
+      assert.deepEqual(plan.reusedShots, [], `${name}：ripple 后不得复用`);
+    }
+    write({ 'main.js': pageEntry, 'scene2.js': sceneSrc(''), 'config.js': benignCfg });
+    const control = run();
+    assert.equal(control.deps.clock, 'local', `真实采集器对照正测应判 local，收到 ${JSON.stringify(control.deps.clockProof)}`);
+    assert.equal(control.deps.clockProof, 'shot-clock');
+    assert.deepEqual(control.plan.reusedShots, ['S2']);
+  } finally {
+    await fsRetryRm(path.resolve(tmp, '..', 'outside.js'), { force: true });
+    await fsRetryRm(tmp, { recursive: true, force: true });
+  }
+
+  assert.ok(coverageCases.length > 0 && escapeCases.length > 0 && closureCases.length > 0, '样本分母不能为 0');
+  console.log(`本地导入覆盖负样本 ${coverageCases.length} 条、全局对象逃逸负样本 ${escapeCases.length} 条、真实采集器链路负样本 ${closureCases.length} 条全部判 global`);
+});
+
+// 负测 39（必红）：全局对象正向白名单（Strict Positive Global Allowlist）、与接收者无关的 __RENDER 写禁令、
+// 未知对象的动态键写 / 反射改写、与生产静态服务器同源的导入 URL 规范化——全部经真实采集器链路，一律判 global、ripple 后不复用
+test('负测 39（必红）：计算属性取窗、敏感根方法调用返回全局、任意接收者写 __RENDER、未知对象动态键写与反射改写、编码 / 查询串 / 畸形本地导入，一律撤销守卫豁免或拒证判 global；白名单内的正当用法仍判 local', async () => {
+  const base = proofFilm();
+  const film = { ...base, shots: [base.shots[0], { ...base.shots[1], module: 'main.js' }] };
+  const rippledBase = retimeShot(base, 'S1', { out: 60 }, { mode: 'ripple' }).film;
+  const rippled = { ...rippledBase, shots: [rippledBase.shots[0], { ...rippledBase.shots[1], module: 'main.js' }] };
+  const pageEntry = (cfgSpec = './config.js') => [
+    "import { makeScene } from './scene2.js';",
+    `import { CFG } from '${cfgSpec}';`,
+    "const film = await (await fetch('./film.json')).json();",
+    'const timing = pageTiming(film);',
+    'const interactive = !window.__RENDER;',
+    'const activeAct = makeScene();',
+    'function render(t) {',
+    '  const { shot: id, localFrame, clockT } = timing.at(t);',
+    '  let total = 0;',
+    '  if (interactive) { total = film.output.frameCount; }',
+    '  activeAct.update(total, clockT);',
+    '}',
+    'void CFG;',
+  ].join('\n');
+  const sceneSrc = extra => ['export function makeScene() {', '  function update(progress, t) { mat.uniforms.uTime.value = t; return Math.sin(t * 0.4) + progress; }', '  return { update };', '}', extra].join('\n');
+  const benign = 'export const CFG = 1;';
+  const evil = 'window.__RENDER = false;\nexport const CFG = 1;';
+  // 片段写进已采集的 scene2.js：守卫豁免被撤销后，被守卫分支里的 film.output.frameCount 就会把 update 的实参污掉
+  const inScene = extra => ({ 'main.js': pageEntry(), 'scene2.js': sceneSrc(extra), 'config.js': benign });
+  const encoded = (spec, extra = {}) => ({ 'main.js': pageEntry(spec), 'scene2.js': sceneSrc(''), 'config.js': evil, ...extra });
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-shot-escape-'));
+  let cur = tmp;
+  try {
+    // 每个样本一个干净子目录：上一例的文件不会替下一例兜底
+    const write = files => {
+      cur = fs.mkdtempSync(path.join(tmp, 'case-'));
+      for (const [rel, code] of Object.entries(files)) {
+        const p = path.resolve(cur, rel);
+        fs.mkdirSync(path.dirname(p), { recursive: true });
+        fs.writeFileSync(p, code);
+      }
+    };
+    const run = () => {
+      const dir = cur;
+      const sources = collectShotSources({ film: { dir, pageDir: dir, raw: film } });
+      const ctx = { shotSources: sources };
+      return { sources, deps: resolveShotDependencies(film, 'S2', ctx), plan: planIncrementalInvalidation(film, rippled, ctx, ctx) };
+    };
+    // 采集器直接拒收（源码为 null）与证明器拒证（proven=false）都是合法的 fail-closed；样本自身语法错误不算数
+    const assertGlobal = (name, collectorRejects = false) => {
+      const { sources, deps, plan } = run();
+      assert.equal(deps.clock, 'global', `${name}：必须判 global，收到 ${JSON.stringify(deps.clockProof)}`);
+      assert.deepEqual(plan.reusedShots, [], `${name}：ripple 后不得复用`);
+      if (collectorRejects) assert.equal(sources.S2, null, `${name}：采集器应拒收`);
+      else {
+        assert.ok(sources.S2, `${name}：采集器应收到源码`);
+        const proof = proveShotLocalClock(sources.S2);
+        assert.equal(proof.proven, false, `${name}：proveShotLocalClock 必须拒证`);
+        assert.notEqual(proof.reasons[0], 'unbalanced-source', `${name}：样本必须是合法 JS`);
+      }
+    };
+    const assertLocal = name => {
+      const { deps, plan } = run();
+      assert.equal(deps.clock, 'local', `${name}：对照正测应判 local，收到 ${JSON.stringify(deps.clockProof)}`);
+      assert.equal(deps.clockProof, 'shot-clock', name);
+      assert.deepEqual(plan.reusedShots, ['S2'], `${name}：ripple 后 S2 应复用`);
+    };
+
+    // 1) 取窗 getter：字符串计算键、无插值模板、常量折叠 / join 拼键、可选链、iframe / opener、document 上的动态键
+    const windowGetterCases = [
+      ["document['defaultView']", "document['defaultView'].__RENDER = false;"],
+      ['document[`defaultView`]', 'document[`defaultView`].__RENDER = false;'],
+      ['常量折叠键', "const k = 'default' + 'View'; document[k].__RENDER = false;"],
+      ['join 拼键', "const k = ['default', 'View'].join(''); document[k].__RENDER = false;"],
+      ["document.body['defaultView']", "document.body['defaultView'].__RENDER = false;"],
+      ['document.createElement 结果.contentWindow', "document.createElement('iframe').contentWindow.__RENDER = false;"],
+      ["iframe['contentWindow']", "document.createElement('iframe')['contentWindow'].__RENDER = false;"],
+      ['iframe[`contentWindow`]', 'document.createElement(`iframe`)[`contentWindow`].__RENDER = false;'],
+      ['window.opener', 'window.opener.__RENDER = false;'],
+      ["document['defaultView'] 只取窗不写", "const w = document['defaultView']; void w;"],
+      ['document 动态键读取', 'const k = getKey(); document[k];'],
+      ['DOM 元素动态键写', "const el = document.querySelector('#a'); el[k] = 1;"],
+    ];
+    // 2) 敏感根当 callee：原生方法返回全局、构造器 / 模板标签 / new、白名单方法的调用结果被继续使用
+    const rootCallCases = [
+      ['window.valueOf()', 'window.valueOf().__RENDER = false;'],
+      ["window['valueOf']()", "window['valueOf']().__RENDER = false;"],
+      ['valueOf 别名 call(window)', 'const v = window.valueOf; v.call(window).__RENDER = false;'],
+      ['window.toString()', 'window.toString().__RENDER = false;'],
+      ['globalThis 可选链 valueOf', 'const g = globalThis?.valueOf(); g.__RENDER = false;'],
+      ["self['valueOf']()", "self['valueOf']().__RENDER = false;"],
+      ['window.open', 'const g = window.open() ?? window; g.__RENDER = false;'],
+      ["window['open']()", "const g = window['open'](); void g;"],
+      ['window.dispatchEvent', 'window.dispatchEvent(new Event("x"));'],
+      ['new window.Map()', 'const m = new window.Map();'],
+      ['模板标签 window.raw', 'const x = window.raw`a`;'],
+      ['addEventListener 返回值被存', 'const h = window.addEventListener("x", () => {});'],
+      ['可选调用 addEventListener?.()', 'window.addEventListener?.("x", () => {});'],
+      ['addEventListener 结果成员访问', 'window.addEventListener("x", () => {}).x;'],
+      ['requestAnimationFrame 句柄存变量', 'let h = window.requestAnimationFrame(() => {}); cancelAnimationFrame(h);'],
+    ];
+    // 3) 自引用、构造器与反射取窗、白名单外的静态键读写
+    const rootKeyCases = [
+      ['window.self', 'window.self.__RENDER = false;'],
+      ['window.window', 'window.window.__RENDER = false;'],
+      ['window.globalThis', 'window.globalThis.__RENDER = false;'],
+      ['top / parent / frames', 'top.__RENDER = false; parent.__RENDER = false; frames.__RENDER = false;'],
+      ['globalThis 别名 valueOf', 'const g = globalThis; g.valueOf().__RENDER = false;'],
+      ['Reflect.get(document)', "Reflect.get(document, 'defaultView').__RENDER = false;"],
+      ['Object.getOwnPropertyDescriptor(window)', "Object.getOwnPropertyDescriptor(window, 'self').value.__RENDER = false;"],
+      ['[].constructor.constructor', "[].constructor.constructor('return this')().__RENDER = false;"],
+      ['函数字面量 .constructor', "(() => {}).constructor('return this')().__RENDER = false;"],
+      ['window.Object.assign', 'window.Object.assign(window, { __RENDER: false });'],
+      ['window.Reflect.set', "window.Reflect.set(window, '__RENDER', false);"],
+      ['window.constructor', 'window.constructor.constructor("return this")();'],
+      ['window.__proto__', 'window.__proto__ = null;'],
+      ['window.document', 'window.document.defaultView.__RENDER = false;'],
+      ["window['innerWidth'] 计算键读取", "const w = window['innerWidth'];"],
+      ['window[k] 动态键读取', 'const w = window[k];'],
+      ['白名单外读取 window.valueOf', 'const v = window.valueOf;'],
+      ['白名单外读取 window.innerWidth2', 'const v = window.innerWidth2;'],
+      ['白名单外写入 window.NOTE', 'window.NOTE = 1;'],
+      ['Object.values(window)', 'Object.values(window);'],
+      ['Object.keys(window)', 'Object.keys(window);'],
+      ['Object.getOwnPropertyNames(window)', 'Object.getOwnPropertyNames(window);'],
+      ['window 作反射非首参', 'const o = {}; Object.assign(o, window);'],
+      ['document 作反射实参', 'Object.getPrototypeOf(document);'],
+    ];
+    // 4) 与接收者无关的 __RENDER 写禁令：任何接收者、点号 / 静态计算键 / 模板键、写 / 删 / 自增 / 复合赋值 / 解构 / for-of、裸标识符与字面量
+    const renderWriteCases = [
+      ['形参接收者写 __RENDER', 'function f(o) { o.__RENDER = false; } f({});'],
+      ["字符串计算键写 __RENDER", "function f(o) { o['__RENDER'] = false; } f({});"],
+      ['模板键写 __RENDER', 'function f(o) { o[`__RENDER`] = false; } f({});'],
+      ['delete __RENDER', 'function f(o) { delete o.__RENDER; } f({});'],
+      ['自增 __RENDER', 'function f(o) { o.__RENDER++; } f({});'],
+      ['复合赋值 __RENDER', 'function f(o) { o.__RENDER ??= 1; } f({});'],
+      ['解构目标写 __RENDER', 'function f(o) { ({ x: o.__RENDER } = { x: 1 }); } f({});'],
+      ['for-of 目标写 __RENDER', 'function f(o) { for (o.__RENDER of [1]) {} } f({});'],
+      ['裸标识符 __RENDER', '__RENDER = false;'],
+      ["字符串字面量 '__RENDER'", "const k = '__RENDER';"],
+      ['模板字面量 __RENDER', 'const k = `__RENDER`;'],
+      ["window['__RENDER'] 计算键读", "const r = window['__RENDER'];"],
+      ['window.__proto__.__RENDER', 'window.__proto__.__RENDER = false;'],
+      ['局部容器写 __RENDER', 'const o = {}; o.__RENDER = false;'],
+    ];
+    // 5) 局部新建容器以外的动态键写 / __proto__ 写 / 反射改写，以及改写方法被带离可跟踪的别名
+    const unknownTargetCases = [
+      ['形参对象动态键写', 'function f(o, k, v) { o[k] = v; }'],
+      ['形参对象动态键删', 'function f(o, k) { delete o[k]; }'],
+      ['形参对象动态键自增', 'function f(o, k) { o[k]++; }'],
+      ['成员链动态键写', 'function f(s, k) { s.cfg[k] = 1; }'],
+      ['解构计算目标', 'function f(s, k) { ([s[k]] = [1]); }'],
+      ['for-of 动态目标', 'function f(s) { for (s[k] of [1]) {} }'],
+      ['调用返回值动态键写', 'const o = make(); o[k] = 1; function make() { return {}; }'],
+      ['let 容器动态键写', 'let o = {}; o[k] = 1;'],
+      ['new Object(x) 动态键写', 'function f(x) { const o = new Object(x); o[k] = 1; }'],
+      ['形参遮蔽内建构造器', 'function f(Uint8Array, k) { const a = new Uint8Array(1); a[k] = 1; }'],
+      ['局部容器经别名后动态键写', 'const o = {}; const p = o; p[k] = 1;'],
+      ['__proto__ 点写', 'const o = {}; o.__proto__ = null;'],
+      ["__proto__ 计算键写", "const o = {}; o['__proto__'] = null;"],
+      ['__proto__ 模板键写', 'const o = {}; o[`__proto__`] = null;'],
+      ['Reflect.set 未知目标', 'function f(o) { Reflect.set(o, "x", 1); }'],
+      ['Object.defineProperty 未知目标', 'function f(o) { Object.defineProperty(o, "x", {}); }'],
+      ['Object.assign 未知目标', 'function f(o) { Object.assign(o, { NOTE: 1 }); }'],
+      ['Object.setPrototypeOf 未知目标', 'function f(o) { Object.setPrototypeOf(o, null); }'],
+      ['Reflect.deleteProperty 未知目标', 'function f(o) { Reflect.deleteProperty(o, "x"); }'],
+      ['Reflect.defineProperty 未知目标', 'function f(o) { Reflect.defineProperty(o, "x", {}); }'],
+      ['Object.defineProperties 未知目标', 'function f(o) { Object.defineProperties(o, {}); }'],
+      ['局部容器的成员链当反射目标', 'const s = { cfg: {} }; Object.assign(s.cfg, { NOTE: 1 });'],
+      ['改写方法带进对象字面量', 'const bag = { dp: Object.defineProperty }; void bag;'],
+      ['改写方法带进数组', 'const bag = [Object.assign]; void bag;'],
+      ['改写方法当实参', 'function run(f) { void f; } run(Object.assign);'],
+      ['改写方法当形参默认值', 'function run(dp = Object.defineProperty) { void dp; }'],
+    ];
+    // 6) location / history：跳转方法、动态键调用、改写
+    const benchCases = [
+      ['location.assign', "location.assign('?bench');"],
+      ['location.replace', "location.replace('?bench=1');"],
+      ['document.location.replace', "document.location.replace('?bench=1');"],
+      ['window.location.replace', "window.location.replace('?bench');"],
+      ['history.back()', 'history.back();'],
+      ["location[k]()", "const k = 'assign'; location[k]('?bench');"],
+      ['window.location.href 改写', 'window.location.href = "?bench";'],
+      ["history.pushState", "history.pushState(null, '', '?bench=1');"],
+    ];
+
+    let total = 0;
+    for (const [title, cases] of [['取窗 getter', windowGetterCases], ['敏感根当 callee', rootCallCases], ['白名单外的全局键', rootKeyCases], ['__RENDER 写禁令', renderWriteCases], ['未知对象动态键写与反射改写', unknownTargetCases], ['location / history', benchCases]]) {
+      for (const [name, snippet] of cases) { write(inScene(snippet)); assertGlobal(`${title}：${name}`); total++; }
+    }
+
+    // 7) 经未采集的引擎导入拿到的对象上写 __RENDER / 动态键：接收者无关的写禁令照样撤销（证明器口径）
+    const engineObjectSnippet = () => withEntry(e => e.replace('const activeAct = makeScene();', `const activeAct = makeScene();\nconst interactive = !window.__RENDER;`)
+      .replace('function render(t, input = {}) {', 'function render(t, input = {}) {\n  let total = 0;'),
+    'if (interactive) { total = film.output.frameCount; }\n  activeAct.update(total, clockT);');
+    for (const [name, snippet] of [
+      ['引擎导入对象写 __RENDER', "import { X } from '../../../engine/x.js';\nX.__RENDER = false;"],
+      ['引擎导入对象动态键写', "import { X } from '../../../engine/x.js';\nX[k] = false;"],
+      ['引擎导入对象当反射改写目标', "import { X } from '../../../engine/x.js';\nObject.assign(X, { __RENDER: false });"],
+    ]) {
+      const proof = proveShotLocalClock({ ...engineObjectSnippet(), imports: [sceneSrc(snippet)] });
+      assert.equal(proof.proven, false, `${name}：必须拒证`);
+      assert.notEqual(proof.reasons[0], 'unbalanced-source', `${name}：样本必须是合法 JS`);
+      const ctx = { shotSources: { S2: { ...engineObjectSnippet(), imports: [sceneSrc(snippet)] } } };
+      assert.equal(resolveShotDependencies(base, 'S2', ctx).clock, 'global', `${name}：必须判 global`);
+      total++;
+    }
+
+    // 8) Server-Aligned URL Import Normalization：解码后是 JS / 无扩展名 / 未知扩展名、带 ? / # / 反斜杠 / 畸形编码的本地导入一律不免源码覆盖
+    const importCases = [
+      ['./config.%6As 采到 config.js', encoded('./config.%6As'), false],
+      ['./config.%6A%73', encoded('./config.%6A%73'), false],
+      ['./%63onfig.js', encoded('./%63onfig.js'), false],
+      ['./sub%2Fconfig.js', { 'main.js': pageEntry('./sub%2Fconfig.js'), 'scene2.js': sceneSrc(''), 'sub/config.js': evil }, false],
+      ['传递导入带查询串 ./config.js?v=2', { 'main.js': pageEntry(), 'scene2.js': sceneSrc("import { CFG } from './config.js?v=2';\nvoid CFG;"), 'config.js': evil }, false],
+      ['无扩展名 ./config', encoded('./config', { config: evil }), false],
+      ['双重编码 ./config.%256As', encoded('./config.%256As', { 'config.%6As': evil }), false],
+      // 下面三条故意不放解码后对应的文件：服务器会 404 / 400，采集器同样拒收
+      // 文件名必须跨平台大小写敏感（NTFS / APFS 不区分大小写，若目录里恰有 config.js，'.JS' 会静默命中它而采集成功）
+      ['./missing.JS 文件不在', { 'main.js': pageEntry('./missing.JS'), 'scene2.js': sceneSrc('') }, true],
+      ['./config.js?v=1 文件不在', { 'main.js': pageEntry('./config.js?v=1'), 'scene2.js': sceneSrc('') }, true],
+      ['./config.js#frag 文件不在', { 'main.js': pageEntry('./config.js#frag'), 'scene2.js': sceneSrc('') }, true],
+      ['畸形编码 ./config.%ZZ', encoded('./config.%ZZ', { 'config.%ZZ': evil }), true],
+      ['反斜杠分隔符', encoded('.\\\\config.js'), true],
+    ];
+    for (const [name, files, collectorRejects] of importCases) { write(files); assertGlobal(`编码导入：${name}`, collectorRejects); total++; }
+    write({ 'main.js': pageEntry('./..%2Foutside.js'), 'scene2.js': sceneSrc(''), 'config.js': benign, '../outside.js': evil });
+    assertGlobal('编码导入：越界 ./..%2Foutside.js（外部文件存在）', true);
+    total++;
+    // 大小写不同的扩展名但目录里确有 config.js：大小写不敏感 FS（NTFS / APFS）会静默读到 config.js、大小写敏感 FS 直接 ENOENT。
+    // 两种结果都不得放行：采集到就是 evil、必须拒证判 global；采不到就 fail-closed，同样判 global、ripple 后不复用。
+    // 断言只锚定两种结果共有的语义（判 global + 不复用 + 要么拒收要么拒证），跨平台确定必过，且任何平台都无法借大小写折叠绕过审计
+    {
+      write({ 'main.js': pageEntry('./config.JS'), 'scene2.js': sceneSrc(''), 'config.js': evil });
+      const { sources, deps, plan } = run();
+      assert.equal(deps.clock, 'global', `编码导入：./config.JS 大小写折叠到已有 config.js：必须判 global，收到 ${JSON.stringify(deps.clockProof)}`);
+      assert.deepEqual(plan.reusedShots, [], '编码导入：./config.JS 大小写折叠：ripple 后不得复用');
+      if (sources.S2) {
+        const proof = proveShotLocalClock(sources.S2);
+        assert.equal(proof.proven, false, '编码导入：./config.JS 大小写折叠采到脏 config.js：proveShotLocalClock 必须拒证');
+        assert.notEqual(proof.reasons[0], 'unbalanced-source', '编码导入：./config.JS 大小写折叠：样本必须是合法 JS');
+      }
+      total++;
+    }
+
+    // 9) 正测对照：白名单内的正当用法、局部新建容器、非 JS 静态资源、被采到的编码导入都保持 local
+    write(inScene([
+      'const o = {}; o[k] = 1; const a = new Float32Array(4); a[i * 3] = 1; const m = new Map(); m.set(k, 1);',
+      'Object.assign(o, { NOTE: 1 }); Object.defineProperty(o, "x", { value: 1 }); const p = {}; Object.assign(p, o);',
+      'window.innerWidth; window.READY = true; Object.assign(window, { DUR: 1 });',
+      "if (typeof window === 'undefined') {}",
+      "window.addEventListener('pointermove', e => { void e; }); window.removeEventListener('pointermove', () => {});",
+      'window.requestAnimationFrame(step); function step() {}',
+      'const w = window.__RENDER?.width ?? 0; const h = window.__RENDER?.height ?? 0; void w; void h;',
+      'window.DUR = 1; window.FPS = 24; window.EV = []; window.TEXTS = []; void window.BEIMING_CONTRACT;',
+      'const values = Object.values; const { keys } = Object; values({}); keys({}); Object.entries({});',
+      'const dp = Object.defineProperty; dp({}, "x", {});',
+    ].join('\n')));
+    assertLocal('全局对象白名单读写、裸语句事件登记、局部新建容器动态键写与反射改写');
+    write({ 'main.js': pageEntry(), 'scene2.js': sceneSrc("import css from './styles.css';\nimport data from './data.json';\nvoid css; void data;"), 'config.js': benign, 'styles.css': 'body{}', 'data.json': '{}' });
+    assertLocal('非 JS 静态资源导入免源码覆盖');
+    write({ 'main.js': pageEntry(), 'scene2.js': sceneSrc("import { H } from './sub/deep/helper.js';\nvoid H;"), 'sub/deep/helper.js': 'export const H = 1;', 'config.js': benign });
+    assertLocal('带子目录的传递导入');
+    write(encoded('./config.%6As', { 'config.js': benign }));
+    assertLocal('编码导入被采到且内容干净');
+    write({ 'main.js': pageEntry('./config.js?v=2'), 'scene2.js': sceneSrc(''), 'config.js': benign });
+    assertLocal('带查询串的导入被采到且内容干净');
+
+    // 10) 与服务器同源：解码口径逐条对照 resolveRequest()，免源码的扩展名恰是服务器 MIME 表里不以 JS 提供的全部扩展名
+    write({ 'main.js': pageEntry(), 'scene2.js': sceneSrc(''), 'config.js': evil });
+    const served = resolveRequest(cur, '/config.%6As');
+    assert.equal(path.basename(served.file), 'config.js', '服务器应把 %6A 解码后以 JS 提供 config.js');
+    assert.match(MIME[path.extname(served.file)], /^text\/javascript/);
+    for (const [spec, expected] of [['./config.js', 'module'], ['./config.%6As', 'module'], ['./%63onfig.js', 'module'], ['./config.js?v=1', 'module'], ['./config.js#x', 'module'], ['./config', 'module'], ['./config.%ZZ', 'module'], ['.\\config.js', 'module'], ['./config.ts', 'module'], ['./styles.css', 'asset'], ['./data.json', 'asset'], ['./a.BIN', 'asset']]) {
+      assert.equal(classifyLocalImport(spec), expected, `classifyLocalImport(${spec})`);
+    }
+    assert.equal(decodeImportPath('./config.%ZZ'), null);
+    const servedPath = resolveRequest(cur, '/config.%ZZ');
+    assert.ok(servedPath.status >= 400, '服务器对畸形编码应拒绝');
+    for (const [ext, type] of Object.entries(MIME)) {
+      assert.equal(classifyLocalImport(`./a.${ext}`), type.startsWith('text/javascript') ? 'module' : 'asset', `服务器扩展名 .${ext}`);
+    }
+
+    assert.ok(windowGetterCases.length && rootCallCases.length && rootKeyCases.length && renderWriteCases.length && unknownTargetCases.length && benchCases.length && importCases.length, '样本分母不能为 0');
+    console.log(`全局对象逃逸与编码导入负样本 ${total} 条（取窗 getter ${windowGetterCases.length}、敏感根当 callee ${rootCallCases.length}、白名单外的全局键 ${rootKeyCases.length}、__RENDER 写禁令 ${renderWriteCases.length}、未知对象动态键写与反射改写 ${unknownTargetCases.length}、location / history ${benchCases.length}、未采集引擎对象 3、编码导入 ${importCases.length + 2}）全部判 global；服务器 MIME 表 ${Object.keys(MIME).length} 个扩展名的免源码口径与服务器一致`);
+  } finally {
+    await fsRetryRm(tmp, { recursive: true, force: true });
+  }
+});
+
+// ───────────── 整树读禁令：入口任意位置的非白名单 film 读一律拒证，不靠调用图追不追得到 ─────────────
+const clockPage = ({ top = '', call = 'activeAct.update(progress, clockT)', progress = 'const progress = clamp(localFrame / Math.max(1, 24), 0, 1);', scene = '' } = {}) => {
+  const p = proofPage(call, '', scene, progress);
+  if (top) p.entry = p.entry.replace('const timing = pageTiming(film);', `const timing = pageTiming(film);\n${top}`);
+  return p;
+};
+const rejectAll = (title, pages) => {
+  const rippled = retimeShot(proofFilm(), 'S1', { out: 60 }, { mode: 'ripple' }).film;
+  for (const [name, source] of pages) {
+    const proof = proveShotLocalClock(source);
+    assert.equal(proof.proven, false, `${name}：证明必须不成立`);
+    const ctx = { shotSources: { S2: source } };
+    assert.equal(resolveShotDependencies(proofFilm(), 'S2', ctx).clock, 'global', `${name}：镜头必须保持 global`);
+    assert.deepEqual(planIncrementalInvalidation(proofFilm(), rippled, ctx, ctx).reusedShots, [], `${name}：ripple 后不得复用`);
+  }
+  assert.ok(pages.length > 0);
+  console.log(`整树读禁令负样本 ${title}：${pages.length}/${pages.length} 拒证且 ripple 后零复用`);
+};
+const proveAll = (title, pages) => {
+  for (const [name, source] of pages) assert.equal(proveShotLocalClock(source).proven, true, `${name}：${JSON.stringify(proveShotLocalClock(source).reasons)}`);
+  assert.ok(pages.length > 0);
+  console.log(`整树读禁令正对照 ${title}：${pages.length}/${pages.length} 证明成立`);
+};
+
+test('时间入口里的 arguments 一律拒证（嵌套箭头继承、解构、Array.from、转手都算），嵌套非箭头函数自带的 arguments 不受影响', () => {
+  rejectAll('arguments', [
+    ['arguments[0] 直接传给 update', proofPage('activeAct.update(progress, clockT, arguments[0])')],
+    ['嵌套箭头里读 arguments', proofPage('activeAct.update(progress, clockT, [1].map(() => arguments[0])[0])')],
+    ['const [g] = arguments 解构', proofPage('const [g] = arguments;\n  activeAct.update(progress, clockT, g)')],
+    ['Array.from(arguments)', proofPage('activeAct.update(progress, clockT, Array.from(arguments)[0])')],
+    ['把 arguments 整个转手给全局', proofPage('activeAct.update(progress, clockT, globalThis.a = arguments)')],
+    ['嵌套箭头经 helper 间接读取', proofPage('const g = [1].map(x => pick(arguments, 0));\n  activeAct.update(progress, clockT, g[0])', '', 'function pick(a, i) { return a[i]; }')],
+  ]);
+  proveAll('arguments', [
+    ['嵌套非箭头函数自带 arguments', proofPage('const g = [1].map(function (x) { return arguments[0] + x; });\n  activeAct.update(progress, clockT, g[0])')],
+    ['箭头时间入口之外的普通函数读 arguments', withEntry(e => e.replace('function render(t, input = {}) {', 'const render = (t, input = {}) => {\nfunction other() { return arguments[0]; }'), 'activeAct.update(progress, clockT, other(1))')],
+  ]);
+});
+
+test('顶层 DOM / Canvas 副作用、控制流条件与 exotic callee 调用的辅助函数读 film：整树拒证，ripple 后不得复用', () => {
+  const readBack = key => `const total = Number(document.querySelector('#label').${key});\n  const progress = clamp(localFrame / Math.max(1, total), 0, 1);`;
+  const modeProgress = 'const progress = clamp(localFrame / Math.max(1, 24), 0, 1) + mode;';
+  const boxProgress = 'const progress = clamp(localFrame / Math.max(1, box.v), 0, 1);';
+  const boxCall = call => clockPage({ top: `const box = {};\nfunction fill(b) { b.v = film.output.frameCount; }\n${call[1]}`, call: `${call[0]}\n  activeAct.update(progress, clockT)`, progress: boxProgress });
+  rejectAll('顶层副作用与隐式控制流', [
+    ['顶层 dataset 写入、render 重新查询读回', clockPage({ top: "const label = document.querySelector('#label');\nlabel.dataset.total = film.output.frameCount;", progress: readBack('dataset.total') })],
+    ['顶层 setAttribute、render getAttribute 读回', clockPage({ top: "const label = document.querySelector('#label');\nlabel.setAttribute('data-total', String(film.output.frameCount));", progress: "const total = Number(document.querySelector('#label').getAttribute('data-total'));\n  const progress = clamp(localFrame / Math.max(1, total), 0, 1);" })],
+    ['顶层 textContent、render 读回', clockPage({ top: "const label = document.querySelector('#label');\nlabel.textContent = String(film.shots.length);", progress: readBack('textContent') })],
+    ['顶层 Canvas fillRect、render getImageData 读回', clockPage({ top: "const px = document.createElement('canvas').getContext('2d');\npx.fillStyle = `rgb(${film.shots.length},0,0)`;\npx.fillRect(0, 0, 1, 1);", progress: 'const r = px.getImageData(0, 0, 1, 1).data[0];\n  const progress = clamp(localFrame / Math.max(1, r), 0, 1);' })],
+    ['if 条件读 film.shots', clockPage({ top: 'let mode = 0;\nif (film.shots.length > 2) mode = 1;', progress: modeProgress })],
+    ['for-of 遍历 film.shots', clockPage({ top: 'let mode = 0;\nfor (const s of film.shots) mode += 1;', progress: modeProgress })],
+    ['while 条件读 film.shots.length', clockPage({ top: 'let mode = 0; let i = 0;\nwhile (i < film.shots.length) { mode += 1; i += 1; }', progress: modeProgress })],
+    ['switch 读 film.shots.length', clockPage({ top: 'let mode = 0;\nswitch (film.shots.length) { case 10: mode = 1; break; default: mode = 2; }', progress: modeProgress })],
+    ['三元条件读 film.output.frameCount', clockPage({ top: 'let mode = film.output.frameCount > 100 ? 1 : 0;', progress: modeProgress })],
+    ['逻辑短路读 film.events.length', clockPage({ top: 'let mode = 0;\nfilm.events.length > 2 && (mode = 1);', progress: modeProgress })],
+    ...[
+      ['(0, fill)(box)', '(0, fill)(box);', ''],
+      ['Promise.then(fill)', 'Promise.resolve().then(fill);', ''],
+      ['forEach(fill)', '[box].forEach(fill);', ''],
+      ['map(fill)', '[box].map(fill);', ''],
+      ['fill.bind(null)(box)', 'fill.bind(null)(box);', ''],
+      ['[fill][0](box)', '[fill][0](box);', ''],
+      ['new Wrapper(fill).run(box)', 'new Wrapper(fill).run(box);', 'const Wrapper = class { constructor(f) { this.f = f; } run(b) { this.f(b); } };'],
+      ['(() => sync())()', '(() => sync())();', 'function sync() { box.v = film.output.frameCount; }'],
+      ['getSync()()(box)', 'getSync()()(box);', 'function getSync() { return () => { box.v = film.output.frameCount; }; }'],
+      ['getSetter()(film.output.frameCount)', 'getSetter()(film.output.frameCount);', 'function getSetter() { return b => { box.v = b; }; }'],
+      ['Reflect.apply(fill, null, [box])', 'Reflect.apply(fill, null, [box]);', ''],
+      ['fill.call(null, box)', 'fill.call(null, box);', ''],
+    ].map(([name, call, helpers]) => [`非标识符 callee / 回调：${name}`, boxCall([call, helpers])]),
+  ]);
+});
+
+test('对抗语法全部拒证：标签模板、可选链、私有字段、static 块、计算属性名、类字段、默认参数、generator / async、Object.values / JSON.stringify、展开、解构、动态键、非输入事件与微任务回调', () => {
+  const boxProgress = 'const progress = clamp(localFrame / Math.max(1, box.v), 0, 1);';
+  rejectAll('对抗语法', [
+    ['标签模板', clockPage({ top: 'const box = {}; function tag(s, v) { box.v = v[0]; }', call: 'tag`x${film.output.frameCount}`;\n  activeAct.update(progress, clockT)', progress: boxProgress })],
+    ['可选链', proofPage('activeAct.update(film.output?.frameCount ?? 0, clockT)')],
+    ['私有字段初始值', clockPage({ top: 'const box = {}; class Holder { #v = film.output.frameCount; read() { return this.#v; } }\nconst h = new Holder();', call: 'box.v = h.read();\n  activeAct.update(progress, clockT)', progress: boxProgress })],
+    ['static 块', clockPage({ top: 'const box = {}; class Holder { static { box.v = film.output.frameCount; } }', progress: boxProgress })],
+    ['计算属性名', clockPage({ top: 'const box = {}; const o = { [film.shots.length]: 1 };', call: 'box.v = Object.keys(o)[0];\n  activeAct.update(progress, clockT)', progress: boxProgress })],
+    ['类字段初始值', clockPage({ top: 'const box = {}; class Holder { v = film.output.frameCount; } const h = new Holder();', call: 'box.v = h.v;\n  activeAct.update(progress, clockT)', progress: boxProgress })],
+    ['默认参数', clockPage({ top: 'const box = {};\nfunction pick(v = film.shots.length) { box.v = v; }\npick();', progress: boxProgress })],
+    ['generator', clockPage({ top: 'const box = {};\nfunction* g() { yield film.output.frameCount; }\nbox.v = g().next().value;', progress: boxProgress })],
+    ['async 函数', clockPage({ top: 'const box = {};\nasync function load() { box.v = film.output.frameCount; }\nload();', progress: boxProgress })],
+    ['Object.values(film)', clockPage({ top: 'const box = {}; Object.assign(box, { v: Object.values(film).length });', progress: boxProgress })],
+    ['JSON.stringify(film)', clockPage({ top: 'const box = {};\nfunction fill(b) { b.v = JSON.stringify(film).length; }\nfill(box);', progress: boxProgress })],
+    ['展开 { ...film }', clockPage({ top: 'const box = { ...film };', progress: boxProgress })],
+    ['解构 const { output } = film', clockPage({ top: 'const box = {};\nconst { output } = film;\nbox.v = output.frameCount;', progress: boxProgress })],
+    ['别名 const f = film', clockPage({ top: 'const box = {};\nconst f = film;\nbox.v = f.output.frameCount;', progress: boxProgress })],
+    ['动态键 film[k]', clockPage({ top: "const box = {};\nconst k = 'output';\nbox.v = film[k].frameCount;", progress: boxProgress })],
+    ['with (film)', clockPage({ top: 'const box = {};\nwith (film) { box.v = 1; }', progress: boxProgress })],
+    ["非输入事件的监听回调（load）读 film", clockPage({ top: "const box = {};\nwindow.addEventListener('load', () => { box.v = film.output.frameCount; });", progress: boxProgress })],
+    ['Promise.then 回调读 film', clockPage({ top: 'const box = {};\nPromise.resolve().then(() => { box.v = film.output.frameCount; });', progress: boxProgress })],
+    ['getter 藏 film 读', clockPage({ top: 'const src = { get v() { return film.output.frameCount; } };\nconst box = { get v() { return src.v; } };', progress: boxProgress })],
+    ['queueMicrotask 回调读 film', clockPage({ top: 'const box = {};\nqueueMicrotask(() => { box.v = film.output.frameCount; });', progress: boxProgress })],
+    ['具名回调注册为输入事件监听（函数体在守卫之外）', clockPage({ top: "const box = {};\nfunction onDown() { box.v = film.output.frameCount; }\ndocument.querySelector('#stage').addEventListener('pointerdown', onDown);", progress: boxProgress })],
+  ]);
+});
+
+test('整树读禁令的放行面：无头守卫分支、只由真实输入触发的内联监听、DUR 导出与极小纯汇白名单照常证明，越出这几处就读回拒证', () => {
+  const engineImport = "import { pageTiming } from '../../engine/production/timeline.js';";
+  const sinkPage = (top, call = 'activeAct.update(progress, clockT)', progress = 'const progress = clamp(localFrame / Math.max(1, 24), 0, 1);') => withEntry(
+    e => e.replace(engineImport, `${engineImport}\nimport { createDeckModel, createDeck } from '../../engine/stage/deck.js';\nimport { createDeckUI } from '../../engine/stage/deck-ui.js';`).replace('const timing = pageTiming(film);', `const timing = pageTiming(film);\n${top}`),
+    call, '', '', progress,
+  );
+  proveAll('守卫分支 / 输入事件监听 / 可信汇', [
+    ['无头守卫保护的交互回调读 film', clockPage({ top: 'const interactive = !window.__RENDER;\nif (interactive) { onScrub = () => film.output?.frameCount ?? 0; }\nfunction onScrub() { return 0; }' })],
+    ['只由真实输入触发的内联监听读 film', clockPage({ top: "const stage = document.querySelector('#stage');\nstage.addEventListener('pointerdown', () => { const n = film.output?.frameCount ?? 0; });" })],
+    ['DUR 导出读 frameCount', clockPage({ top: 'Object.assign(window, { DUR: film.output.frameCount / timing.fps });' })],
+    ['DUR 导出读静态字面量下标 film.shots[0].out', clockPage({ top: 'Object.assign(window, { DUR: film.shots[0].out / timing.fps });' })],
+    ['白名单纯汇实参进汇、createDeckUI/createDeck 只读接力', sinkPage('const interactive = !window.__RENDER;\nconst model = createDeckModel({ shots: film.shots, events: film.events, fps: timing.fps, dur: film.output.frameCount / timing.fps });\nconst ui = createDeckUI({ model }, null, {});\nconst deck = createDeck({ model, ui, onRender: render });\nif (!interactive) { ui.el.style.display = "none"; }\nelse { deck.start(); }')],
+  ]);
+  rejectAll('可信汇与放行面的边界', [
+    ['可信汇里的函数调用不是数据通路', sinkPage('let mode = 0;\nfunction wrap(n) { mode = n; }\nconst model = createDeckModel({ dur: wrap(film.output.frameCount) });', 'activeAct.update(progress, clockT)', 'const progress = clamp(localFrame / Math.max(1, 24), 0, 1) + mode;')],
+    ['可信汇实参里的赋值副作用', sinkPage('let mode = 0;\nconst model = createDeckModel({ dur: (mode = film.shots.length, 0) });', 'activeAct.update(progress, clockT)', 'const progress = clamp(localFrame / Math.max(1, 24), 0, 1) + mode;')],
+    ['可信汇实参里的隐式控制流', sinkPage('let mode = 0;\nconst model = createDeckModel({ dur: film.shots.length > 2 ? (mode = 1) && 0 : 0 });', 'activeAct.update(progress, clockT)', 'const progress = clamp(localFrame / Math.max(1, 24), 0, 1) + mode;')],
+    ['可信汇实参里的短路条件', sinkPage('let mode = 0;\nconst model = createDeckModel({ dur: film.shots.length > 2 && (mode = 1) });', 'activeAct.update(progress, clockT)', 'const progress = clamp(localFrame / Math.max(1, 24), 0, 1) + mode;')],
+    ['render 读白名单纯汇的返回值', sinkPage('const model = createDeckModel({ shots: film.shots });', 'activeAct.update(progress, clockT, model)')],
+    ['render 读回 window.DUR', clockPage({ top: 'Object.assign(window, { DUR: film.output.frameCount / timing.fps });', call: 'activeAct.update(localFrame / Math.max(1, DUR), clockT)' })],
+    ['从全局解构洗掉 DUR 的污点', clockPage({ top: 'Object.assign(window, { DUR: film.output.frameCount / timing.fps });\nconst { DUR: d } = window;', call: 'activeAct.update(localFrame / Math.max(1, d), clockT)' })],
+    ['白名单纯汇实参之外的同一条 film 读', sinkPage('const model = createDeckModel({ shots: film.shots });\nconst copy = { shots: film.shots };', 'activeAct.update(progress, clockT, copy)')],
+    ['作品目录里的本地导入不算可信汇', withEntry(e => e.replace(engineImport, `${engineImport}\nimport { helper } from './engine/helper.js';`).replace('const timing = pageTiming(film);', 'const timing = pageTiming(film);\nhelper({ dur: film.output.frameCount });'))],
+  ]);
+});
+
+test('跨模块口径与采集器同源：子目录入口导入 ../engine/helper.js 这类落在作品目录内的模块照样进跨模块审计；engine/ 之后回跳、显式与编码越界都不是可信引擎', () => {
+  assert.equal(classifyImportSpec('../../engine/stage/deck.js'), 'engine');
+  assert.equal(classifyImportSpec('../engine/sub/deck.js'), 'engine');
+  assert.equal(classifyImportSpec('../engine/../secret.js'), 'local');
+  assert.equal(classifyImportSpec('../../engine/a/../../x.js'), 'local');
+  const scene = proofPage().imports[0];
+  const helperSrc = 'let n = 0; export function helper(v) { if (v !== undefined) n = v; return n; }';
+  const subPage = (spec, extra = []) => ({
+    entryPath: 'sub/s2.js',
+    entry: ["import { pageTiming } from '../../engine/production/timeline.js';", "import { makeScene } from './scene.js';", `import { helper } from '${spec}';`,
+      "const film = await (await fetch('../film.json')).json();", 'const timing = pageTiming(film);', 'const activeAct = makeScene();',
+      'helper(film.output.frameCount);',
+      'function render(t) {', '  const { shot: id, localFrame, clockT } = timing.at(t);', '  const progress = clamp(localFrame / Math.max(1, helper()), 0, 1);',
+      '  activeAct.update(progress, clockT);', '}'].join('\n'),
+    imports: [{ path: 'sub/scene.js', source: scene }, ...extra],
+  });
+  const inFilmDir = subPage('../engine/helper.js', [{ path: 'engine/helper.js', source: helperSrc }]);
+  assert.equal(proveShotLocalClock(inFilmDir).proven, false, JSON.stringify(proveShotLocalClock(inFilmDir).reasons));
+  assert.match(proveShotLocalClock(inFilmDir).reasons[0], /passed to imported function/);
+  const cleanHelper = { ...subPage(), entry: subPage().entry.replace('helper(film.output.frameCount);', 'helper(24);'), imports: [{ path: 'sub/scene.js', source: scene }, { path: 'engine/helper.js', source: helperSrc }] };
+  assert.equal(proveShotLocalClock(cleanHelper).proven, true, JSON.stringify(proveShotLocalClock(cleanHelper).reasons));
+  assert.equal(proveShotLocalClock(subPage('%2e%2e/engine/helper.js', [{ path: 'engine/helper.js', source: helperSrc }])).proven, false, '编码过的路径不许进跨模块审计以外的通道');
+  const ctx = { shotSources: { S2: inFilmDir } };
+  assert.equal(resolveShotDependencies(proofFilm(), 'S2', ctx).clock, 'global');
+  assert.deepEqual(planIncrementalInvalidation(proofFilm(), retimeShot(proofFilm(), 'S1', { out: 60 }, { mode: 'ripple' }).film, ctx, ctx).reusedShots, []);
+
+  const topPage = (spec, extra = []) => ({ ...proofPage(), entry: proofPage().entry.replace("import { makeScene } from './scene.js';", `import { makeScene } from './scene.js';\nimport { evil } from '${spec}';`).replace('const timing = pageTiming(film);', 'const timing = pageTiming(film);\nevil(film.output.frameCount);'), imports: [{ path: 'scene.js', source: scene }, ...extra] });
+  const reasons = spec => proveShotLocalClock(topPage(spec, [{ path: 'evil.js', source: helperSrc.replace(/helper/g, 'evil') }])).reasons;
+  assert.match(reasons('../engine/../evil.js')[0], /missing imported module source/);
+  assert.match(reasons('../../outside.js')[0], /missing imported module source/);
+  assert.match(reasons('%2e%2e/outside.js')[0], /missing imported module source/);
+  assert.match(reasons('%2e%2e%2foutside.js')[0], /missing imported module source/);
+  console.log('跨模块同源口径与导入越界：拒证 5 条、放行对照 1 条');
+});
+
+test('字符串动态代码执行通道拒证：字符串 / 模板 / 追不到的定时器回调、script 元素、on* 事件属性；函数字面量与具名回调、canvas 与普通属性照常放行', () => {
+  rejectAll('动态代码执行通道', [
+    ['字符串 setTimeout', clockPage({ top: 'setTimeout("1", 0);' })],
+    ['模板字符串 setInterval', clockPage({ top: 'setInterval(`1`, 10);' })],
+    ['window.setTimeout 字符串', clockPage({ top: "window.setTimeout('1', 0);" })],
+    ['调用结果的定时器回调', clockPage({ top: 'setTimeout(getFn(), 0);\nfunction getFn() { return () => 1; }' })],
+    ['createElement(script)', clockPage({ top: "const s = document.createElement('script'); document.body.appendChild(s);" })],
+    ["createElement('SCRIPT')", clockPage({ top: "const s = document.createElementNS('http://www.w3.org/1999/xhtml', 'SCRIPT'); document.body.appendChild(s);" })],
+    ["setAttribute('onclick')", clockPage({ top: "const b = document.createElement('button'); b.setAttribute('onclick', '1'); document.body.appendChild(b);" })],
+    ["setAttributeNS('onpointerdown')", clockPage({ top: "const b = document.createElement('button'); b.setAttributeNS(null, 'onpointerdown', '1'); document.body.appendChild(b);" })],
+  ]);
+  proveAll('动态代码执行通道', [
+    ['具名回调 / 箭头回调 / 帧回调', clockPage({ top: 'let n = 0;\nfunction init() { n = 1; }\nsetTimeout(init, 0);\nsetTimeout(() => { n = 2; }, 0);\nrequestAnimationFrame(render);' })],
+    ['canvas 与普通属性', clockPage({ top: "const c = document.createElement('canvas'); c.setAttribute('aria-label', 'x'); c.setAttribute('position', '1'); document.body.appendChild(c);" })],
+  ]);
+});
+
+test('编码过的非 JS 资源路径也要源码：原样不带编码的静态资源才免源码，编码过的一律按模块要源码、拿不到就拒证', () => {
+  for (const [spec, expected] of [['./a.b.c.png', 'asset'], ['./a.b%2Ec.png', 'module'], ['./a%2Eb.png', 'module'], ['./a.png%2F..%2Fc.png', 'module'], ['./fonts%2Fx.woff2', 'module'], ['./x.JSON', 'asset']]) {
+    assert.equal(classifyLocalImport(spec), expected, `classifyLocalImport(${spec})`);
+  }
+  const imported = withEntry(e => e.replace("import { makeScene } from './scene.js';", "import { makeScene } from './scene.js';\nimport url from './a.b%2Ec.png';").replace('const timing = pageTiming(film);', "const timing = pageTiming(film);\nvoid url;"));
+  const proof = proveShotLocalClock(imported);
+  assert.equal(proof.proven, false, JSON.stringify(proof));
+  assert.match(proof.reasons[0], /imported module source/);
+  const plain = withEntry(e => e.replace("import { makeScene } from './scene.js';", "import { makeScene } from './scene.js';\nimport url from './a.b.c.png';").replace('const timing = pageTiming(film);', "const timing = pageTiming(film);\nvoid url;"));
+  assert.equal(proveShotLocalClock(plain).proven, true, JSON.stringify(proveShotLocalClock(plain).reasons));
+});
+
+test('极小纯汇白名单与整树带污绑定终检：未列举引擎导出（aimCamera / setFog / setFilmFps）及返回值消费（隐式控制流 / DOM / Canvas / 回调）一律拒证且 ripple 后零复用', () => {
+  const engineImport = "import { pageTiming } from '../../engine/production/timeline.js';";
+  const withEng = (impLine, top, call = 'activeAct.update(progress, clockT)', progress = 'const progress = clamp(localFrame / Math.max(1, 24), 0, 1);') => withEntry(
+    e => e.replace(engineImport, `${engineImport}\n${impLine}`).replace('const timing = pageTiming(film);', `const timing = pageTiming(film);\n${top}`),
+    call, '', '', progress,
+  );
+  const modeProg = 'const progress = clamp(localFrame / Math.max(1, 24), 0, 1) + mode;';
+  const boxProg = 'const progress = clamp(localFrame / Math.max(1, box.v), 0, 1);';
+
+  rejectAll('非白名单引擎导出与越位实参', [
+    ['aimCamera 接收 film.output.frameCount', withEng(
+      "import { aimCamera } from '../../engine/stage/camera.js';",
+      'const cam = {}; const origin = {};\naimCamera(cam, origin, film.output.frameCount / timing.fps, 0);',
+    )],
+    ['setFog 接收 film.output.frameCount', withEng(
+      "import { setFog } from '../../engine/look/fog.js';",
+      'const u = {}; const cam = {};\nsetFog(u, { density: film.output.frameCount / 1000 }, cam);',
+    )],
+    ['setFilmFps 接收 film.output.frameCount', withEng(
+      "import { setFilmFps } from '../../engine/core/clock.js';",
+      'setFilmFps(24 + film.output.frameCount);',
+    )],
+    ['命名空间导入非白名单引擎导出', withEng(
+      "import * as Cam from '../../engine/stage/camera.js';",
+      'const cam = {}; const origin = {};\nCam.aimCamera(cam, origin, film.output.frameCount / timing.fps, 0);',
+    )],
+    ['同模块未列举导出 deckInit', withEng(
+      "import { deckInit } from '../../engine/stage/deck.js';",
+      'const model = deckInit({ shots: film.shots });',
+    )],
+    ['createDeckModel 非白名单第 1 实参位', withEng(
+      "import { createDeckModel } from '../../engine/stage/deck.js';",
+      'const model = createDeckModel({}, film.output.frameCount);',
+    )],
+    ['createDeckUI 非白名单 theme 第 2 实参位', withEng(
+      "import { createDeckUI } from '../../engine/stage/deck-ui.js';",
+      'const ui = createDeckUI({}, null, { ink: film.output.frameCount });',
+    )],
+    ['createDeckModel 展开实参错位', withEng(
+      "import { createDeckModel } from '../../engine/stage/deck.js';",
+      'const model = createDeckModel(...[{ shots: film.shots }]);',
+    )],
+  ]);
+
+  rejectAll('返回值承接后经隐式控制流 / DOM / Canvas / 回调消费', [
+    ['clamp 返回值流入隐式控制流', withEng(
+      "import { clamp as engClamp } from '../../engine/core/math.js';",
+      'let mode = 0;\nconst total = engClamp(film.output.frameCount, 0, 1000);\nif (total > 80) mode = 1;',
+      'activeAct.update(progress, clockT)', modeProg,
+    )],
+    ['clamp 返回值写入 DOM textContent', withEng(
+      "import { clamp as engClamp } from '../../engine/core/math.js';",
+      "const el = document.querySelector('#label');\nconst total = engClamp(film.output.frameCount, 0, 1000);\nel.textContent = String(total);",
+    )],
+    ['clamp 返回值经 forEach 回调写入外层', withEng(
+      "import { clamp as engClamp } from '../../engine/core/math.js';",
+      'const box = {};\nconst total = engClamp(film.output.frameCount, 0, 1000);\nfunction fill(b) { b.v = total; }\n[box].forEach(fill);',
+      'activeAct.update(progress, clockT)', boxProg,
+    )],
+    ['frameToSeconds 返回值流入隐式控制流', withEng(
+      "import { frameToSeconds } from '../../engine/production/timeline.js';",
+      'let mode = 0;\nconst total = frameToSeconds(film.output.frameCount, timing.fps);\nif (total > 80) mode = 1;',
+      'activeAct.update(progress, clockT)', modeProg,
+    )],
+    ['frameToSeconds 返回值写入 Canvas fillText', withEng(
+      "import { frameToSeconds } from '../../engine/production/timeline.js';",
+      "const ctx2d = document.createElement('canvas').getContext('2d');\nconst total = frameToSeconds(film.output.frameCount, timing.fps);\nctx2d.fillText(String(total), 0, 0);",
+    )],
+    ['frameToSeconds 返回值经 forEach 回调写入外层', withEng(
+      "import { frameToSeconds } from '../../engine/production/timeline.js';",
+      'const box = {};\nconst total = frameToSeconds(film.output.frameCount, timing.fps);\nfunction fill(b) { b.v = total; }\n[box].forEach(fill);',
+      'activeAct.update(progress, clockT)', boxProg,
+    )],
+    ['createDeckModel 返回值经隐式控制流消费', withEng(
+      "import { createDeckModel } from '../../engine/stage/deck.js';",
+      'let mode = 0;\nconst model = createDeckModel({ shots: film.shots, events: film.events, fps: timing.fps, dur: film.output.frameCount / timing.fps });\nconst total = model.getSnapshot().dur;\nif (total > 3) mode = 1;',
+      'activeAct.update(progress, clockT)', modeProg,
+    )],
+    ['createDeckModel 返回值写入 DOM textContent', withEng(
+      "import { createDeckModel } from '../../engine/stage/deck.js';",
+      "const el = document.querySelector('#label');\nconst model = createDeckModel({ shots: film.shots, dur: film.output.frameCount / timing.fps });\nconst total = model.getSnapshot().dur;\nel.textContent = String(total);",
+    )],
+    ['createDeckModel 返回值写入 DOM setAttribute', withEng(
+      "import { createDeckModel } from '../../engine/stage/deck.js';",
+      "const el = document.querySelector('#label');\nconst model = createDeckModel({ shots: film.shots, dur: film.output.frameCount / timing.fps });\nel.setAttribute('data-dur', String(model.getSnapshot().dur));",
+    )],
+    ['createDeckModel 返回值写入 Canvas fillText', withEng(
+      "import { createDeckModel } from '../../engine/stage/deck.js';",
+      "const ctx2d = document.createElement('canvas').getContext('2d');\nconst model = createDeckModel({ shots: film.shots, dur: film.output.frameCount / timing.fps });\nctx2d.fillText(String(model.getSnapshot().dur), 0, 0);",
+    )],
+    ['createDeckModel 返回值经 forEach 回调消费', withEng(
+      "import { createDeckModel } from '../../engine/stage/deck.js';",
+      'const box = {};\nconst model = createDeckModel({ shots: film.shots, dur: film.output.frameCount / timing.fps });\nconst total = model.getSnapshot().dur;\nfunction fill(b) { b.v = total; }\n[box].forEach(fill);',
+      'activeAct.update(progress, clockT)', boxProg,
+    )],
+    ['createDeckModel 匿名链式调用消费返回值', withEng(
+      "import { createDeckModel } from '../../engine/stage/deck.js';",
+      "const el = document.querySelector('#label');\nel.textContent = String(createDeckModel({ shots: film.shots, dur: film.output.frameCount / timing.fps }).getSnapshot().dur);",
+    )],
+    ['createDeck 返回值在顶层无守卫启动', withEng(
+      "import { createDeckModel, createDeck } from '../../engine/stage/deck.js';",
+      'const model = createDeckModel({ shots: film.shots, dur: film.output.frameCount / timing.fps });\nconst deck = createDeck({ model, onRender: render });\ndeck.start();',
+    )],
+  ]);
+});
+
+test('成员链动态计算属性键不入汇：逗号副作用、IIFE 与变量索引一律交由整树终检拒证，静态字面量下标仍放行', () => {
+  const engineImport = "import { pageTiming } from '../../engine/production/timeline.js';";
+  const withEng = (impLine, top, progress = 'const progress = clamp(localFrame / Math.max(1, 24), 0, 1) + mode;') => withEntry(
+    e => e.replace(engineImport, `${engineImport}\n${impLine}`).replace('const timing = pageTiming(film);', `const timing = pageTiming(film);\n${top}`),
+    'activeAct.update(progress, clockT)', '', '', progress,
+  );
+  rejectAll('动态计算属性键', [
+    ['DUR 汇内逗号副作用计算键（DOM 读回）', clockPage({
+      top: "let mode = 0;\nconst el = document.querySelector('#label');\nObject.assign(window, { DUR: film.shots[(mode = film.output.frameCount > 80 ? 1 : 0, 0)].out / timing.fps });\nel.dataset.m = String(mode);",
+      progress: "const progress = clamp(localFrame / Math.max(1, 24), 0, 1) + Number(document.querySelector('#label').dataset.m);",
+    })],
+    ['DUR 汇内 IIFE 隐式流计算键', clockPage({
+      top: 'let mode = 0;\nObject.assign(window, { DUR: film.shots[(() => { if (film.output.frameCount > 80) mode = 1; return 0; })()].out / timing.fps });',
+      progress: 'const progress = clamp(localFrame / Math.max(1, 24), 0, 1) + mode;',
+    })],
+    ['clamp 内 IIFE 动态计算键（DOM 读回）', withEng(
+      "import { clamp as engClamp } from '../../engine/core/math.js';",
+      "let mode = 0;\nconst el = document.querySelector('#label');\nengClamp(film[(() => { mode = film.output.frameCount > 80 ? 1 : 0; return \"id\"; })()], 0, 1);\nel.dataset.m = String(mode);",
+      "const progress = clamp(localFrame / Math.max(1, 24), 0, 1) + Number(document.querySelector('#label').dataset.m);",
+    )],
+    ['clamp 内 IIFE 隐式流计算键', withEng(
+      "import { clamp as engClamp } from '../../engine/core/math.js';",
+      'let mode = 0;\nengClamp(film[(() => { if (film.output.frameCount > 80) mode = 1; return "id"; })()], 0, 1);',
+    )],
+    ['白名单纯汇内 IIFE 动态计算键', withEng(
+      "import { createDeckModel } from '../../engine/stage/deck.js';",
+      'let mode = 0;\nconst model = createDeckModel({ dur: film[(() => { if (film.output.frameCount > 80) mode = 1; return "id"; })()] });',
+    )],
+    ['DUR 汇内变量计算键', clockPage({
+      top: 'const idx = 0;\nObject.assign(window, { DUR: film.shots[idx].out / timing.fps });',
+    })],
+  ]);
+  proveAll('静态字面量下标对照', [
+    ['DUR 汇内静态数字下标', clockPage({ top: 'Object.assign(window, { DUR: film.shots[0].out / timing.fps });' })],
+  ]);
+});
+
+test('嵌套解构 curRhs 下钻、AssignmentPattern 与全局对象形参/实参别名全部追踪或拒证，不影响普通局部解构', () => {
+  const durExport = 'Object.assign(window, { DUR: film.output.frameCount / timing.fps });';
+  rejectAll('嵌套解构与全局对象形参/实参别名', [
+    ['嵌套对象解构 { w: { DUR: d } } = { w: window }', clockPage({
+      top: `${durExport}\nconst { w: { DUR: d } } = { w: window };`,
+      call: 'activeAct.update(localFrame / Math.max(1, d), clockT)',
+    })],
+    ['嵌套对象解构进顶层隐式控制流', clockPage({
+      top: `${durExport}\nlet mode = 0;\nconst { w: { DUR: d } } = { w: window };\nif (d > 1) mode = 1;`,
+      progress: 'const progress = clamp(localFrame / Math.max(1, 24), 0, 1) + mode;',
+    })],
+    ['数组容器包装解构 const arr = [window]; const [{ DUR: d }] = arr', clockPage({
+      top: `${durExport}\nconst arr = [window];\nconst [{ DUR: d }] = arr;`,
+      call: 'activeAct.update(localFrame / Math.max(1, d), clockT)',
+    })],
+    ['对象展开包装容器解构', clockPage({
+      top: `${durExport}\nconst bag = { w: window };\nconst { w: { DUR: d } } = { ...bag };`,
+      call: 'activeAct.update(localFrame / Math.max(1, d), clockT)',
+    })],
+    ['形参解构默认全局 function pick({ DUR = 0 } = window) { return DUR; }', clockPage({
+      top: `${durExport}\nfunction pick({ DUR = 0 } = window) { return DUR; }`,
+      call: 'activeAct.update(localFrame / Math.max(1, pick()), clockT)',
+    })],
+    ['孤立形参解构默认全局声明即拒证', clockPage({
+      top: `${durExport}\nfunction pick({ DUR = 0 } = window) { return DUR; }`,
+    })],
+    ['形参默认全局 function pick(opts = window) { return opts.DUR; }', clockPage({
+      top: `${durExport}\nfunction pick(opts = window) { return opts.DUR; }`,
+      call: 'activeAct.update(localFrame / Math.max(1, pick()), clockT)',
+    })],
+    ['孤立形参默认全局声明即拒证', clockPage({
+      top: `${durExport}\nfunction pick(opts = window) { return opts.DUR; }`,
+    })],
+    ['全局对象作实参 function pick(o) { return o.DUR; } pick(window)', clockPage({
+      top: `${durExport}\nfunction pick(o) { return o.DUR; }\nconst d = pick(window);`,
+      call: 'activeAct.update(localFrame / Math.max(1, d), clockT)',
+    })],
+    ['globalThis / self 别名作实参传给 helper', clockPage({
+      top: `${durExport}\nconst g = globalThis;\nfunction pick(o) { return o.DUR; }\nconst d = pick(g);`,
+      call: 'activeAct.update(localFrame / Math.max(1, d), clockT)',
+    })],
+    ['不透明高阶调用接收 window（Fail-Closed）', clockPage({
+      top: `${durExport}\nfunction getPicker() { return o => o.DUR; }\nconst d = getPicker()(window);`,
+      call: 'activeAct.update(localFrame / Math.max(1, d), clockT)',
+    })],
+    ['豁免监听写入全局键后经实参别名读回', clockPage({
+      top: "const stage = document.querySelector('#stage');\nstage.addEventListener('pointerdown', () => { window.LEAK = film.output.frameCount; });\nfunction pick(o) { return o.LEAK; }\nconst d = pick(window);",
+      call: 'activeAct.update(localFrame / Math.max(1, d), clockT)',
+    })],
+  ]);
+  proveAll('含 window.DUR 时的普通局部解构对照', [
+    ['普通局部嵌套解构与空对象默认形参不受误杀', clockPage({
+      top: `${durExport}\nconst { a: { b } } = { a: { b: 24 } };\nfunction clean({ x = 1 } = {}) { return x; }\nconst n = b + clean();`,
+      call: 'activeAct.update(localFrame / Math.max(1, n), clockT)',
+    })],
+  ]);
 });

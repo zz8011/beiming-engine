@@ -511,6 +511,7 @@
     "engine/production/route-registry.mjs",
     "engine/production/routes.js",
     "engine/production/runs.js",
+    "engine/production/shot-clock-audit.mjs",
     "engine/production/state.js",
     "engine/production/timeline.js",
     "engine/production/vocab.js",
@@ -982,12 +983,12 @@
     "site:qa": "node tools/site-qa.mjs"
   },
   "dependencies": {
+    "acorn": "8.19.0",
     "beiming-engine": "^2.0.0",
     "three": "0.187.0"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
-    "acorn": "8.19.0",
     "eslint": "10.15.0",
     "globals": "17.14.0",
     "uWebSockets.js": "https://codeload.github.com/uNetworking/uWebSockets.js/tar.gz/e0f56ebb4b349017f006e14d1cd29052f2a7121d"
