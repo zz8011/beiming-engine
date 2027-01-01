@@ -13,12 +13,14 @@ const ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 function installBackgrounds() {
   const qa = window.__BMQA, mirrors = new WeakMap(), byCanvas = new WeakMap(), privateCanvases = new WeakSet();
   const PATH_OP = /^(moveTo|lineTo|bezierCurveTo|quadraticCurveTo|arc|arcTo|ellipse|rect|roundRect|closePath)$/, TX_OP = /^(translate|rotate|scale|transform|setTransform|resetTransform)$/;
-  const reset = m => { m.live = m.text = m.pathReset = false; m.stack.length = m.path.length = 0; m.pathTx = null; m.depth = 0; m.clipDepth = Infinity; };
+  const reset = m => { m.live = m.text = m.pathReset = false; m.stack.length = m.path.length = 0; m.tx = null; m.depth = 0; m.clipDepth = Infinity; };
+  // 只在可能改 CTM 的调用之后重新取快照；getTransform() 每次返回新的 DOMMatrix，调用方复用并改写自己的实例不影响快照。
+  const copyArg = v => !v || typeof v !== 'object' ? v : Array.isArray(v) ? v.map(copyArg) : { x: v.x, y: v.y };
   const state = ctx => {
     if (privateCanvases.has(ctx.canvas)) return null;
     let m = mirrors.get(ctx);
     if (!m) {
-      m = { c: null, ctx: null, live: false, text: false, stack: [], path: [], pathTx: null, pathReset: false, depth: 0, clipDepth: Infinity };
+      m = { c: null, ctx: null, live: false, text: false, stack: [], path: [], tx: null, pathReset: false, depth: 0, clipDepth: Infinity };
       mirrors.set(ctx, m); byCanvas.set(ctx.canvas, m);
     }
     return m;
@@ -41,9 +43,10 @@ function installBackgrounds() {
     }
     for (const st of m.stack) { applySnap(m.ctx, st); m.ctx.save(); }
     if (m.pathReset) m.ctx.beginPath();
-    if (m.path.length) { m.ctx.setTransform(m.pathTx); for (const [pk, pa] of m.path) m.ctx[pk](...pa); }
+    // 路径不属于 save/restore 的状态栈：每个子段按当时的 CTM 回放；参数存值拷贝，调用方事后改数组或 radii 对象不影响已记录的子段。
+    for (const [pk, pa, pt] of m.path) { m.ctx.setTransform(pt); m.ctx[pk](...pa); }
     applySnap(m.ctx, snap(ctx, props));
-    m.stack.length = m.path.length = 0; m.pathTx = null; m.pathReset = false; m.live = true;
+    m.stack.length = m.path.length = 0; m.tx = null; m.pathReset = false; m.live = true;
   };
   for (const C of [window.HTMLCanvasElement, window.OffscreenCanvas].filter(Boolean)) {
     for (const k of ['width', 'height']) {
@@ -75,12 +78,12 @@ function installBackgrounds() {
           const result = d.value.apply(this, args);
           try {
             if (!m) return result;
-            if (k === 'save') { m.depth++; if (m.live) m.ctx.save(); else m.stack.push(snap(this, props)); }
-            else if (k === 'restore') { if (m.depth > 0 && --m.depth < m.clipDepth) m.clipDepth = Infinity; if (m.live) m.ctx.restore(); else m.stack.pop(); }
+            if (k === 'save') { m.depth++; if (m.live) m.ctx.save(); else { m.stack.push(snap(this, props)); m.tx = null; } }
+            else if (k === 'restore') { if (m.depth > 0 && --m.depth < m.clipDepth) m.clipDepth = Infinity; if (m.live) m.ctx.restore(); else { m.stack.pop(); m.tx = null; } }
             else if (k === 'reset') { reset(m); if (m.c) m.ctx.reset?.(); }
             else if (m.live) {
               if (isText) m.text = true;
-              else if (k === 'clearRect' && m.depth === 0 && m.clipDepth === Infinity && fullClear(this, args)) { m.live = m.text = m.pathReset = false; m.path.length = 0; m.pathTx = null; }
+              else if (k === 'clearRect' && m.depth === 0 && m.clipDepth === Infinity && fullClear(this, args)) { m.live = m.text = m.pathReset = false; m.path.length = 0; m.tx = null; }
               else {
                 if (k === 'clip') m.clipDepth = Math.min(m.clipDepth, m.depth);
                 if (src?.text) { args[0] = src.c; m.text = true; }
@@ -88,8 +91,8 @@ function installBackgrounds() {
                 if (k === 'createPattern' && result && copy) patterns.set(result, copy);
               }
             } else if (k === 'beginPath') { m.path.length = 0; m.pathTx = null; m.pathReset = true; }
-            else if (PATH_OP.test(k)) { if (!m.path.length) m.pathTx = this.getTransform(); m.path.push([k, args]); }
-            else if (m.path.length && TX_OP.test(k)) m.path.push([k, args]);
+            else if (PATH_OP.test(k)) m.path.push([k, args.map(copyArg), m.tx ??= this.getTransform()]);
+            else if (TX_OP.test(k)) m.tx = null;
           } catch { qa.backgroundError = true; }
           return result;
         } });

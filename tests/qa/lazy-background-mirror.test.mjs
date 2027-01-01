@@ -156,3 +156,82 @@ test('惰性镜像：无字离屏画布零镜像分配与零重放，写字与 d
   assert.deepEqual(pxAt(bg4b, 40, 50), [90, 20, 20, 255], 'width 重置后重新写字应物化新底色且无旧像素残留');
   await p4.close();
 });
+
+// 惰性期路径跨 save/restore、跨多次 setTransform 时，各子段须按当时的 CTM 回放。真值取自完全未装探针的同一串绘制（仅省去写字）。
+test('惰性镜像：跨 save/restore 与可变 DOMMatrix 的路径物化后与无探针真值逐像素一致', { skip: !browserOk }, async t => {
+  const browser = await launchBrowser({ angle: 'swiftshader', handleSignals: false });
+  t.after(() => browser.close());
+  // path 是只含 g 的绘制源码。clip/fill 区域都盖住文字区 x 24–110、y 40–80；
+  // probe 是真值页上被改写的点，kept 是被 clip/fill 排除而保持底色的点。
+  const scenes = [
+    { name: '跨 save/translate/restore 建路径后 clip', clip: true, probe: [60, 60], kept: [130, 100], path: String(g => {
+      g.save(); g.translate(150, 0); g.rect(0, 1, 170, 178); g.restore(); g.rect(0, 1, 110, 178); g.clip();
+    }) },
+    { name: '已有开放路径再 save/translate/restore 追加子段后 clip', clip: true, probe: [215, 90], kept: [45, 100], path: String(g => {
+      g.rect(0, 1, 40, 178); g.save(); g.translate(200, 0); g.arc(60, 90, 50, 0, Math.PI * 2); g.restore(); g.rect(50, 1, 140, 178); g.clip();
+    }) },
+    { name: '跨 save/restore 建路径后 fillText 再 fill', clip: false, probe: [260, 40], kept: [110, 20], path: String(g => {
+      g.save(); g.translate(220, 0); g.rect(0, 1, 100, 89); g.restore(); g.rect(0, 90, 320, 90);
+    }) },
+    { name: '复用并改写同一 DOMMatrix 多次 setTransform 后 clip', clip: true, probe: [150, 60], kept: [105, 100], path: String(g => {
+      const mat = new DOMMatrix();
+      for (const e of [0, 120, 240]) { mat.e = e; g.setTransform(mat); g.rect(0, 1, 90, 178); }
+      g.clip();
+    }) },
+  ];
+  let compared = 0;
+  for (const { name, clip, probe, kept, path } of scenes) {
+    // 所有用到的值都经参数传入页面，不依赖本测试的闭包
+    const paint = (g, withText, draw, clip) => {
+      g.fillStyle = 'rgb(20, 40, 120)'; g.fillRect(0, 0, 320, 180);
+      g.beginPath(); draw(g);
+      // clip 场景：先盖红再写字；fill 场景：先写字再 fill
+      g.setTransform(1, 0, 0, 1, 0, 0);
+      if (clip) { g.fillStyle = 'rgb(200, 30, 30)'; g.fillRect(0, 0, 320, 180); }
+      if (withText) { g.font = 'bold 28px sans-serif'; g.fillStyle = '#ffffff'; g.fillText('LAZY', 30, 70); }
+      if (!clip) { g.fillStyle = 'rgb(30, 160, 60)'; g.fill(); }
+    };
+    const html = withText => `<canvas id=main width=320 height=180></canvas><script>${withText ? `window.TEXTS = () => [{ id: 't', text: 'LAZY', box: [24, 40, 100, 36], alpha: 1 }]; window.__draw = () =>` : ''}(${paint})(main.getContext('2d'), ${withText}, ${path}, ${clip});</script>`;
+    // 真值页不装探针：同一串绘制省去写字，立即取样
+    const truth = await browser.newPage({ viewport: { width: W, height: H } });
+    await truth.goto('data:text/html,' + encodeURIComponent('<!doctype html><style>*{margin:0}body{background:#000}canvas{display:block}</style>' + html(false)));
+    const off = decodePng(Buffer.from((await truth.evaluate(() => document.querySelector('canvas').toDataURL())).split(',')[1], 'base64'));
+    await truth.close();
+    const page = await openTestPage(browser, html(true));
+    const film = { page, capture: () => page.screenshot({ type: 'png' }), check() {}, external: [], contract: { texts: true, dur: 1 } };
+    await beginPageQaFrame(film);
+    // 探针只记录 begin 之后的写字，被测页此时才画
+    await page.evaluate(() => window.__draw());
+    const onPng = await film.capture();
+    const peaks = new Map();
+    const row = await endPageQaFrame(film, { frame: 0, fps: FPS, peaks, onPng });
+    await finishPageQaChunk(film, [row], peaks, async () => {});
+    const css = await page.evaluate(() => window.__BMQA.backgroundCSS([{ x: 0, y: 0, width: 320, height: 180 }]));
+    await page.close();
+    assert.equal(css.error, false, `${name}: backgroundError`);
+    const m = /url\((data:image\/png;base64,[^)]+)\)/.exec(css.text);
+    assert.ok(m, `${name}: 应生成无字背景镜像`);
+    const bg = decodePng(Buffer.from(m[1].split(',')[1], 'base64'));
+    assert.equal(bg.width, W); assert.equal(bg.height, H);
+    // 只比内部区域：SwiftShader 下画布最外圈 1px 的软渲观测差异是既有现象（不在本 PR 范围），几何错位全部落在内部。
+    const diff = []; let px = 0;
+    for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) {
+      const i = (y * W + x) * 4;
+      if (!bg.data.subarray(i, i + 4).every((v, j) => v === off.data[i + j])) { px++; if (diff.length < 4) diff.push([x, y]); }
+    }
+    assert.equal(px, 0, `${name}: 镜像与真值相差 ${px} px，首几处 ${JSON.stringify(diff)}`);
+    const at = (img, [x, y]) => [...img.data.subarray((y * W + x) * 4, (y * W + x) * 4 + 4)];
+    // 关键几何点位精确 RGBA 全等
+    assert.deepEqual(at(off, probe), [clip ? 200 : 30, clip ? 30 : 160, clip ? 30 : 60, 255], `${name}: 真值改写点`);
+    assert.deepEqual(at(off, kept), [20, 40, 120, 255], `${name}: 真值未改写点`);
+    assert.deepEqual(at(bg, probe), at(off, probe), `${name}: 镜像改写点`);
+    assert.deepEqual(at(bg, kept), at(off, kept), `${name}: 镜像未改写点`);
+    assert.equal(row.contrast.length, 1, `${name}: 对比度条目`);
+    const on = decodePng(onPng);
+    const oracle = measureContrast(on, off, [24, 40, 124, 76]);
+    assert.ok(oracle.separable, `${name}: 真值应可分离`);
+    for (const [k, v] of Object.entries(oracle)) assert.equal(row.contrast[0][k], v, `${name}: 对比度字段 ${k} 应与真值一致`);
+    compared++;
+  }
+  assert.equal(compared, scenes.length);
+});
