@@ -772,6 +772,15 @@ function collectGlobalAliases(ast, sc) {
   const returnsGlobal = new Set();
   const returnsGlobalContainer = new Set();
   const fnsByBinding = new Map();
+  const staticGetters = new Map();
+  const addGetter = (b, key, fn) => {
+    if (!b || !key || !fn) return;
+    let m = staticGetters.get(b);
+    if (!m) { m = new Map(); staticGetters.set(b, m); }
+    let s = m.get(key);
+    if (!s) { s = new Set(); m.set(key, s); }
+    s.add(fn);
+  };
   const addFn = (b, fn) => {
     if (!b || !fn) return;
     let set = fnsByBinding.get(b);
@@ -810,7 +819,11 @@ function collectGlobalAliases(ast, sc) {
         addFn(sc.resolve(node.id, node.id.name), node);
       } else if (node.type === 'ClassDeclaration' && node.id) {
         const b = sc.resolve(node.id, node.id.name);
-        for (const m of node.body?.body ?? []) if (m.type === 'MethodDefinition' && isFnNode(m.value)) addFn(b, m.value);
+        for (const m of node.body?.body ?? []) {
+          if (m.type !== 'MethodDefinition' || !isFnNode(m.value)) continue;
+          addFn(b, m.value);
+          if (m.kind === 'get') addGetter(b, staticKey(m.key, m.computed), m.value);
+        }
       } else if (node.type === 'VariableDeclarator' && node.id.type === 'Identifier' && node.init) {
         const b = sc.resolve(node.id, node.id.name);
         const fns = []; collectExprFns(node.init, fns);
@@ -867,6 +880,8 @@ function collectGlobalAliases(ast, sc) {
       });
     }
     if (cur.type === 'CallExpression') {
+      const cal = unwrapChain(cur.callee);
+      if (cal?.type === 'MemberExpression' && isGlobalContainerExpr(cal.object)) return true;
       return resolveFns(cur.callee).some(fn => returnsGlobalContainer.has(fn));
     }
     if (cur.type === 'SequenceExpression' && cur.expressions.length) return isGlobalContainerExpr(cur.expressions.at(-1));
@@ -881,10 +896,16 @@ function collectGlobalAliases(ast, sc) {
       const b = sc.resolve(cur, cur.name);
       return (b === null && GLOBAL_REF_OBJECTS.has(cur.name)) || (b !== null && globalAliases.has(b));
     }
-    if (cur.type === 'MemberExpression') {
+    if (cur.type === 'MemberExpression' || cur.type === 'OptionalMemberExpression') {
       const obj = unwrapChain(cur.object);
       if (isGlobalContainerExpr(obj)) return true;
       const k = staticKey(cur.property, cur.computed);
+      if (k && WINDOW_PATH_GETTERS.has(k)) return true;
+      if (obj?.type === 'Identifier' && k) {
+        const b = sc.resolve(obj, obj.name);
+        const gf = b ? staticGetters.get(b)?.get(k) : null;
+        if (gf && [...gf].some(fn => returnsGlobal.has(fn))) return true;
+      }
       return Boolean(k && GLOBAL_REF_OBJECTS.has(k) && isGlobalExpr(obj));
     }
     if (cur.type === 'CallExpression') {
@@ -977,12 +998,22 @@ function collectGlobalAliases(ast, sc) {
     }
   };
   let converged = false;
+  let anyGlobalThrow = false;
   for (let pass = 0; pass < MAX_FIXED_POINT_PASSES; pass++) {
-    const before = globalAliases.size + globalContainers.size + returnsGlobal.size + returnsGlobalContainer.size;
+    const before = globalAliases.size + globalContainers.size + returnsGlobal.size + returnsGlobalContainer.size + (anyGlobalThrow ? 1 : 0);
     walk(ast, node => {
       if (node.type === 'VariableDeclarator' && node.init) bindAlias(node.id, node.init);
       else if (node.type === 'AssignmentExpression') bindAlias(node.left, node.right);
-      else if (isFnNode(node)) {
+      else if (node.type === 'ForInStatement' || node.type === 'ForOfStatement') {
+        const pat = node.left?.type === 'VariableDeclaration' ? node.left.declarations[0]?.id : node.left;
+        if (pat && (isGlobalExpr(node.right) || isGlobalContainerExpr(node.right))) bindAlias(pat, null, true);
+      } else if (node.type === 'ThrowStatement') {
+        if (node.argument && (isGlobalExpr(node.argument) || isGlobalContainerExpr(node.argument))) anyGlobalThrow = true;
+      } else if (node.type === 'CatchClause') {
+        if (node.param && anyGlobalThrow) bindAlias(node.param, null, true);
+      } else if (node.type === 'TaggedTemplateExpression') {
+        propagateCallArgs(resolveFns(node.tag), [null, ...node.quasi.expressions]);
+      } else if (isFnNode(node)) {
         for (const p of node.params) bindAlias(p, null);
         if (node.type === 'ArrowFunctionExpression' && node.body?.type !== 'BlockStatement') {
           if (isGlobalExpr(node.body)) returnsGlobal.add(node);
@@ -1017,7 +1048,7 @@ function collectGlobalAliases(ast, sc) {
         }
       }
     });
-    const after = globalAliases.size + globalContainers.size + returnsGlobal.size + returnsGlobalContainer.size;
+    const after = globalAliases.size + globalContainers.size + returnsGlobal.size + returnsGlobalContainer.size + (anyGlobalThrow ? 1 : 0);
     if (after === before) { converged = true; break; }
   }
   return { isGlobalRef: isGlobalExpr, isGlobalContainer: isGlobalContainerExpr, converged: fnConverged && converged };
@@ -2986,7 +3017,7 @@ function checkFilmTaint(entryCtx, importCtxs, renderFn, callArgNodes, filmRoots,
     const impUnres = new Set();
     runPropagation(impAst, impScopes, null, null, impTainted, taintedWindowProps, impUnres, impGlobalTracker, impReflTracker, impFnsByBinding, impAliasParents, impParents, false);
     if (failClosedErr) return failClosedErr;
-    importRunStates.push({ impCtx, impTainted, impUnres });
+    importRunStates.push({ impCtx, impFnsByBinding, impTainted, impUnres });
   }
 
   // 检查 renderFn 与其可达 helper 体内及形参默认值是否存在任何污点命中
@@ -3066,6 +3097,8 @@ function checkFilmTaint(entryCtx, importCtxs, renderFn, callArgNodes, filmRoots,
   if (taintedWindowProps.size) {
     const winKeyErr = findTaintedGlobalKeyReadViolation(entryCtx, importCtxs, taintedWindowProps, skippedSubtrees, wholeExtraSkip, filmRoots, taintedBindings);
     if (winKeyErr) return winKeyErr;
+    const globalArgErr = findUnresolvedGlobalArgViolation(entryCtx, importRunStates, entryFnsByBinding, skippedSubtrees, wholeExtraSkip);
+    if (globalArgErr) return globalArgErr;
   }
 
   const sinkReads = collectSinkReads(entryAst, scopes, parents, entryPureSinkMap, filmRoots, taintedBindings, taintedWindowProps, unresolvedTainted, entryGlobalTracker.isGlobalRef, domState.domElementBindings, domState.domTampered);
@@ -3078,6 +3111,101 @@ function checkFilmTaint(entryCtx, importCtxs, renderFn, callArgNodes, filmRoots,
     if (iHit) return `film timing source '${iHit}' in imported module`;
     const eTaint = importedExportTaint(impAst, impScopes, impTainted);
     if (eTaint) return `film timing source '${eTaint}' exported from an imported module`;
+  }
+  return null;
+}
+
+function findUnresolvedGlobalArgViolation(entryCtx, importRunStates, entryFnsByBinding, skippedSubtrees, wholeExtraSkip) {
+  const modules = [
+    { ctx: entryCtx, fnsByBinding: entryFnsByBinding, skip: new Set([...skippedSubtrees, ...wholeExtraSkip]) },
+    ...importRunStates.map(({ impCtx, impFnsByBinding }) => ({ ctx: impCtx, fnsByBinding: impFnsByBinding, skip: null })),
+  ];
+  for (const { ctx, fnsByBinding, skip } of modules) {
+    const { ast, scopes: sc, parents: astParents, globalTracker, reflTracker } = ctx;
+    const usesUnshadowedArguments = fn => {
+      let found = false;
+      walk(fn.body, (n, p) => {
+        if (found) return false;
+        if (n !== fn && isFnNode(n) && n.type !== 'ArrowFunctionExpression') return false;
+        if (n.type === 'Identifier' && n.name === 'arguments' && !isNonReadIdent(n, p ?? astParents.get(n)) && sc.resolve(n, 'arguments') === null) {
+          found = true;
+          return false;
+        }
+      });
+      return found;
+    };
+    const isResolvedCall = cal => {
+      const c = unwrapChain(cal);
+      if (!c) return false;
+      if (isFnNode(c)) return !usesUnshadowedArguments(c);
+      if (c.type === 'Identifier') {
+        const b = sc.resolve(c, c.name);
+        const fns = b ? fnsByBinding.get(b) : null;
+        return Boolean(fns && [...fns].every(fn => !usesUnshadowedArguments(fn)));
+      }
+      if (c.type === 'MemberExpression') {
+        const m = staticKey(c.property, c.computed);
+        if (m === 'call' || m === 'bind' || m === 'apply') return isResolvedCall(c.object);
+        const r = rootIdentifier(c.object);
+        const b = r ? sc.resolve(r, r.name) : null;
+        const fns = b ? fnsByBinding.get(b) : null;
+        return Boolean(fns && [...fns].every(fn => !usesUnshadowedArguments(fn)));
+      }
+      if (c.type === 'SequenceExpression' && c.expressions.length) return isResolvedCall(c.expressions.at(-1));
+      return false;
+    };
+    const extraGlobalBindings = new Set();
+    const isGlobalArg = expr => {
+      const c = unwrapChain(expr);
+      if (!c) return false;
+      if (globalTracker.isGlobalRef(c) || globalTracker.isGlobalContainer(c)) return true;
+      if (c.type === 'Identifier') { const b = sc.resolve(c, c.name); return Boolean(b && extraGlobalBindings.has(b)); }
+      if (c.type === 'CallExpression') {
+        const info = reflTracker.callInfo(c);
+        if (info && (info.method === 'assign' || info.method === 'defineProperty' || info.method === 'defineProperties' || info.method === 'setPrototypeOf')
+          && info.args.length && isGlobalArg(info.args[0])) return true;
+      }
+      if (c.type === 'ArrayExpression') return c.elements.some(el => el && isGlobalArg(el.type === 'SpreadElement' ? el.argument : el));
+      if (c.type === 'ObjectExpression') return c.properties.some(p => isGlobalArg(p.type === 'SpreadElement' ? p.argument : p.value));
+      if (c.type === 'ConditionalExpression') return isGlobalArg(c.consequent) || isGlobalArg(c.alternate);
+      if (c.type === 'LogicalExpression') return isGlobalArg(c.left) || isGlobalArg(c.right);
+      if (c.type === 'SequenceExpression' && c.expressions.length) return isGlobalArg(c.expressions.at(-1));
+      return false;
+    };
+    for (let pass = 0; pass < MAX_FIXED_POINT_PASSES; pass++) {
+      const before = extraGlobalBindings.size;
+      walk(ast, n => {
+        if (skip?.has(n)) return false;
+        if (n.type === 'VariableDeclarator' && n.id.type === 'Identifier' && n.init && isGlobalArg(n.init)) {
+          const b = sc.resolve(n.id, n.id.name); if (b) extraGlobalBindings.add(b);
+        } else if (n.type === 'AssignmentExpression' && n.left.type === 'Identifier' && isGlobalArg(n.right)) {
+          const b = sc.resolve(n.left, n.left.name); if (b) extraGlobalBindings.add(b);
+        }
+      });
+      if (extraGlobalBindings.size === before) break;
+    }
+    let globalArgErr = null;
+    walk(ast, node => {
+      if (globalArgErr || skip?.has(node)) return false;
+      if (node.type !== 'CallExpression' && node.type !== 'NewExpression' && node.type !== 'TaggedTemplateExpression') return;
+      const callee = node.type === 'TaggedTemplateExpression' ? node.tag : node.callee;
+      const args = node.type === 'TaggedTemplateExpression' ? node.quasi.expressions : node.arguments;
+      const info = node.type === 'CallExpression' ? reflTracker.callInfo(node) : null;
+      const allowReflArg0 = Boolean(info && REFLECTIVE_MUTATORS.has(info.method) && !info.dynamicArgs && info.args === node.arguments);
+      const cal = unwrapChain(callee);
+      const calMethod = cal?.type === 'MemberExpression' ? staticKey(cal.property, cal.computed) : null;
+      const isCallBindApply = node.type === 'CallExpression' && (calMethod === 'call' || calMethod === 'bind' || calMethod === 'apply');
+      for (let i = 0; i < args.length; i++) {
+        if (allowReflArg0 && i === 0) continue;
+        const val = args[i]?.type === 'SpreadElement' ? args[i].argument : args[i];
+        if (!val) continue;
+        if (isGlobalArg(val) && (node.type !== 'CallExpression' || (isCallBindApply && i === 0) || !isResolvedCall(callee))) {
+          globalArgErr = 'global object with tainted property passed to unresolved call';
+          return false;
+        }
+      }
+    });
+    if (globalArgErr) return globalArgErr;
   }
   return null;
 }

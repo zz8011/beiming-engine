@@ -3410,3 +3410,47 @@ test('正交不变量 ②：PURE_ENGINE_SINKS 第 0 参强制静态安全 Object
     ['createDeckModel 静态字面量 notes 与 createDeck 可信 DOM root 照常放行', deckPage("const stage = document.querySelector('#stage');\nconst model = createDeckModel({ shots: film.shots, events: film.events, fps: timing.fps, dur: film.output.frameCount / timing.fps, notes: { S1: '序', S2: '正片' } });\nconst deck = createDeck({ root: stage.parentElement, model, onRender: render });\nconst interactive = !window.__RENDER;\nif (interactive) deck.start();")],
   ]);
 });
+
+test('受污全局对象 unresolved-call 逃逸守卫（Codex P1-1）：window.DUR 受污后传给 JSON.stringify / 原生或未解析调用必拒证（ripple 零复用），跨模块同样拦截；合规对照照常放行', (t) => {
+  const durExport = 'Object.assign(window, { DUR: film.output.frameCount / timing.fps });';
+  const codexRepro = clockPage({
+    top: `${durExport}\nconst n = JSON.stringify(window, ['DUR']).length;`,
+    call: 'activeAct.update(localFrame / Math.max(1, n), clockT)',
+  });
+  const codexProof = proveShotLocalClock(codexRepro);
+  assert.equal(codexProof.proven, false);
+  assert.equal(codexProof.reasons[0], 'global object with tainted property passed to unresolved call');
+
+  const unresolvedCases = [
+    ['JSON.stringify(window, ["DUR"]).length（Codex P1-1 复现）', codexRepro],
+    ['JSON.stringify(window).length（无 replacer）', clockPage({ top: `${durExport}\nconst n = JSON.stringify(window).length;`, call: 'activeAct.update(localFrame / Math.max(1, n), clockT)' })],
+    ['JSON.stringify(document.defaultView, ["DUR"]).length', clockPage({ top: `${durExport}\nconst n = JSON.stringify(document.defaultView, ['DUR']).length;`, call: 'activeAct.update(localFrame / Math.max(1, n), clockT)' })],
+    ['JSON.stringify(Object.assign(window, {}), ["DUR"]).length', clockPage({ top: `${durExport}\nconst n = JSON.stringify(Object.assign(window, {}), ['DUR']).length;`, call: 'activeAct.update(localFrame / Math.max(1, n), clockT)' })],
+    ['const w = Object.assign(window, {}); JSON.stringify(w, ["DUR"]).length', clockPage({ top: `${durExport}\nconst w = Object.assign(window, {});\nconst n = JSON.stringify(w, ['DUR']).length;`, call: 'activeAct.update(localFrame / Math.max(1, n), clockT)' })],
+    ['JSON.stringify([window].find(Boolean), ["DUR"]).length', clockPage({ top: `${durExport}\nconst n = JSON.stringify([window].find(Boolean), ['DUR']).length;`, call: 'activeAct.update(localFrame / Math.max(1, n), clockT)' })],
+    ['JSON.stringify({ w: window }, ["w", "DUR"]).length', clockPage({ top: `${durExport}\nconst n = JSON.stringify({ w: window }, ['w', 'DUR']).length;`, call: 'activeAct.update(localFrame / Math.max(1, n), clockT)' })],
+    ['const fn = JSON.stringify; fn(window, ["DUR"]).length', clockPage({ top: `${durExport}\nconst fn = JSON.stringify;\nconst n = fn(window, ['DUR']).length;`, call: 'activeAct.update(localFrame / Math.max(1, n), clockT)' })],
+    ['JSON.stringify.call(null, window, ["DUR"]).length', clockPage({ top: `${durExport}\nconst n = JSON.stringify.call(null, window, ['DUR']).length;`, call: 'activeAct.update(localFrame / Math.max(1, n), clockT)' })],
+    ['Reflect.apply(JSON.stringify, null, [window, ["DUR"]]).length', clockPage({ top: `${durExport}\nconst n = Reflect.apply(JSON.stringify, null, [window, ['DUR']]).length;`, call: 'activeAct.update(localFrame / Math.max(1, n), clockT)' })],
+    ['new URLSearchParams(window).toString().length', clockPage({ top: `${durExport}\nconst n = new URLSearchParams(window).toString().length;`, call: 'activeAct.update(localFrame / Math.max(1, n), clockT)' })],
+    ['String.raw`${window}`.length（TaggedTemplate）', clockPage({ top: `${durExport}\nconst n = String.raw\`\${window}\`.length;`, call: 'activeAct.update(localFrame / Math.max(1, n), clockT)' })],
+    ['for-of [window] 后 JSON.stringify(g, ["DUR"])', clockPage({ top: `${durExport}\nlet n = 1;\nfor (const g of [window]) n = JSON.stringify(g, ['DUR']).length;`, call: 'activeAct.update(localFrame / Math.max(1, n), clockT)' })],
+    ['try/catch throw window 后 JSON.stringify(g, ["DUR"])', clockPage({ top: `${durExport}\nlet n = 1;\ntry { throw window; } catch (g) { n = JSON.stringify(g, ['DUR']).length; }`, call: 'activeAct.update(localFrame / Math.max(1, n), clockT)' })],
+    ['class static getter W.g 后 JSON.stringify(W.g, ["DUR"])', clockPage({ top: `${durExport}\nclass W { static get g() { return window; } }\nconst n = JSON.stringify(W.g, ['DUR']).length;`, call: 'activeAct.update(localFrame / Math.max(1, n), clockT)' })],
+    ['helper arguments[0] 接收 window 后传给 JSON.stringify', clockPage({ top: `${durExport}\nfunction pick() { return JSON.stringify(arguments[0], ['DUR']).length; }\nconst n = pick(window);`, call: 'activeAct.update(localFrame / Math.max(1, n), clockT)' })],
+    ['import 模块内调用 JSON.stringify(window, ["DUR"]).length', (() => {
+      const p = clockPage({ top: durExport, call: 'activeAct.update(localFrame / Math.max(1, readDur()), clockT)' });
+      p.entry = "import { readDur } from './helper.js';\n" + p.entry;
+      p.imports = [{ path: 'helper.js', source: "export function readDur() { return JSON.stringify(window, ['DUR']).length; }" }];
+      return p;
+    })()],
+  ];
+  rejectAll(t, '受污全局对象 unresolved-call 逃逸守卫', unresolvedCases);
+
+  proveAll(t, '受污全局对象 unresolved-call 守卫安全对照', [
+    ['JSON.stringify 非全局纯对象与已解析本地函数接收 window（不读 DUR 且不外泄）照常放行', clockPage({
+      top: `${durExport}\nfunction localCheck(_w) { return 24; }\nconst n = JSON.stringify({ ok: 1 }).length + localCheck(window);`,
+      call: 'activeAct.update(localFrame / Math.max(1, n), clockT)',
+    })],
+  ]);
+});
