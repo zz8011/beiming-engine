@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 import { sha256Hex } from '../../engine/core/hash.js';
 import {
   SHOT_SOURCE_FILE_MARK,
@@ -1382,10 +1383,11 @@ test('负测 31（CI-1 + Codex P1-1..5，必红）：缺 acorn 严格 fail-close
   try {
     const auditCopy = path.join(tmp, 'shot-clock-audit.mjs');
     fs.copyFileSync(path.join(REPO, 'engine', 'production', 'shot-clock-audit.mjs'), auditCopy);
+    const auditUrl = pathToFileURL(auditCopy).href;
     const probe = spawnSync(process.execPath, [
       '--input-type=module',
       '-e',
-      `import { auditShotSourceClock, proveShotLocalClock } from ${JSON.stringify(auditCopy)};
+      `import { auditShotSourceClock, proveShotLocalClock } from ${JSON.stringify(auditUrl)};
        const a = auditShotSourceClock('function update(progress) { return progress; }');
        const p = proveShotLocalClock('const timing = pageTiming(film);');
        console.log(JSON.stringify({ a, p }));`,
@@ -1399,4 +1401,106 @@ test('负测 31（CI-1 + Codex P1-1..5，必红）：缺 acorn 严格 fail-close
   } finally {
     await fsRetryRm(tmp, { recursive: true, force: true });
   }
+});
+
+// 负测 32（Codex PR#433 P1-1..2 + 同族变体，必红）：词法遮蔽全局守卫接收者与 pageTiming 初始化器参数副作用全部 fail-closed 拒证
+test('负测 32（Codex PR#433 P1-1..2，必红）：window/globalThis/self/location 词法遮蔽及 pageTiming 多参/逗号/展开副作用全部拦截', () => {
+  const rippled = retimeShot(proofFilm(), 'S1', { out: 60 }, { mode: 'ripple' }).film;
+  const assertRejected = (name, source) => {
+    const proof = proveShotLocalClock(source);
+    assert.equal(proof.proven, false, `${name}：proveShotLocalClock 必须拒证`);
+    const ctx = { shotSources: { S2: source } };
+    const deps = resolveShotDependencies(proofFilm(), 'S2', ctx);
+    assert.equal(deps.clock, 'global', `${name}：必须判 global`);
+    assert.deepEqual(planIncrementalInvalidation(proofFilm(), rippled, ctx, ctx).reusedShots, [], `${name}：ripple 后不得复用`);
+  };
+
+  // P1-1：词法遮蔽 window / globalThis / self / location / URLSearchParams 后，绝不授予 headless-disabled 不可达豁免
+  assertRejected(
+    'P1-1 PoC：const window 遮蔽 !window.__RENDER',
+    withEntry(
+      e => e.replace('const timing = pageTiming(film);', 'const timing = pageTiming(film);\nconst window = { __RENDER: false };\nconst interactive = !window.__RENDER;\nlet total = 0;'),
+      'if (interactive) { total = film.output.frameCount; }\n  activeAct.update(total, clockT);',
+    ),
+  );
+  assertRejected(
+    'P1-1 变体：let globalThis 遮蔽 !globalThis.__RENDER',
+    withEntry(
+      e => e.replace('const timing = pageTiming(film);', 'const timing = pageTiming(film);\nlet globalThis = { __RENDER: false };\nconst interactive = !globalThis.__RENDER;\nlet total = 0;'),
+      'if (interactive) { total = film.output.frameCount; }\n  activeAct.update(total, clockT);',
+    ),
+  );
+  assertRejected(
+    'P1-1 变体：形参 self 遮蔽 !self.__RENDER',
+    withEntry(
+      e => e.replace('const timing = pageTiming(film);', 'const timing = pageTiming(film);\nlet total = 0;')
+        .replace('function render(t, input = {}) {', 'function render(t, self = { __RENDER: false }) {\n  const interactive = !self.__RENDER;'),
+      'if (interactive) { total = film.output.frameCount; }\n  activeAct.update(total, clockT);',
+    ),
+  );
+  assertRejected(
+    'P1-1 变体：提升 var window 遮蔽 !bench && !window.__RENDER',
+    withEntry(
+      e => e.replace('const timing = pageTiming(film);', 'const timing = pageTiming(film);\nconst bench = new URLSearchParams(location.search).has(\'bench\');\nconst interactive = !bench && !window.__RENDER;\nvar window = { __RENDER: false };\nlet total = 0;'),
+      'if (interactive) { total = film.output.frameCount; }\n  activeAct.update(total, clockT);',
+    ),
+  );
+  assertRejected(
+    'P1-1 变体：const location 遮蔽 URLSearchParams(location.search).has("bench")',
+    withEntry(
+      e => e.replace('const timing = pageTiming(film);', 'const timing = pageTiming(film);\nconst location = { search: "?bench=1" };\nconst bench = new URLSearchParams(location.search).has("bench");\nlet total = 0;'),
+      'if (bench) { total = film.output.frameCount; }\n  activeAct.update(total, clockT);',
+    ),
+  );
+  assertRejected(
+    'P1-1 变体：const window 遮蔽 window.addEventListener("click", ...)',
+    withEntry(
+      e => e.replace('const timing = pageTiming(film);', 'const timing = pageTiming(film);\nconst window = { addEventListener(_ev, fn) { fn(); } };\nlet total = 0;'),
+      'window.addEventListener("click", () => { total = film.output.frameCount; });\n  activeAct.update(total, clockT);',
+    ),
+  );
+  assertRejected(
+    'P1-1 变体：遮蔽 window 写属性再经 alias 读回',
+    withEntry(
+      e => e.replace('const timing = pageTiming(film);', 'const timing = pageTiming(film);\nconst window = {};\nwindow.total = film.output.frameCount;\nconst alias = window;'),
+      'activeAct.update(alias.total, clockT);',
+    ),
+  );
+
+  // P1-2：pageTiming 初始化器多参数、逗号表达式首参、展开参数与复杂成员链副作用不得跳过
+  assertRejected(
+    'P1-2 PoC：pageTiming 第 2 实参赋值副作用',
+    withEntry(
+      e => e.replace('const timing = pageTiming(film);', 'let total = 0;\nconst timing = pageTiming(film, total = film.output.frameCount);'),
+      'activeAct.update(total, clockT);',
+    ),
+  );
+  assertRejected(
+    'P1-2 变体：pageTiming 逗号表达式首参副作用',
+    withEntry(
+      e => e.replace('const timing = pageTiming(film);', 'let total = 0;\nconst timing = pageTiming((total = film.output.frameCount, film));'),
+      'activeAct.update(total, clockT);',
+    ),
+  );
+  assertRejected(
+    'P1-2 变体：pageTiming 展开实参副作用',
+    withEntry(
+      e => e.replace('const timing = pageTiming(film);', 'let total = 0;\nconst timing = pageTiming(...[film, total = film.output.frameCount]);'),
+      'activeAct.update(total, clockT);',
+    ),
+  );
+  assertRejected(
+    'P1-2 变体：改名配置 cfg 的逗号表达式首参副作用',
+    withEntry(
+      e => e.replace('const film =', 'const cfg =').replace('const timing = pageTiming(film);', 'let total = 0;\nconst timing = pageTiming((total = cfg.events[0].frame, cfg));'),
+      'activeAct.update(total, clockT);',
+    ),
+  );
+  assertRejected(
+    'P1-2 变体：shotSpec Map 初始化器计算属性副作用',
+    withEntry(
+      e => e.replace('const timing = pageTiming(film);', 'const timing = pageTiming(film);\nlet total = 0;\nconst shotSpec = new Map(film[total = film.output.frameCount].shots.map(s => [s.id, s]));'),
+      'const shot = shotSpec.get(id) ?? film.shots[0];\n  activeAct.update(total + (shot.out - shot.in), clockT);',
+    ),
+  );
 });

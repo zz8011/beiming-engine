@@ -23,6 +23,12 @@ const SAFE_FILM_PROPS = new Set(['style', 'texts', 'fonts', 'id', 'title', 'rout
 const SAFE_SHOT_PROPS = new Set(['dur', 'durationFrames', 'duration', 'id', 'name', 'clockOriginFrame']);
 const TAINT_PROPS = new Set(['frameCount', 'totalFrames', 'durationSec', 'totalDuration', 'shots', 'in', 'out']);
 const GLOBAL_OBJECTS = new Set(['window', 'globalThis', 'self']);
+const WINDOW_OBJECTS = new Set(['window']);
+const LOCATION_OBJECTS = new Set(['location']);
+const URL_SEARCH_PARAMS_OBJECTS = new Set(['URLSearchParams']);
+const DOM_GLOBAL_OBJECTS = new Set(['window', 'globalThis', 'self', 'document']);
+const isUnshadowedGlobal = (node, scopes, names = GLOBAL_OBJECTS) =>
+  node?.type === 'Identifier' && names.has(node.name) && (!scopes || scopes.resolve(node, node.name) === null);
 const MUTATOR_METHODS = new Set(['push', 'unshift', 'splice', 'fill', 'copyWithin', 'set', 'add']);
 const SAFE_TIMING_PROPS = new Set(['fps', 'width', 'height']);
 const ALLOWED_AT_KEYS = new Set(['shot', 'localFrame', 'clockT']);
@@ -177,6 +183,26 @@ function buildScopes(ast) {
         if (key === 'start' || key === 'end' || key === 'loc' || key === 'range') continue;
         const c = node[key];
         if (c && typeof c.type === 'string') visit(c, inner);
+      }
+      return;
+    }
+    if (node.type === 'StaticBlock') {
+      const inner = mkScope(scope, 'function');
+      nodeScope.set(node, inner);
+      hoistBlock(node.body, inner);
+      for (const st of node.body) visit(st, inner);
+      return;
+    }
+    if (node.type === 'ClassExpression' && node.id) {
+      const inner = mkScope(scope, 'block');
+      nodeScope.set(node, inner);
+      declare(inner, node.id.name, 'class', node.id);
+      for (const key of Object.keys(node)) {
+        if (key === 'start' || key === 'end' || key === 'loc' || key === 'range') continue;
+        const c = node[key];
+        if (Array.isArray(c)) {
+          for (const item of c) if (item && typeof item.type === 'string') visit(item, inner);
+        } else if (c && typeof c.type === 'string') visit(c, inner);
       }
       return;
     }
@@ -372,32 +398,33 @@ function auditUncached(sourceCode) {
 
 // ───────────────────────── 2. proveShotLocalClock ─────────────────────────
 
-function isLocationSearchExpr(node) {
+function isLocationSearchExpr(node, scopes) {
   const n = unwrapChain(node);
   if (n?.type !== 'MemberExpression' || staticKey(n.property, n.computed) !== 'search') return false;
   const obj = unwrapChain(n.object);
-  if (obj?.type === 'Identifier' && obj.name === 'location') return true;
+  if (isUnshadowedGlobal(obj, scopes, LOCATION_OBJECTS)) return true;
   return obj?.type === 'MemberExpression' && staticKey(obj.property, obj.computed) === 'location'
-    && obj.object?.type === 'Identifier' && GLOBAL_OBJECTS.has(obj.object.name);
+    && isUnshadowedGlobal(obj.object, scopes);
 }
 
-function isHeadlessDisabledInit(expr, disabledFlags) {
+function isHeadlessDisabledInit(expr, scopes, mutatedRenderGlobal = false) {
   if (!expr) return false;
-  // 仅放行明确读 location.search 且匹配已知无头禁用参数 'bench'：绝不豁免任意字面量/变量构造的 URLSearchParams
+  // 仅放行明确读未遮蔽 location.search 且匹配已知无头禁用参数 'bench'：绝不豁免任意字面量/变量构造或遮蔽的 URLSearchParams/location
   if (expr.type === 'CallExpression' && expr.callee?.type === 'MemberExpression' && staticKey(expr.callee.property, expr.callee.computed) === 'has'
     && expr.arguments.length === 1 && expr.arguments[0]?.type === 'Literal' && expr.arguments[0].value === 'bench') {
     const obj = expr.callee.object;
-    if (obj?.type === 'NewExpression' && obj.callee?.type === 'Identifier' && obj.callee.name === 'URLSearchParams'
-      && obj.arguments.length === 1 && isLocationSearchExpr(obj.arguments[0])) return true;
+    if (obj?.type === 'NewExpression' && isUnshadowedGlobal(obj.callee, scopes, URL_SEARCH_PARAMS_OBJECTS)
+      && obj.arguments.length === 1 && isLocationSearchExpr(obj.arguments[0], scopes)) return true;
   }
-  // !window.__RENDER 或 !bench && !window.__RENDER
-  const isNotRender = n => n?.type === 'UnaryExpression' && n.operator === '!'
-    && n.argument?.type === 'MemberExpression' && n.argument.object?.type === 'Identifier'
-    && GLOBAL_OBJECTS.has(n.argument.object.name) && staticKey(n.argument.property, n.argument.computed) === '__RENDER';
+  // !window.__RENDER 或 !bench && !window.__RENDER（接收者 window/globalThis/self 不得被词法遮蔽且 __RENDER 未在入口被改写）
+  const isNotRender = n => !mutatedRenderGlobal && n?.type === 'UnaryExpression' && n.operator === '!'
+    && n.argument?.type === 'MemberExpression' && isUnshadowedGlobal(n.argument.object, scopes)
+    && staticKey(n.argument.property, n.argument.computed) === '__RENDER';
   if (isNotRender(expr)) return true;
   if (expr.type === 'LogicalExpression' && expr.operator === '&&') {
     return isNotRender(expr.left) || isNotRender(expr.right)
-      || isHeadlessDisabledInit(expr.left, disabledFlags) || isHeadlessDisabledInit(expr.right, disabledFlags);
+      || isHeadlessDisabledInit(expr.left, scopes, mutatedRenderGlobal)
+      || isHeadlessDisabledInit(expr.right, scopes, mutatedRenderGlobal);
   }
   return false;
 }
@@ -405,13 +432,30 @@ function isHeadlessDisabledInit(expr, disabledFlags) {
 function collectHeadlessDisabledBranches(ast, scopes) {
   const disabledFlags = new Set();
   let hasDispatchEvent = false;
+  let mutatedRenderGlobal = false;
   walk(ast, node => {
     if (node.type === 'Identifier' && node.name === 'dispatchEvent') hasDispatchEvent = true;
     else if (node.type === 'MemberExpression' && staticKey(node.property, node.computed) === 'dispatchEvent') hasDispatchEvent = true;
     else if (node.type === 'Literal' && node.value === 'dispatchEvent') hasDispatchEvent = true;
+    if (node.type === 'AssignmentExpression' && node.left?.type === 'MemberExpression'
+      && isUnshadowedGlobal(unwrapChain(node.left.object), scopes)
+      && staticKey(node.left.property, node.left.computed) === '__RENDER') mutatedRenderGlobal = true;
+    if (node.type === 'UnaryExpression' && node.operator === 'delete' && node.argument?.type === 'MemberExpression'
+      && isUnshadowedGlobal(unwrapChain(node.argument.object), scopes)
+      && staticKey(node.argument.property, node.argument.computed) === '__RENDER') mutatedRenderGlobal = true;
+    if (node.type === 'CallExpression' && node.callee?.type === 'MemberExpression' && !node.callee.computed
+      && node.callee.object?.type === 'Identifier' && node.callee.object.name === 'Object'
+      && (node.callee.property?.name === 'assign' || node.callee.property?.name === 'defineProperty')
+      && isUnshadowedGlobal(node.arguments[0], scopes)) {
+      if (node.callee.property.name === 'defineProperty' && staticKey(node.arguments[1], true) === '__RENDER') mutatedRenderGlobal = true;
+      if (node.callee.property.name === 'assign' && node.arguments.slice(1).some(a => a?.type === 'ObjectExpression'
+        && a.properties.some(p => p.type === 'Property' && staticKey(p.key, p.computed) === '__RENDER'))) mutatedRenderGlobal = true;
+    }
+  });
+  walk(ast, node => {
     if (node.type !== 'VariableDeclaration' || node.kind !== 'const') return;
     for (const d of node.declarations) {
-      if (d.id.type === 'Identifier' && isHeadlessDisabledInit(d.init, disabledFlags)) {
+      if (d.id.type === 'Identifier' && isHeadlessDisabledInit(d.init, scopes, mutatedRenderGlobal)) {
         const b = scopes.resolve(d.id, d.id.name);
         if (b) disabledFlags.add(b);
       }
@@ -423,11 +467,13 @@ function collectHeadlessDisabledBranches(ast, scopes) {
       const b = scopes.resolve(node.test, node.test.name);
       if (b && disabledFlags.has(b)) skippedSubtrees.add(node.consequent);
     }
-    // 仅当整份入口不存在任何 dispatchEvent 且事件名是已知纯人机交互字面量时，才跳过 addEventListener 回调
+    // 仅当整份入口不存在任何 dispatchEvent、接收者非被遮蔽的全局对象且事件名是已知纯人机交互字面量时，才跳过 addEventListener 回调
     if (!hasDispatchEvent && node.type === 'CallExpression' && node.callee?.type === 'MemberExpression'
       && staticKey(node.callee.property, node.callee.computed) === 'addEventListener') {
+      const recv = unwrapChain(node.callee.object);
+      const shadowedGlobalRecv = recv?.type === 'Identifier' && DOM_GLOBAL_OBJECTS.has(recv.name) && scopes.resolve(recv, recv.name) !== null;
       const evKey = staticKey(node.arguments[0], true);
-      if (evKey && HEADLESS_INERT_EVENTS.has(evKey)) {
+      if (!shadowedGlobalRecv && evKey && HEADLESS_INERT_EVENTS.has(evKey)) {
         for (const arg of node.arguments.slice(1)) if (isFnNode(arg)) skippedSubtrees.add(arg);
       }
     }
@@ -441,8 +487,8 @@ function isShotSpecMapInit(init, filmRoots, scopes) {
   if (call?.type !== 'CallExpression' || call.callee?.type !== 'MemberExpression' || staticKey(call.callee.property, call.callee.computed) !== 'map' || call.arguments.length !== 1) return false;
   const shotsMem = unwrapChain(call.callee.object);
   if (shotsMem?.type !== 'MemberExpression' || staticKey(shotsMem.property, shotsMem.computed) !== 'shots') return false;
-  const rId = rootIdentifier(shotsMem.object);
-  if (!rId || !filmRoots.has(rId.name)) return false;
+  const rId = unwrapChain(shotsMem.object);
+  if (rId?.type !== 'Identifier' || !filmRoots.has(rId.name)) return false;
   const cb = call.arguments[0];
   if (!isFnNode(cb) || cb.params.length !== 1 || cb.params[0].type !== 'Identifier') return false;
   const p = cb.params[0].name;
@@ -487,10 +533,17 @@ function isSafeCurrentShotInit(init, safeMapBindings, shotIdBinding, filmRoots, 
   return false;
 }
 
-function collectSafeNodes(ast, scopes, parents, renderFn, destDecl, shotIdBinding, filmRoots, ptArgNode) {
+function isPurePageTimingCall(call, scopes) {
+  if (call?.type !== 'CallExpression' || call.callee?.type !== 'Identifier' || call.callee.name !== 'pageTiming') return false;
+  const cb = scopes ? scopes.resolve(call.callee, 'pageTiming') : null;
+  if (cb && cb.kind !== 'import') return false;
+  return call.arguments.length === 1 && call.arguments[0]?.type === 'Identifier';
+}
+
+function collectSafeNodes(ast, scopes, parents, renderFn, destDecl, shotIdBinding, filmRoots, timingDecl) {
   const safeNodes = new Set();
   const markTree = n => walk(n, x => { safeNodes.add(x); });
-  if (ptArgNode) markTree(ptArgNode);
+  if (isPurePageTimingCall(timingDecl?.init, scopes)) markTree(timingDecl.init.arguments[0]);
   if (!shotIdBinding) return safeNodes;
 
   // 若 renderFn 内存在任何同名遮蔽或重绑 shotIdBinding，不放行 safe-span
@@ -646,6 +699,8 @@ function proveUncached(input) {
   });
   if (pageTimingCalls.length !== 1 || timingDecls.length !== 1) return fail('timing must be bound once to pageTiming() (exactly once)');
   const timingDecl = timingDecls[0];
+  const ptCalleeBinding = scopes.resolve(timingDecl.init.callee, 'pageTiming');
+  if (ptCalleeBinding && ptCalleeBinding.kind !== 'import') return fail('timing must be bound once to pageTiming() (exactly once)');
 
   // 3) 唯一一次 const { ... } = timing.at(<id>) 解构
   const destructs = [];
@@ -690,7 +745,7 @@ function proveUncached(input) {
   walk(entryAst, (node, parent) => {
     if (node.type === 'AssignmentExpression' && node.operator === '='
       && node.left?.type === 'MemberExpression' && !node.left.computed
-      && node.left.object?.type === 'Identifier' && node.left.object.name === 'window'
+      && isUnshadowedGlobal(node.left.object, scopes, WINDOW_OBJECTS)
       && node.left.property?.type === 'Identifier' && node.left.property.name === 'TIMELINE'
       && node.right?.type === 'Identifier' && node.right.name === 'timing') {
       if (parent?.type === 'ExpressionStatement' && !isParenStmt(parent)) {
@@ -703,7 +758,7 @@ function proveUncached(input) {
     if (node.type === 'CallExpression' && node.callee?.type === 'MemberExpression' && !node.callee.computed
       && node.callee.object?.type === 'Identifier' && node.callee.object.name === 'Object'
       && node.callee.property?.type === 'Identifier' && node.callee.property.name === 'assign'
-      && node.arguments.length >= 2 && node.arguments[0]?.type === 'Identifier' && node.arguments[0].name === 'window') {
+      && node.arguments.length >= 2 && isUnshadowedGlobal(node.arguments[0], scopes, WINDOW_OBJECTS)) {
       const hits = [];
       for (const arg of node.arguments.slice(1)) {
         if (arg.type !== 'ObjectExpression') continue;
@@ -895,18 +950,18 @@ function proveUncached(input) {
   const filmRoots = new Set(['film']);
   const ptArg = timingDecl.init.arguments[0];
   if (ptArg) {
-    const r = rootIdentifier(ptArg);
+    const tail = ptArg.type === 'SequenceExpression' ? ptArg.expressions.at(-1) : ptArg;
+    const r = rootIdentifier(tail);
     if (r) filmRoots.add(r.name);
-    else walk(ptArg, (n, p) => { if (n.type === 'Identifier' && !isNonReadIdent(n, p)) filmRoots.add(n.name); });
   }
   const skippedSubtrees = collectHeadlessDisabledBranches(entryAst, scopes);
-  const safeNodes = collectSafeNodes(entryAst, scopes, parents, renderFn, dest, shotIdBinding, filmRoots, ptArg);
+  const safeNodes = collectSafeNodes(entryAst, scopes, parents, renderFn, dest, shotIdBinding, filmRoots, timingDecl);
 
-  const taintErr = checkFilmTaint(entryAst, scopes, parents, renderFn, callArgNodes, filmRoots, safeNodes, skippedSubtrees, importAsts);
+  const taintErr = checkFilmTaint(entryAst, scopes, parents, renderFn, callArgNodes, filmRoots, safeNodes, skippedSubtrees, importAsts, timingDecl);
   return taintErr ? fail(taintErr) : { proven: true, reasons: [] };
 }
 
-function checkFilmTaint(entryAst, scopes, parents, renderFn, callArgNodes, filmRoots, safeNodes, skippedSubtrees, importAsts) {
+function checkFilmTaint(entryAst, scopes, parents, renderFn, callArgNodes, filmRoots, safeNodes, skippedSubtrees, importAsts, timingDecl) {
   const taintedBindings = new Set();
   const taintedWindowProps = new Set();
 
@@ -937,8 +992,8 @@ function checkFilmTaint(entryAst, scopes, parents, renderFn, callArgNodes, filmR
           hit = k ? `film.${k}` : 'film[computed]';
           return false;
         }
-        // 2) window.<prop> 若曾被污点写入，读回即命中
-        if (winTainted && obj?.type === 'Identifier' && GLOBAL_OBJECTS.has(obj.name) && k && winTainted.has(k)) {
+        // 2) window.<prop> 若曾被污点写入，读回即命中（仅限未遮蔽全局接收者）
+        if (winTainted && isUnshadowedGlobal(obj, sc) && k && winTainted.has(k)) {
           hit = `window.${k}`;
           return false;
         }
@@ -971,6 +1026,7 @@ function checkFilmTaint(entryAst, scopes, parents, renderFn, callArgNodes, filmR
         const isIife = p?.type === 'CallExpression' && p.callee === node;
         const isActiveListener = p?.type === 'CallExpression' && p.callee?.type === 'MemberExpression'
           && staticKey(p.callee.property, p.callee.computed) === 'addEventListener' && p.arguments.includes(node);
+        if (isIife && !activeFns.has(node)) { activeFns.add(node); callQueue.push(node); }
         if (isActiveListener && !activeFns.has(node)) { activeFns.add(node); callQueue.push(node); }
         if (!isIife && !isActiveListener) return false;
       }
@@ -1038,7 +1094,7 @@ function checkFilmTaint(entryAst, scopes, parents, renderFn, callArgNodes, filmR
         if (!node || typeof node !== 'object' || skippedSubtrees.has(node) || safeSet?.has(node)) return;
         const fnActive = !isEntry || !enclosingFn || activeFns.has(enclosingFn);
         if (node.type === 'VariableDeclarator' && node.init) {
-          if (node.id.type === 'Identifier' && node.id.name === 'timing') return;
+          if (node === timingDecl && isPurePageTimingCall(node.init, sc)) return;
           taintPattern(node.id, node.init, sc, safeSet, localTainted, winTainted);
           visitNode(node.id, enclosingFn);
         } else if (node.type === 'AssignmentExpression') {
@@ -1048,7 +1104,7 @@ function checkFilmTaint(entryAst, scopes, parents, renderFn, callArgNodes, filmR
               if (b && (fnActive || b.scope === scopes.fnScopes.get(enclosingFn))) localTainted.add(b);
             } else if (node.left.type === 'MemberExpression') {
               const r = rootIdentifier(node.left.object);
-              if (r && GLOBAL_OBJECTS.has(r.name)) {
+              if (r && isUnshadowedGlobal(r, sc)) {
                 const k = staticKey(node.left.property, node.left.computed);
                 if (winTainted && k && fnActive) winTainted.add(k);
               } else if (r && fnActive) {
@@ -1067,7 +1123,7 @@ function checkFilmTaint(entryAst, scopes, parents, renderFn, callArgNodes, filmR
           }
           if (mName === 'assign' && node.callee.object?.type === 'Identifier' && node.callee.object.name === 'Object' && node.arguments.length >= 2) {
             const target = node.arguments[0];
-            if (target.type === 'Identifier' && GLOBAL_OBJECTS.has(target.name)) {
+            if (isUnshadowedGlobal(target, sc)) {
               for (const src of node.arguments.slice(1)) {
                 if (src.type === 'ObjectExpression') {
                   for (const p of src.properties) {
@@ -1116,6 +1172,8 @@ function checkFilmTaint(entryAst, scopes, parents, renderFn, callArgNodes, filmR
             const p = parents.get(node);
             if (p?.type === 'VariableDeclarator' && p.id.type === 'Identifier') { const b = sc.resolve(p.id, p.id.name); if (b) localTainted.add(b); }
           }
+          if (node.superClass) visitNode(node.superClass, enclosingFn);
+          if (node.body) visitNode(node.body, enclosingFn);
           return;
         }
         for (const key of Object.keys(node)) {
