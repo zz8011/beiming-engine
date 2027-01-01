@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { spawnSync } from 'node:child_process';
+import { Worker } from 'node:worker_threads';
 import { existsSync, linkSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -1043,42 +1044,150 @@ test('align.stretch：负偏移浮点舍入边界不应产生负索引 NaN 或�
   assert.equal(resTight.stretch.overlapRatio, 0.9);
 });
 
-test('align.stretch：非 music 路径步长过小与网格超限立即拒收，不陷入同步死循环', () => {
-  const runInChild = (expr) => {
-    const child = spawnSync(process.execPath, ['--input-type=module', '-e', `
-      import { align } from './beiming/observe/index.mjs';
-      console.log(JSON.stringify(align(${expr})));
-    `], { cwd: new URL('../../', import.meta.url), timeout: 1500, killSignal: 'SIGKILL', encoding: 'utf8' });
-    assert.ifError(child.error);
-    assert.equal(child.status, 0, child.stderr);
-    return JSON.parse(child.stdout);
+const ALIGN_GUARD_TIMEOUT_MS = 1500;
+
+/** 启动隔离 Worker 并等待模块导入与 READY 握手；看门狗只在 READY 后针对单次同步 align() 计时，解耦冷启动波动。 */
+async function createAlignWorkerGuard() {
+  const observeUrl = new URL('./index.mjs', import.meta.url).href;
+  const workerSource = [
+    "import { parentPort } from 'node:worker_threads';",
+    `import { align } from ${JSON.stringify(observeUrl)};`,
+    "parentPort.on('message', ({ id, req }) => {",
+    '  try {',
+    '    parentPort.postMessage({ id, result: align(req) });',
+    '  } catch (err) {',
+    '    parentPort.postMessage({ id, error: err?.message ?? String(err) });',
+    '  }',
+    '});',
+    "parentPort.postMessage({ type: 'ready' });",
+  ].join('\n');
+  const worker = new Worker(new URL(`data:text/javascript,${encodeURIComponent(workerSource)}`));
+
+  let nextId = 1;
+  let pending = null;
+  let readySettled = false;
+  let closed = false;
+  let settleReady;
+  let rejectReady;
+
+  const readyPromise = new Promise((resolve, reject) => {
+    settleReady = resolve;
+    rejectReady = reject;
+  });
+
+  const failPending = (err) => {
+    if (!pending) return;
+    const current = pending;
+    pending = null;
+    clearTimeout(current.timer);
+    current.reject(err);
   };
 
+  worker.on('message', (msg) => {
+    if (!readySettled) {
+      if (msg?.type === 'ready') {
+        readySettled = true;
+        settleReady();
+      }
+      return;
+    }
+    if (!pending || msg?.id !== pending.id) return;
+    const current = pending;
+    pending = null;
+    clearTimeout(current.timer);
+    if (msg.error !== undefined) {
+      current.reject(new Error(`align 隔离 Worker 抛出未捕获异常: ${msg.error}`));
+    } else {
+      current.resolve(msg.result);
+    }
+  });
+
+  worker.on('error', (err) => {
+    if (!readySettled) {
+      readySettled = true;
+      rejectReady(err);
+      return;
+    }
+    failPending(err);
+  });
+
+  worker.on('exit', (code) => {
+    if (!readySettled) {
+      readySettled = true;
+      rejectReady(new Error(`align 隔离 Worker 在 READY 握手前意外退出 (exit=${code})`));
+      return;
+    }
+    if (!closed) {
+      failPending(new Error(`align 隔离 Worker 在返回结果前意外退出 (exit=${code})`));
+    }
+  });
+
+  const close = async () => {
+    if (closed) return;
+    closed = true;
+    if (pending) {
+      clearTimeout(pending.timer);
+      pending = null;
+    }
+    await worker.terminate();
+  };
+
+  try {
+    await readyPromise;
+  } catch (err) {
+    await close().catch(() => {});
+    throw err;
+  }
+
+  const call = (req, timeoutMs = ALIGN_GUARD_TIMEOUT_MS) => {
+    if (closed) return Promise.reject(new Error('align 隔离 Worker 已关闭'));
+    if (pending) return Promise.reject(new Error('align 隔离 Worker 不允许并发重入'));
+    const id = nextId++;
+    return new Promise((resolve, reject) => {
+      // watchdog: READY 握手后单次同步 align() 限时保护，超时立即 terminate Worker 防死循环
+      const timer = setTimeout(() => {
+        if (!pending || pending.id !== id) return;
+        pending = null;
+        closed = true;
+        worker.terminate().then(
+          () => reject(new Error(`align 同步执行超过 ${timeoutMs}ms 未返回，疑似陷入死循环`)),
+          (termErr) => reject(new Error(`align 同步执行超时且终止 Worker 失败: ${termErr?.message ?? termErr}`)),
+        );
+      }, timeoutMs);
+      timer.unref();
+      pending = { id, resolve, reject, timer };
+      worker.postMessage({ id, req });
+    });
+  };
+
+  return { call, close };
+}
+
+test('align.stretch：非 music 路径步长过小与网格超限立即拒收，不陷入同步死循环', async (t) => {
+  const guard = await createAlignWorkerGuard();
+  t.after(() => guard.close());
+
+  const env = [0.1, 0.9, 0.2, 0.8];
+
   // stretchStep 过小（如 Number.MIN_VALUE）会导致 sSteps = Infinity 同步死循环，必须在进入搜索前拒收
-  const tinyStep = runInChild('{ stretch: { filmEnvelope: [0.1, 0.9, 0.2, 0.8], trackEnvelope: [0.1, 0.9, 0.2, 0.8], stretchStep: Number.MIN_VALUE } }');
+  const tinyStep = await guard.call({
+    stretch: { filmEnvelope: env, trackEnvelope: env, stretchStep: Number.MIN_VALUE },
+  });
   assert.equal(tinyStep.ok, false, JSON.stringify(tinyStep));
   assert.equal(tinyStep.error.code, 'usage.bad-argument');
   assert.match(tinyStep.error.message, /stretchStep/);
 
   // 上界溢出或候选网格超限同样在搜索或打开媒体前立即拒收
-  for (const expr of [
-    '{ stretch: { filmEnvelope: [0.1, 0.9, 0.2, 0.8], trackEnvelope: [0.1, 0.9, 0.2, 0.8], stretchRange: [1, Number.MAX_VALUE] } }',
-    '{ stretch: { filmEnvelope: [0.1, 0.9, 0.2, 0.8], trackEnvelope: [0.1, 0.9, 0.2, 0.8], stretchRange: [0.99, 1.03], stretchStep: 0.000001 } }',
-    '{ media: { filmPath: "missing-film.wav", trackPath: "missing-track.wav", stretchStep: Number.MIN_VALUE } }',
+  for (const req of [
+    { stretch: { filmEnvelope: env, trackEnvelope: env, stretchRange: [1, Number.MAX_VALUE] } },
+    { stretch: { filmEnvelope: env, trackEnvelope: env, stretchRange: [0.99, 1.03], stretchStep: 0.000001 } },
+    { media: { filmPath: 'missing-film.wav', trackPath: 'missing-track.wav', stretchStep: Number.MIN_VALUE } },
+    { stretch: { filmEnvelope: env, trackEnvelope: env, stretchRange: [1e-10, 1] } },
+    { stretch: { filmEnvelope: env, trackEnvelope: env, maxOffsetSec: Number.MAX_VALUE } },
+    { stretch: { filmEnvelope: env, trackEnvelope: env, stepSec: Number.MIN_VALUE, maxOffsetSec: 1 } },
   ]) {
-    const bad = runInChild(expr);
-    assert.equal(bad.ok, false, `${expr}: ${JSON.stringify(bad)}`);
-    assert.equal(bad.error.code, 'usage.bad-argument');
-  }
-
-  const env = [0.1, 0.9, 0.2, 0.8];
-  for (const stretch of [
-    { filmEnvelope: env, trackEnvelope: env, stretchRange: [1e-10, 1] },
-    { filmEnvelope: env, trackEnvelope: env, maxOffsetSec: Number.MAX_VALUE },
-    { filmEnvelope: env, trackEnvelope: env, stepSec: Number.MIN_VALUE, maxOffsetSec: 1 },
-  ]) {
-    const bad = observe.align({ stretch });
-    assert.equal(bad.ok, false, JSON.stringify(bad));
+    const bad = await guard.call(req);
+    assert.equal(bad.ok, false, `${JSON.stringify(req)}: ${JSON.stringify(bad)}`);
     assert.equal(bad.error.code, 'usage.bad-argument');
   }
 });
