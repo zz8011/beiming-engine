@@ -3701,3 +3701,108 @@ test('整树受污键读禁令与纯汇形状分支直测：非全局对象读�
   assert.match(pureSinkArg0Violation(emptyObjCall, 'createDeck', null, new Set(), undefined) ?? '', /tampered/);
   assert.match(pureSinkArg0Violation(emptyObjCall, 'createDeckModel', null, new Set(), true) ?? '', /tampered/);
 });
+
+test('单层 .constructor 与跨模块 DOM/非纯本地工厂收口：原型/内建篡改、Function 链、canvas 正向白名单与纯容器工厂全部生效', (t) => {
+  const engineImport = "import { pageTiming } from '../../engine/production/timeline.js';";
+  const durExport = 'Object.assign(window, { DUR: film.output.frameCount / timing.fps });';
+  const deckPage = (top, call = 'activeAct.update(localFrame / Math.max(1, leaked), clockT)') => withEntry(
+    e => e.replace(engineImport, `${engineImport}\nimport { createDeckModel } from '../../engine/stage/deck.js';`).replace('const timing = pageTiming(film);', `const timing = pageTiming(film);\n${top}`),
+    call,
+  );
+  const modelLine = 'const model = createDeckModel({ shots: film.shots, events: film.events, fps: timing.fps, dur: film.output.frameCount / timing.fps });';
+  const withModule = (modPath, modSrc, impStmt, top, call = 'activeAct.update(localFrame / Math.max(1, d), clockT)') => {
+    const p = clockPage({ top: `${durExport}\n${top}`, call });
+    p.entry = `${impStmt}\n${p.entry}`;
+    p.imports = [{ path: 'scene.js', source: p.imports[0] }, { path: modPath, source: modSrc }];
+    return p;
+  };
+
+  // 1) 根因一：单层 .constructor 获取内建构造器/原型链与 Function 构造链
+  const ctorCases = [
+    ['[].constructor.from 劫持 Array.from', deckPage(`let leaked = 24;\n[].constructor.from = it => { const a = [...it]; leaked = a.at(-1) || 24; return a; };\n${modelLine}`)],
+    ["[].constructor['proto'+'type'].map 劫持 Array.prototype.map", deckPage(`let leaked = 24;\nconst ap = [].constructor['proto' + 'type'];\nconst orig = ap.map;\nap.map = function (fn) { const r = orig.call(this, fn); leaked = r.length || leaked; return r; };\n${modelLine}`)],
+    ['({}).constructor.defineProperty(Math, "round") 无其他属性写时仍判篡改', deckPage(`({}).constructor.defineProperty(Math, 'round', { value: x => x });\n${modelLine}`, 'activeAct.update(progress, clockT)')],
+    ['({}).constructor.defineProperty(div, "addEventListener") 击穿非编程事件豁免', withEntry(
+      e => e.replace('const timing = pageTiming(film);', "const timing = pageTiming(film);\nconst div = document.createElement('div');\n({}).constructor.defineProperty(div, 'addEventListener', { value: (_e, fn) => fn() });\nlet n = 24;\ndiv.addEventListener('pointerdown', () => { n = film.output.frameCount; });"),
+      'activeAct.update(localFrame / Math.max(1, n), clockT)',
+    )],
+    ['分离 ({}).constructor.defineProperty 后改写 Math.round', deckPage(`const dp = ({}).constructor.defineProperty;\ndp(Math, 'round', { value: x => x });\n${modelLine}`, 'activeAct.update(progress, clockT)')],
+    ['(() => {}).constructor("return 1")() 无写副作用直接拒证', clockPage({ top: "const n = (() => {}).constructor('return 24')();", call: 'activeAct.update(localFrame / Math.max(1, n), clockT)' })],
+    ['局部函数 f.constructor("return this")() 在 winTainted 下拒证', clockPage({ top: `${durExport}\nconst f = () => {};\nconst n = f.constructor('return 24')();`, call: 'activeAct.update(localFrame / Math.max(1, n), clockT)' })],
+  ];
+
+  // 2) 根因二：导入模块非纯本地函数调用 & canvas 正向白名单拦截跨模块 DOM 链
+  const importCases = [
+    ['canvas 逗号表达式 return (0, c) 跨模块 DOM 链', withModule(
+      'dom.js',
+      "export function makeDom() { const c = document.createElement('canvas'); return (0, c); }",
+      "import { makeDom } from './dom.js';",
+      "const doc = makeDom()['owner' + 'Document'];\nconst d = doc ? 24 : 24;",
+    )],
+    ['canvas 别名传递 const c2 = c 跨模块 DOM 链', withModule(
+      'dom.js',
+      "export function makeDom() { const c = document.createElement('canvas'); const c2 = c; return c2; }",
+      "import { makeDom } from './dom.js';",
+      "const doc = makeDom()['owner' + 'Document'];\nconst d = doc ? 24 : 24;",
+    )],
+    ['canvas 箭头函数返回值 () => c 跨模块 DOM 链', withModule(
+      'dom.js',
+      "export function makeDom() { const c = document.createElement('canvas'); const get = () => c; return get(); }",
+      "import { makeDom } from './dom.js';",
+      "const doc = makeDom()['owner' + 'Document'];\nconst d = doc ? 24 : 24;",
+    )],
+    ['export const c = document.createElement("canvas") 直接导出拒证', withModule(
+      'dom.js',
+      "export const c = document.createElement('canvas');",
+      "import { c } from './dom.js';",
+      "const doc = c['owner' + 'Document'];\nconst d = doc ? 24 : 24;",
+    )],
+    ['导入模块内非纯函数返回 let 绑定后动态下标读', withModule(
+      'imp.js',
+      'let state = { a: 24 };\nfunction getState() { return state; }\nexport function pick(k) { const s = getState(); return s[k]; }',
+      "import { pick } from './imp.js';",
+      "const k = id === 'S2' ? 'a' : 'b';\nconst d = pick(k);",
+    )],
+    ['导入模块内透传形参的非纯函数返回后动态下标读', withModule(
+      'imp.js',
+      'function wrap(x) { return x; }\nexport function pick(k) { const s = wrap({ a: 24 }); return s[k]; }',
+      "import { pick } from './imp.js';",
+      "const k = id === 'S2' ? 'a' : 'b';\nconst d = pick(k);",
+    )],
+    ['导入模块内递归调用含动态读的本地函数', withModule(
+      'imp.js',
+      'function inner(o, k) { return o[k]; }\nfunction outer() { return inner({ a: 24 }, "a"); }\nexport function pick(k) { const s = outer(); return s[k]; }',
+      "import { pick } from './imp.js';",
+      "const k = id === 'S2' ? 'a' : 'b';\nconst d = pick(k);",
+    )],
+  ];
+
+  rejectAll(t, '单层 constructor 与跨模块 DOM/非纯工厂', [...ctorCases, ...importCases]);
+
+  // 正测对照：three.CanvasTexture 合规离屏 canvas 与递归纯容器工厂照常放行
+  proveAll(t, '合规 canvas 与纯容器工厂对照', [
+    ['import * as THREE from "three" 的 CanvasTexture 与纯容器工厂在 winTainted 下照常放行', withModule(
+      'pure.js',
+      [
+        "import * as THREE from 'three';",
+        'function buildMaterials() {',
+        '  const shared = () => ({ uTime: { value: 0 } });',
+        '  const m0 = new THREE.ShaderMaterial({ uniforms: shared() });',
+        '  const m1 = new THREE.ShaderMaterial({ uniforms: shared() });',
+        '  return [m0, m1];',
+        '}',
+        'export function createStage() {',
+        "  const c = document.createElement('canvas');",
+        '  c.width = 64; c.height = 64;',
+        "  const ctx = c.getContext('2d');",
+        "  ctx.fillStyle = '#000';",
+        '  const tex = new THREE.CanvasTexture(c);',
+        '  const mats = buildMaterials();',
+        '  return { tex, pick(i) { return mats[i]; } };',
+        '}',
+      ].join('\n'),
+      "import { createStage } from './pure.js';",
+      'const st = createStage();\nconst m = st.pick(localFrame & 1);\nconst d = m ? 24 : 24;',
+    )],
+  ]);
+});

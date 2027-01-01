@@ -1,0 +1,1 @@
+- 收口镜头时钟证明器 `engine/production/shot-clock-audit.mjs` 的单层 `.constructor` 与跨模块工厂边界：将 `'constructor'` 纳入 `PROTO_REF_KEYS` 并覆盖未跟踪反射写与函数 `.constructor` 构造链，将导入模块 `canvasIds` 收口为正向白名单，取消 `!isEntry && localFns.has(b)` 无条件放行而仅放行递归证明无 DOM / 无动态读的纯容器工厂，并在头部补充威胁模型与 Non-Goals 声明；对作品画面无影响。
