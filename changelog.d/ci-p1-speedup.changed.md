@@ -1,1 +1,0 @@
-- CI P1 提速：并行拆分 `rust (core-render)` 为 `default` / `script-runtime` 两档并引入锁定 SHA-256 的 `cargo-nextest`（零重试）；基于基线实测对 `unit-shard`（8 片）与 `windows-paths`（15 路，含 `tests-offscreen-a/b` LPT 二分及 `env` 归并 `tests-bench`）无损重平衡；`render` hybrid 模式满载 5 槽 `ci-isolated-cpu` 池吃下 `tests-rest-a` 与 `tests-render-env`；补齐 `env-smoke-matrix` Windows Defender 排除静态与负向变异断言（BE-PR420-P2-3）。
