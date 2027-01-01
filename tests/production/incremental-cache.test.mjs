@@ -2874,8 +2874,9 @@ test('负测 39（必红）：计算属性取窗、敏感根方法调用返回�
       ['传递导入带查询串 ./config.js?v=2', { 'main.js': pageEntry(), 'scene2.js': sceneSrc("import { CFG } from './config.js?v=2';\nvoid CFG;"), 'config.js': evil }, false],
       ['无扩展名 ./config', encoded('./config', { config: evil }), false],
       ['双重编码 ./config.%256As', encoded('./config.%256As', { 'config.%6As': evil }), false],
-      // 下面四条故意不放解码后对应的文件：服务器会 404 / 400，采集器同样拒收
-      ['./config.JS 服务器按 JS 提供、文件不在', { 'main.js': pageEntry('./config.JS'), 'scene2.js': sceneSrc(''), 'config.js': evil }, true],
+      // 下面三条故意不放解码后对应的文件：服务器会 404 / 400，采集器同样拒收
+      // 文件名必须跨平台大小写敏感（NTFS / APFS 不区分大小写，若目录里恰有 config.js，'.JS' 会静默命中它而采集成功）
+      ['./missing.JS 文件不在', { 'main.js': pageEntry('./missing.JS'), 'scene2.js': sceneSrc('') }, true],
       ['./config.js?v=1 文件不在', { 'main.js': pageEntry('./config.js?v=1'), 'scene2.js': sceneSrc('') }, true],
       ['./config.js#frag 文件不在', { 'main.js': pageEntry('./config.js#frag'), 'scene2.js': sceneSrc('') }, true],
       ['畸形编码 ./config.%ZZ', encoded('./config.%ZZ', { 'config.%ZZ': evil }), true],
@@ -2885,6 +2886,21 @@ test('负测 39（必红）：计算属性取窗、敏感根方法调用返回�
     write({ 'main.js': pageEntry('./..%2Foutside.js'), 'scene2.js': sceneSrc(''), 'config.js': benign, '../outside.js': evil });
     assertGlobal('编码导入：越界 ./..%2Foutside.js（外部文件存在）', true);
     total++;
+    // 大小写不同的扩展名但目录里确有 config.js：大小写不敏感 FS（NTFS / APFS）会静默读到 config.js、大小写敏感 FS 直接 ENOENT。
+    // 两种结果都不得放行：采集到就是 evil、必须拒证判 global；采不到就 fail-closed，同样判 global、ripple 后不复用。
+    // 断言只锚定两种结果共有的语义（判 global + 不复用 + 要么拒收要么拒证），跨平台确定必过，且任何平台都无法借大小写折叠绕过审计
+    {
+      write({ 'main.js': pageEntry('./config.JS'), 'scene2.js': sceneSrc(''), 'config.js': evil });
+      const { sources, deps, plan } = run();
+      assert.equal(deps.clock, 'global', `编码导入：./config.JS 大小写折叠到已有 config.js：必须判 global，收到 ${JSON.stringify(deps.clockProof)}`);
+      assert.deepEqual(plan.reusedShots, [], '编码导入：./config.JS 大小写折叠：ripple 后不得复用');
+      if (sources.S2) {
+        const proof = proveShotLocalClock(sources.S2);
+        assert.equal(proof.proven, false, '编码导入：./config.JS 大小写折叠采到脏 config.js：proveShotLocalClock 必须拒证');
+        assert.notEqual(proof.reasons[0], 'unbalanced-source', '编码导入：./config.JS 大小写折叠：样本必须是合法 JS');
+      }
+      total++;
+    }
 
     // 9) 正测对照：白名单内的正当用法、局部新建容器、非 JS 静态资源、被采到的编码导入都保持 local
     write(inScene([
@@ -2925,7 +2941,7 @@ test('负测 39（必红）：计算属性取窗、敏感根方法调用返回�
     }
 
     assert.ok(windowGetterCases.length && rootCallCases.length && rootKeyCases.length && renderWriteCases.length && unknownTargetCases.length && benchCases.length && importCases.length, '样本分母不能为 0');
-    console.log(`全局对象逃逸与编码导入负样本 ${total} 条（取窗 getter ${windowGetterCases.length}、敏感根当 callee ${rootCallCases.length}、白名单外的全局键 ${rootKeyCases.length}、__RENDER 写禁令 ${renderWriteCases.length}、未知对象动态键写与反射改写 ${unknownTargetCases.length}、location / history ${benchCases.length}、未采集引擎对象 3、编码导入 ${importCases.length + 1}）全部判 global；服务器 MIME 表 ${Object.keys(MIME).length} 个扩展名的免源码口径与服务器一致`);
+    console.log(`全局对象逃逸与编码导入负样本 ${total} 条（取窗 getter ${windowGetterCases.length}、敏感根当 callee ${rootCallCases.length}、白名单外的全局键 ${rootKeyCases.length}、__RENDER 写禁令 ${renderWriteCases.length}、未知对象动态键写与反射改写 ${unknownTargetCases.length}、location / history ${benchCases.length}、未采集引擎对象 3、编码导入 ${importCases.length + 2}）全部判 global；服务器 MIME 表 ${Object.keys(MIME).length} 个扩展名的免源码口径与服务器一致`);
   } finally {
     await fsRetryRm(tmp, { recursive: true, force: true });
   }
