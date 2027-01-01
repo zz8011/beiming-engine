@@ -661,8 +661,6 @@ const eachReflWriteEntry = (info, cb) => {
 
 function findDynamicCodeViolation(ast, sc = null) {
   const scopes = sc ?? buildScopes(ast);
-  const fnBindings = new Set(), isFnRef = e => { const c = unwrapChain(e); return isFnNode(c) || (c?.type === 'Identifier' && fnBindings.has(scopes.resolve(c, c.name))); };
-  walk(ast, n => { const id = n.type === 'FunctionDeclaration' ? n.id : ((n.type === 'VariableDeclarator' && n.id.type === 'Identifier' && isFnRef(n.init)) ? n.id : (n.type === 'AssignmentExpression' && n.left.type === 'Identifier' && isFnRef(n.right) ? n.left : null)); const b = id && scopes.resolve(id, id.name); if (b) fnBindings.add(b); });
   let err = null;
   walk(ast, (node, parent) => {
     if (err) return false;
@@ -718,9 +716,9 @@ function findDynamicCodeViolation(ast, sc = null) {
         return false;
       }
     }
-    if ((node.type === 'MemberExpression' || node.type === 'OptionalMemberExpression') && staticKey(node.property, node.computed) === 'constructor') {
+    if (node.type === 'MemberExpression' && staticKey(node.property, node.computed) === 'constructor') {
       const obj = unwrapChain(node.object);
-      if ((obj?.type === 'MemberExpression' && staticKey(obj.property, obj.computed) === 'constructor') || isFnRef(obj)) {
+      if (obj?.type === 'MemberExpression' && staticKey(obj.property, obj.computed) === 'constructor') {
         err = 'dynamic code execution (Function) is not provable';
         return false;
       }
@@ -1172,11 +1170,11 @@ function hasProtoOrBuiltinTampering(entryCtx, importCtxs) {
       else if (node.type === 'TemplateLiteral') flagKey(staticKey(node, true));
       else if (node.type === 'Identifier' && !isNonReadIdent(node, p)) { if (PROTO_FORBIDDEN_KEYS.has(node.name)) tampered = true; else if (node.name === 'getPrototypeOf') hasProtoOrEscapedBuiltin = true; }
       else if (node.type === 'MemberExpression' || node.type === 'OptionalMemberExpression') {
-        const k = staticKey(node.property, node.computed); flagKey(k);
+        const k = staticKey(node.property, node.computed); flagKey(k); if (k === 'constructor' || (node.computed && k === null)) hasAnyWrite = true;
         if (k && REFLECTIVE_MUTATORS.has(k)) { hasAnyWrite = true; if (node.type === 'MemberExpression' && reflTracker.nsOf(node.object) && !isTrackedReflAccess(node, modParents)) tampered = true; }
       } else if (node.type === 'Property' || (node.type === 'MethodDefinition' && node.kind !== 'constructor') || node.type === 'PropertyDefinition') {
         const k = staticKey(node.key, node.computed); flagKey(k);
-        if (node.type === 'Property' && p?.type === 'ObjectPattern' && k) { if (PROTECTED_BUILTINS.has(k)) hasProtoOrEscapedBuiltin = true; if (REFLECTIVE_MUTATORS.has(k)) hasAnyWrite = true; }
+        if (node.type === 'Property' && p?.type === 'ObjectPattern') { if (k && PROTECTED_BUILTINS.has(k)) hasProtoOrEscapedBuiltin = true; if (k === 'constructor' || (k && REFLECTIVE_MUTATORS.has(k)) || (node.computed && k === null)) hasAnyWrite = true; }
       }
       eachStmtWriteLeaf(node, t => {
         if (t.type === 'Identifier' && PROTECTED_BUILTINS.has(t.name) && sc.resolve(t, t.name) === null) tampered = true;
@@ -1188,7 +1186,7 @@ function hasProtoOrBuiltinTampering(entryCtx, importCtxs) {
       });
       if (!tampered && node.type === 'CallExpression') {
         const cal = unwrapChain(node.callee), info = reflTracker.callInfo(node);
-        if ((cal?.type === 'MemberExpression' && (cal.computed || staticKey(cal.property, cal.computed) === 'constructor')) || reflTracker.isReflectApply(node)) hasAnyWrite = true;
+        if ((cal?.type === 'MemberExpression' && cal.computed) || reflTracker.isReflectApply(node)) hasAnyWrite = true;
         if (info?.method === 'getPrototypeOf') hasProtoOrEscapedBuiltin = true;
         if (info && REFLECTIVE_MUTATORS.has(info.method)) {
           hasAnyWrite = true;
@@ -3208,9 +3206,9 @@ function findTaintedGlobalViolation(entryCtx, importCtxs, winTainted, skippedSub
   // 导入模块预检：仅放行未向外暴露 DOM 且导出函数不写形参的本地导入作为安全容器来源
   const impMeta = new Map();
   for (const impCtx of importCtxs) {
-    const { ast: iAst, scopes: iSc, parents: iPar, reflTracker: iRefl } = impCtx, canvasIds = new Set(), expParams = new Set(), threeNs = new Set();
+    const { ast: iAst, scopes: iSc, parents: iPar, reflTracker: iRefl } = impCtx, canvasIds = new Set(), expParams = new Set(), threeNs = new Set(), fnDecls = new Map(), expFns = [], mutatedIds = new Set();
     let domUnsafe = false, expParamMut = false;
-    for (const st of iAst.body ?? []) { if (st.type === 'ImportDeclaration' && st.source?.value === 'three') for (const sp of st.specifiers) if (sp.type !== 'ImportSpecifier') threeNs.add(iSc.resolve(sp.local, sp.local.name)); if ((st.type === 'ExportNamedDeclaration' || st.type === 'ExportDefaultDeclaration') && st.declaration?.type === 'FunctionDeclaration') for (const p of st.declaration.params) for (const id of collectPatternIds(p)) { const b = iSc.resolve(id, id.name); if (b) expParams.add(b); } }
+    for (const st of iAst.body ?? []) { if (st.type === 'ImportDeclaration' && st.source?.value === 'three') for (const sp of st.specifiers) if (sp.type !== 'ImportSpecifier') threeNs.add(iSc.resolve(sp.local, sp.local.name)); if (st.type === 'FunctionDeclaration' && st.id) { const b = iSc.resolve(st.id, st.id.name); if (b) fnDecls.set(b, st); } if ((st.type === 'ExportNamedDeclaration' || st.type === 'ExportDefaultDeclaration') && st.declaration?.type === 'FunctionDeclaration') { const fn = st.declaration, b = fn.id && iSc.resolve(fn.id, fn.id.name); if (b) fnDecls.set(b, fn); if (st.type === 'ExportNamedDeclaration' && fn.id) expFns.push([fn.id.name, fn]); for (const p of fn.params) for (const id of collectPatternIds(p)) { const pb = iSc.resolve(id, id.name); if (pb) expParams.add(pb); } } }
     const markExpMut = tgt => { const r = tgt ? rootIdentifier(tgt) : null; if (r && expParams.has(iSc.resolve(r, r.name))) expParamMut = true; };
     walk(iAst, (n, p) => {
       const ep = p ?? iPar.get(n);
@@ -3219,33 +3217,34 @@ function findTaintedGlobalViolation(entryCtx, importCtxs, winTainted, skippedSub
         const decl = call?.type === 'CallExpression' && call.callee === ep && staticKey(call.arguments[0], true)?.toLowerCase() === 'canvas' ? iPar.get(call) : null;
         if (decl?.type === 'VariableDeclarator' && decl.id.type === 'Identifier' && iPar.get(decl)?.kind === 'const' && iPar.get(iPar.get(decl))?.type !== 'ExportNamedDeclaration') { const cb = iSc.resolve(decl.id, decl.id.name); if (cb) canvasIds.add(cb); } else domUnsafe = true;
       }
-      eachStmtWriteLeaf(n, t => { if (t.type === 'MemberExpression') markExpMut(t.object); });
+      eachStmtWriteLeaf(n, t => { if (t.type === 'Identifier') { const b = iSc.resolve(t, t.name); if (b) mutatedIds.add(b); } else if (t.type === 'MemberExpression') markExpMut(t.object); });
       if (n.type === 'CallExpression') {
         const cal = unwrapChain(n.callee), info = iRefl.callInfo(n);
         if (info && REFLECTIVE_MUTATORS.has(info.method)) markExpMut(info.args[0]);
         if (cal?.type === 'MemberExpression' && MUTATOR_METHODS.has(staticKey(cal.property, cal.computed))) markExpMut(cal.object);
       }
     });
-    const canvasCtxIds = new Set(), canvasTexIds = new Set(), texReturnExports = new Set(), texReturnFns = new Set(), isThreeNew = ne => ne?.type === 'NewExpression' && ne.callee?.type === 'MemberExpression' && !ne.callee.computed && ne.callee.object?.type === 'Identifier' && threeNs.has(iSc.resolve(ne.callee.object, ne.callee.object.name));
-    const inThreeNew = n => { let cur = n, p = iPar.get(cur); while (p?.type === 'Property' && p.value === cur && iPar.get(p)?.type === 'ObjectExpression') { cur = iPar.get(p); p = iPar.get(cur); } return Boolean(p?.type === 'NewExpression' && p.arguments.includes(cur) && isThreeNew(p)); };
-    const markTexExport = ret => { for (let cur = iPar.get(ret); cur; cur = iPar.get(cur)) if (isFnNode(cur)) { const fp = iPar.get(cur), name = fp?.type === 'ExportNamedDeclaration' ? cur.id?.name : (fp?.type === 'ExportDefaultDeclaration' ? 'default' : null); if (!name) return false; texReturnExports.add(name); if (cur.id) { const b = iSc.resolve(cur.id, cur.id.name); if (b) texReturnFns.add(b); } return true; } return false; };
-    const recordDerived = (callNode, isTex) => { const cp = iPar.get(callNode); if (cp?.type === 'ExpressionStatement' || (isTex && inThreeNew(callNode))) return true; if (cp?.type === 'VariableDeclarator' && cp.init === callNode && cp.id.type === 'Identifier' && iPar.get(cp)?.kind === 'const' && iPar.get(iPar.get(cp))?.type !== 'ExportNamedDeclaration') { const db = iSc.resolve(cp.id, cp.id.name); if (db) { (isTex ? canvasTexIds : canvasCtxIds).add(db); return true; } } return false; };
-    const isSafeCanvasUse = (n, ep) => (ep?.type === 'MemberExpression' && ep.object === n && !ep.computed && (staticKey(ep.property, false) === 'width' || staticKey(ep.property, false) === 'height' || (staticKey(ep.property, false) === 'getContext' && iPar.get(ep)?.type === 'CallExpression' && iPar.get(ep).callee === ep && recordDerived(iPar.get(ep), false))))
-      || Boolean(ep?.type === 'NewExpression' && ep.arguments[0] === n && ep.arguments.every(a => a?.type !== 'SpreadElement') && isThreeNew(ep) && staticKey(ep.callee.property, false) === 'CanvasTexture' && recordDerived(ep, true));
-    const isSafeDerivedUse = (n, ep, isTex) => { if (isTex && (inThreeNew(n) || (ep?.type === 'ReturnStatement' && ep.argument === n && markTexExport(ep)))) return true; if (ep?.type !== 'MemberExpression' || ep.object !== n || ep.computed) return false; const k = staticKey(ep.property, false), p2 = iPar.get(ep); if (!k || k === 'canvas' || k === 'image' || k === 'source' || k === 'constructor' || k === '__proto__') return false; return (p2?.type === 'AssignmentExpression' && p2.left === ep) || (p2?.type === 'CallExpression' && p2.callee === ep && (!isTex || iPar.get(p2)?.type === 'ExpressionStatement')) || Boolean(p2?.type === 'MemberExpression' && p2.object === ep && !p2.computed && iPar.get(p2)?.type === 'CallExpression' && iPar.get(p2).callee === p2 && (!isTex || iPar.get(iPar.get(p2))?.type === 'ExpressionStatement')); };
+    const canvasCtxIds = new Set(), canvasTexIds = new Set(), texMatIds = new Set(), texMeshIds = new Set(), texReturnExports = new Set(), texReturnFns = new Set(), texSinkExports = new Set(), isThreeNew = ne => ne?.type === 'NewExpression' && ne.callee?.type === 'MemberExpression' && !ne.callee.computed && ne.callee.object?.type === 'Identifier' && threeNs.has(iSc.resolve(ne.callee.object, ne.callee.object.name));
+    const threeNewOf = n => { let cur = n, p = iPar.get(cur); while ((p?.type === 'Property' && p.value === cur && iPar.get(p)?.type === 'ObjectExpression') || (p?.type === 'ConditionalExpression' && (p.consequent === cur || p.alternate === cur))) { cur = p.type === 'Property' ? iPar.get(p) : p; p = iPar.get(cur); } return p?.type === 'NewExpression' && p.arguments.includes(cur) && isThreeNew(p) ? p : null; }, constBindOf = node => { const cp = iPar.get(node); return cp?.type === 'VariableDeclarator' && cp.init === node && cp.id.type === 'Identifier' && iPar.get(cp)?.kind === 'const' && iPar.get(iPar.get(cp))?.type !== 'ExportNamedDeclaration' ? iSc.resolve(cp.id, cp.id.name) : null; };
+    const retNodeOf = n => { for (let c = n, p = iPar.get(c); p; c = p, p = iPar.get(c)) { if ((p.type === 'ReturnStatement' && p.argument === c) || (p.type === 'ArrowFunctionExpression' && p.body === c)) return p; if (!(p.type === 'ObjectExpression' || p.type === 'ArrayExpression' || (p.type === 'Property' && p.value === c) || p.type === 'ConditionalExpression' || p.type === 'LogicalExpression' || p.type === 'SequenceExpression' || p.type === 'ChainExpression' || ((p.type === 'MemberExpression' || p.type === 'OptionalMemberExpression') && p.object === c))) break; } return null; }, markTexExport = ret => { for (let cur = isFnNode(ret) ? ret : iPar.get(ret); cur; cur = iPar.get(cur)) if (isFnNode(cur)) { const fp = iPar.get(cur), id = fp?.type === 'ExportNamedDeclaration' ? cur.id : (fp?.type === 'VariableDeclarator' && fp.init === cur && fp.id?.type === 'Identifier' && iPar.get(iPar.get(fp))?.type === 'ExportNamedDeclaration' ? fp.id : null), name = id?.name ?? (fp?.type === 'ExportDefaultDeclaration' ? 'default' : null); if (!name) return false; texReturnExports.add(name); if (id) { const b = iSc.resolve(id, id.name); if (b) texReturnFns.add(b); } return true; } return false; };
+    const checkMesh = (ne, allowMark, meshes) => { const rn = retNodeOf(ne); if (rn) return allowMark ? markTexExport(rn) : false; const fb = constBindOf(ne); if (fb) meshes.add(fb); return true; }, checkThreeNew = (n, allowMark, mats, meshes) => { const ne = threeNewOf(n); if (!ne) return false; const rn = retNodeOf(ne); if (rn) return allowMark ? markTexExport(rn) : false; const mb = constBindOf(ne); if (mb) { mats.add(mb); return true; } const ne2 = threeNewOf(ne); return Boolean(ne2) && checkMesh(ne2, allowMark, meshes); }, recordDerived = (callNode, isTex) => { const cp = iPar.get(callNode); if (cp?.type === 'ExpressionStatement' || (isTex && checkThreeNew(callNode, true, texMatIds, texMeshIds))) return true; const db = constBindOf(callNode); if (db) { (isTex ? canvasTexIds : canvasCtxIds).add(db); return true; } return false; };
+    const checkMatsMeshes = (roots, mats, meshes, allowMark) => { let ok = true; if (mats.size) for (const rt of roots) walk(rt, (n, p) => { const ep = p ?? iPar.get(n), b = n.type === 'Identifier' && !isNonReadIdent(n, ep) ? iSc.resolve(n, n.name) : null; if (!ok || !b || !mats.has(b)) return; const rn = retNodeOf(n); if (rn) { if (!(allowMark && markTexExport(rn))) ok = false; return; } const ne2 = threeNewOf(n); if (ne2) { if (!checkMesh(ne2, allowMark, meshes)) ok = false; return; } let c = n, q = ep; while (q?.type === 'MemberExpression' && q.object === c && !q.computed) { c = q; q = iPar.get(c); } if (!(c !== n && ((q?.type === 'AssignmentExpression' && q.left === c) || (q?.type === 'CallExpression' && q.callee === c && iPar.get(q)?.type === 'ExpressionStatement')))) ok = false; }); if (ok && meshes.size) for (const rt of roots) walk(rt, (n, p) => { const ep = p ?? iPar.get(n), b = n.type === 'Identifier' && !isNonReadIdent(n, ep) ? iSc.resolve(n, n.name) : null; if (ok && b && meshes.has(b)) { const rn = retNodeOf(n); if (rn && !(allowMark && markTexExport(rn))) ok = false; } }); return ok; };
+    const isSafeCanvasUse = (n, ep) => (ep?.type === 'MemberExpression' && ep.object === n && !ep.computed && (staticKey(ep.property, false) === 'width' || staticKey(ep.property, false) === 'height' || (staticKey(ep.property, false) === 'getContext' && iPar.get(ep)?.type === 'CallExpression' && iPar.get(ep).callee === ep && recordDerived(iPar.get(ep), false)))) || Boolean(ep?.type === 'NewExpression' && ep.arguments[0] === n && ep.arguments.every(a => a?.type !== 'SpreadElement') && isThreeNew(ep) && staticKey(ep.callee.property, false) === 'CanvasTexture' && recordDerived(ep, true));
+    const isSafeDerivedUse = (n, ep, isTex) => { if (isTex && (checkThreeNew(n, true, texMatIds, texMeshIds) || (((ep?.type === 'ReturnStatement' && ep.argument === n) || (ep?.type === 'ArrowFunctionExpression' && ep.body === n)) && markTexExport(ep)))) return true; if (ep?.type !== 'MemberExpression' || ep.object !== n || ep.computed) return false; const k = staticKey(ep.property, false), p2 = iPar.get(ep); if (!k || k === 'canvas' || k === 'image' || k === 'source' || k === 'constructor' || k === '__proto__') return false; return (p2?.type === 'AssignmentExpression' && p2.left === ep) || (p2?.type === 'CallExpression' && p2.callee === ep && (!isTex || iPar.get(p2)?.type === 'ExpressionStatement')) || Boolean(p2?.type === 'MemberExpression' && p2.object === ep && !p2.computed && iPar.get(p2)?.type === 'CallExpression' && iPar.get(p2).callee === p2 && (!isTex || iPar.get(iPar.get(p2))?.type === 'ExpressionStatement')); };
     if (!domUnsafe && canvasIds.size) {
       walk(iAst, (n, p) => { const ep = p ?? iPar.get(n); if (domUnsafe) return false; if ((n.type === 'MemberExpression' || n.type === 'OptionalMemberExpression') && (staticKey(n.property, n.computed) === 'canvas' || staticKey(n.property, n.computed) === 'image')) { domUnsafe = true; return false; } if (n.type === 'Identifier' && !isNonReadIdent(n, ep) && canvasIds.has(iSc.resolve(n, n.name)) && !isSafeCanvasUse(n, ep)) domUnsafe = true; });
       if (!domUnsafe && (canvasCtxIds.size || canvasTexIds.size)) walk(iAst, (n, p) => { const ep = p ?? iPar.get(n), b = n.type === 'Identifier' && !isNonReadIdent(n, ep) ? iSc.resolve(n, n.name) : null; if (!domUnsafe && b && ((canvasCtxIds.has(b) && !isSafeDerivedUse(n, ep, false)) || (canvasTexIds.has(b) && !isSafeDerivedUse(n, ep, true)))) domUnsafe = true; });
-      if (!domUnsafe && texReturnFns.size) walk(iAst, (n, p) => { const ep = p ?? iPar.get(n); if (!domUnsafe && n.type === 'Identifier' && ep?.type !== 'FunctionDeclaration' && texReturnFns.has(iSc.resolve(n, n.name))) domUnsafe = true; });
+      if (!domUnsafe && !checkMatsMeshes([iAst], texMatIds, texMeshIds, true)) domUnsafe = true; else if (!domUnsafe && texReturnFns.size) walk(iAst, (n, p) => { const ep = p ?? iPar.get(n); if (!domUnsafe && n.type === 'Identifier' && !isNonReadIdent(n, ep) && texReturnFns.has(iSc.resolve(n, n.name))) domUnsafe = true; });
     }
-    impMeta.set(impCtx, { domFree: !domUnsafe, roParams: !domUnsafe && !expParamMut, threeNs, texReturnExports });
+    if (!domUnsafe) for (const [expName, fn] of expFns) if (!texReturnExports.has(expName) && fn.params.length && fn.params.every(p => p.type === 'Identifier')) { const tracked = new Set(fn.params.map(p => iSc.resolve(p, p.name)).filter(Boolean)), mats = new Set(), meshes = new Set(), q = [fn], seen = new Set([fn]); let ok = true; while (ok && q.length) walk(q.pop().body, (n, p) => { if (!ok) return false; const ep = p ?? iPar.get(n); if (n.type !== 'Identifier' || isNonReadIdent(n, ep)) return; if (n.name === 'arguments' && iSc.resolve(n, 'arguments') === null) { ok = false; return false; } const b = iSc.resolve(n, n.name); if (!tracked.has(b)) return; if (checkThreeNew(n, false, mats, meshes)) return; if (ep?.type === 'CallExpression' && ep.callee?.type === 'Identifier' && ep.arguments.every(a => a?.type !== 'SpreadElement')) { const fb = iSc.resolve(ep.callee, ep.callee.name), tf = fb && !mutatedIds.has(fb) ? fnDecls.get(fb) : null; if (tf) { let allOk = false; for (let i = 0; i < ep.arguments.length; i++) if (ep.arguments[i] === n) { const pb = tf.params[i]?.type === 'Identifier' ? iSc.resolve(tf.params[i], tf.params[i].name) : null; if (!pb) { allOk = false; break; } allOk = true; if (!tracked.has(pb)) { tracked.add(pb); if (seen.has(tf)) q.push(tf); } if (!seen.has(tf)) { seen.add(tf); q.push(tf); } } if (allOk) return; } } ok = false; return false; }); if (ok && checkMatsMeshes([...seen].map(f => f.body), mats, meshes, false)) texSinkExports.add(expName); }
+    impMeta.set(impCtx, { domFree: !domUnsafe, roParams: !domUnsafe && !expParamMut, threeNs, texReturnExports, texSinkExports });
   }
 
   for (const ctx of [entryCtx, ...importCtxs]) {
     const { ast, scopes: sc, parents, reflTracker } = ctx, isEntry = ctx === entryCtx;
     if (!ctx.globalTracker.converged || !reflTracker.converged) return 'alias propagation failed to converge while global keys are tainted';
     const constInits = new Map(), mutated = new Set(), writtenProps = new Map(), wxAssetsBindings = new Set();
-    const engineImports = new Set(), engineNamespaces = new Set(), localImports = new Set(), texReturnImports = new Set(), roLocalImports = new Set(), localFns = new Map(), pureFnSeen = new Set(), threeNs = impMeta.get(ctx)?.threeNs ?? new Set();
+    const engineImports = new Set(), engineNamespaces = new Set(), localImports = new Set(), texReturnImports = new Set(), roLocalImports = new Set(), texSinkImports = new Set(), localFns = new Map(), pureFnSeen = new Set(), threeNs = impMeta.get(ctx)?.threeNs ?? new Set();
     const pendingPushes = [], pendingPropWrites = [], pendingCallArgs = [];
     let wxAssetsMutated = false;
     const markWrittenProp = (b, k) => { let s = writtenProps.get(b); if (!s) { s = new Set(); writtenProps.set(b, s); } s.add(k); };
@@ -3257,7 +3256,7 @@ function findTaintedGlobalViolation(entryCtx, importCtxs, winTainted, skippedSub
       for (const sp of st.specifiers) {
         const b = sc.resolve(sp.local, sp.local.name);
         if (b && isEngine) (sp.type === 'ImportNamespaceSpecifier' ? engineNamespaces : engineImports).add(b);
-        else if (b && impCtx && sp.type === 'ImportSpecifier' && meta?.domFree) { const isTex = meta.texReturnExports?.has(staticKey(sp.imported, false)); (isTex ? texReturnImports : localImports).add(b); if (!isTex && meta.roParams) roLocalImports.add(b); }
+        else if (b && impCtx && sp.type === 'ImportSpecifier' && meta?.domFree) { const exp = staticKey(sp.imported, false), isTex = meta.texReturnExports?.has(exp); (isTex ? texReturnImports : localImports).add(b); if (!isTex && meta.roParams) roLocalImports.add(b); if (!isTex && meta.texSinkExports?.has(exp)) texSinkImports.add(b); }
       }
     }
     const skipEntry = n => isEntry && (skippedSubtrees.has(n) || wholeExtraSkip.has(n));
@@ -3325,7 +3324,7 @@ function findTaintedGlobalViolation(entryCtx, importCtxs, winTainted, skippedSub
       if (c.type === 'SequenceExpression') return c.expressions.length > 0 && isSafeNode(c.expressions.at(-1), seen, allowPrim, allowTex);
       if (c.type === 'ArrayExpression') return c.elements.every(el => !el || (el.type !== 'SpreadElement' && isSafeNode(el, seen, true)));
       if (c.type === 'ObjectExpression') return c.properties.every(p => p.type === 'SpreadElement' ? isSafeNode(p.argument, seen, false) : (p.type === 'Property' && !p.computed && p.kind === 'init' && !p.method && staticKey(p.key, false) !== '__proto__' && !winTainted.has(staticKey(p.key, false)) && isSafeNode(p.value, seen, true)));
-      if (c.type === 'NewExpression') { const cal = unwrapChain(c.callee); return ((cal?.type === 'Identifier' && sc.resolve(cal, cal.name) === null && FRESH_CONTAINERS.has(cal.name)) || (cal?.type === 'MemberExpression' && !cal.computed && cal.object?.type === 'Identifier' && threeNs.has(sc.resolve(cal.object, cal.object.name)))) && c.arguments.every(a => a && a.type !== 'SpreadElement' && isSafeNode(a, seen, true, true)); }
+      if (c.type === 'NewExpression') { const cal = unwrapChain(c.callee), isThree = Boolean(cal?.type === 'MemberExpression' && !cal.computed && cal.object?.type === 'Identifier' && threeNs.has(sc.resolve(cal.object, cal.object.name))); return (isThree || (cal?.type === 'Identifier' && sc.resolve(cal, cal.name) === null && FRESH_CONTAINERS.has(cal.name))) && c.arguments.every(a => a && a.type !== 'SpreadElement' && isSafeNode(a, seen, true, isThree)); }
       if (c.type === 'Identifier') {
         if (GLOBAL_REF_OBJECTS.has(c.name) || LOCATION_OBJECTS.has(c.name) || HISTORY_OBJECTS.has(c.name) || DOCUMENT_GLOBAL.has(c.name)) return false;
         const b = sc.resolve(c, c.name);
@@ -3342,9 +3341,9 @@ function findTaintedGlobalViolation(entryCtx, importCtxs, winTainted, skippedSub
         const rb = rootIdentifier(obj) ? sc.resolve(rootIdentifier(obj), rootIdentifier(obj).name) : null, ob = obj?.type === 'Identifier' ? sc.resolve(obj, obj.name) : null;
         return !(rb && writtenProps.get(rb)?.has(k)) && Boolean((ob && engineNamespaces.has(ob)) || isSafeNode(obj, seen, false));
       }
-      if (c.type === 'CallExpression' && c.arguments.every(a => a && a.type !== 'SpreadElement' && isSafeNode(a, seen, true, true))) {
+      if (c.type === 'CallExpression') {
         const cal = unwrapChain(c.callee), b = cal?.type === 'Identifier' ? sc.resolve(cal, cal.name) : (cal?.type === 'MemberExpression' && !cal.computed && cal.object?.type === 'Identifier' ? sc.resolve(cal.object, cal.object.name) : null);
-        return Boolean(b && (cal.type === 'Identifier' ? (engineImports.has(b) || localImports.has(b) || (allowTex && texReturnImports.has(b)) || isPureLocalFn(b, seen)) : engineNamespaces.has(b)));
+        return Boolean(b && (cal.type === 'Identifier' ? (engineImports.has(b) || localImports.has(b) || (allowTex && texReturnImports.has(b)) || isPureLocalFn(b, seen)) : engineNamespaces.has(b))) && c.arguments.every(a => a && a.type !== 'SpreadElement' && isSafeNode(a, seen, true, cal.type === 'Identifier' && texSinkImports.has(b)));
       }
       return false;
     };

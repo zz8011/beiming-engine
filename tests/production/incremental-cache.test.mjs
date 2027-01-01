@@ -3911,3 +3911,120 @@ test('PR #443 R2 P1-1..P1-3 最小必红负测：解构反射写、无 winTainte
     )],
   ]);
 });
+
+test('PR #443 R3 P1-1/P1-2/M3a 终极清零负测：15 条零写 .constructor 绕过、3 条 texReturnExports/allowTex 跨模块缺口与零写反射成员读', (t) => {
+  const noWriteScene = 'export function makeScene() {\n  function update(progress, t) { return Math.sin(t * 0.4) + progress; }\n  return { update };\n}';
+  const noWritePage = (top, call = 'activeAct.update(localFrame / Math.max(1, n), clockT)') => {
+    const p = clockPage({ top, call });
+    p.imports = [noWriteScene];
+    return p;
+  };
+  const durExport = 'Object.assign(window, { DUR: film.output.frameCount / timing.fps });';
+  const withMods = (mods, impStmt, top, call = 'activeAct.update(localFrame / Math.max(1, d), clockT)') => {
+    const p = clockPage({ top: `${durExport}\n${top}`, call });
+    p.entry = `${impStmt}\n${p.entry}`;
+    p.imports = [{ path: 'scene.js', source: p.imports[0] }, ...mods];
+    return p;
+  };
+  const texModSrc = "import * as THREE from 'three';\nexport function makeTex() { const c = document.createElement('canvas'); const tex = new THREE.CanvasTexture(c); tex.needsUpdate = true; return tex; }";
+
+  // 1) P1-1：15 条零写 .constructor -> Function 绕过（加 ['constructor'] / ?.constructor / { ['constructor']: F }）
+  const p11Cases = [
+    ['P1-1 #1 class Helper{}; F = Helper.constructor', noWritePage("class Helper {}\nconst F = Helper.constructor;\nconst n = F('return window.TIMELINE.frameCount')();")],
+    ['P1-1 #2 Helper.prototype.m.constructor', noWritePage("class Helper { m() {} }\nconst F = Helper.prototype.m.constructor;\nconst n = F('return window.TIMELINE.frameCount')();")],
+    ['P1-1 #3 box.f.constructor', noWritePage("const box = { f() {} };\nconst F = box.f.constructor;\nconst n = F('return window.TIMELINE.frameCount')();")],
+    ['P1-1 #4 box={}; C=box.constructor; F=C.constructor', noWritePage("const box = {};\nconst C = box.constructor;\nconst F = C.constructor;\nconst n = F('return window.TIMELINE.frameCount')();")],
+    ['P1-1 #5 fs[0].constructor', noWritePage("const fs = [() => {}];\nconst F = fs[0].constructor;\nconst n = F('return window.TIMELINE.frameCount')();")],
+    ['P1-1 #6 Math.max.constructor', noWritePage("const F = Math.max.constructor;\nconst n = F('return window.TIMELINE.frameCount')();")],
+    ['P1-1 #7 Math.sin.constructor', noWritePage("const F = Math.sin.constructor;\nconst n = F('return window.TIMELINE.frameCount')();")],
+    ['P1-1 #8 [].map.constructor', noWritePage("const F = [].map.constructor;\nconst n = F('return window.TIMELINE.frameCount')();")],
+    ['P1-1 #9 makeScene.constructor', noWritePage("const F = makeScene.constructor;\nconst n = F('return window.TIMELINE.frameCount')();")],
+    ['P1-1 #10 getFn().constructor', noWritePage("function getFn() { return () => {}; }\nconst F = getFn().constructor;\nconst n = F('return window.TIMELINE.frameCount')();")],
+    ['P1-1 #11 Object.getPrototypeOf(()=>{}).constructor', noWritePage("const F = Object.getPrototypeOf(() => {}).constructor;\nconst n = F('return window.TIMELINE.frameCount')();")],
+    ['P1-1 #12 (0, f).constructor', noWritePage("const f = () => {};\nconst F = (0, f).constructor;\nconst n = F('return window.TIMELINE.frameCount')();")],
+    ['P1-1 #13 [][ck][ck] 零写动态键取 Function', noWritePage("const ck = 'constructor';\nconst F = [][ck][ck];\nconst n = F('return window.TIMELINE.frameCount')();")],
+    ['P1-1 #14 提升别名 const g = f; function f(){} g.constructor', noWritePage("const g = f;\nfunction f() {}\nconst F = g.constructor;\nconst n = F('return window.TIMELINE.frameCount')();")],
+    ['P1-1 #15 const { constructor: F } = () => {}', noWritePage("const { constructor: F } = () => {};\nconst n = F('return window.TIMELINE.frameCount')();")],
+    ['P1-1 #15b const { ["constructor"]: F } = () => {}', noWritePage("const { ['constructor']: F } = () => {};\nconst n = F('return window.TIMELINE.frameCount')();")],
+    ['P1-1 #15c 可选链 box.f?.["constructor"]', noWritePage("const box = { f() {} };\nconst F = box.f?.['constructor'];\nconst n = F('return window.TIMELINE.frameCount')();")],
+  ];
+
+  // 2) P1-2：3 处 texReturnExports / allowTex 跨模块 DOM 隔离缺口
+  const p12Cases = [
+    ['P1-2.1 FRESH_CONTAINERS new Array(makeTex()) 透传逃逸', withMods(
+      [{ path: 'tex.js', source: texModSrc }],
+      "import { makeTex } from './tex.js';",
+      "const arr = new Array(makeTex());\nconst img = arr[0]['im' + 'age'];\nconst d = img ? 24 : 24;",
+    )],
+    ['P1-2.2a 直接 return new THREE.MeshBasicMaterial({ map: tex }) 逃逸', withMods(
+      [{ path: 'mat.js', source: "import * as THREE from 'three';\nexport function makeMat() { const c = document.createElement('canvas'); const tex = new THREE.CanvasTexture(c); return new THREE.MeshBasicMaterial({ map: tex }); }" }],
+      "import { makeMat } from './mat.js';",
+      "const mat = makeMat();\nconst img = mat.map['im' + 'age'];\nconst d = img ? 24 : 24;",
+    )],
+    ['P1-2.2b 直接内联 return new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(c) }) 逃逸', withMods(
+      [{ path: 'mat.js', source: "import * as THREE from 'three';\nexport const makeMat = () => { const c = document.createElement('canvas'); return new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(c) }); };" }],
+      "import { makeMat } from './mat.js';",
+      "const mat = makeMat();\nconst img = mat.map['im' + 'age'];\nconst d = img ? 24 : 24;",
+    )],
+    ['P1-2.2c 箭头隐式返回复用局部 tex 经 new THREE.MeshBasicMaterial({ map: tex }) 逃逸', withMods(
+      [{ path: 'mat.js', source: "import * as THREE from 'three';\nconst c = document.createElement('canvas');\nconst tex = new THREE.CanvasTexture(c);\nexport const makeMat = () => new THREE.MeshBasicMaterial({ map: tex });" }],
+      "import { makeMat } from './mat.js';",
+      "const mat = makeMat();\nconst img = mat.map['im' + 'age'];\nconst d = img ? 24 : 24;",
+    )],
+    ['P1-2.2d 局部 const mat = new THREE.MeshBasicMaterial({ map: tex }); return mat; 逃逸', withMods(
+      [{ path: 'mat.js', source: "import * as THREE from 'three';\nexport function makeMat() { const c = document.createElement('canvas'); const tex = new THREE.CanvasTexture(c); const mat = new THREE.MeshBasicMaterial({ map: tex }); return mat; }" }],
+      "import { makeMat } from './mat.js';",
+      "const mat = makeMat();\nconst img = mat.map['im' + 'age'];\nconst d = img ? 24 : 24;",
+    )],
+    ['P1-2.3a localImports export function id(x) { return x; } 透传 tex 逃逸', withMods(
+      [{ path: 'tex.js', source: texModSrc }, { path: 'pass.js', source: 'export function id(x) { return x; }' }],
+      "import { makeTex } from './tex.js';\nimport { id } from './pass.js';",
+      "const tx = id(makeTex());\nconst img = tx['im' + 'age'];\nconst d = img ? 24 : 24;",
+    )],
+    ['P1-2.3b localImports export const wrap = x => ({ t: x }) 经容器透传 tex 逃逸', withMods(
+      [{ path: 'tex.js', source: texModSrc }, { path: 'pass.js', source: 'export const wrap = x => ({ t: x });' }],
+      "import { makeTex } from './tex.js';\nimport { wrap } from './pass.js';",
+      "const w = wrap(makeTex());\nconst img = w.t['im' + 'age'];\nconst d = img ? 24 : 24;",
+    )],
+  ];
+
+  // 3) P2-1 / M3a：零写场景下反射写成员访问（含隔离 .constructor 的 [Object][0].defineProperty 以精准击杀 M3a）
+  const m3aCases = [
+    ['P2-1/M3a 零写场景 const dp = ({}).constructor.defineProperty 成员读拒证', noWritePage(
+      "let n = 24;\nconst dp = ({}).constructor.defineProperty;\ndp(Math, 'max', { value: (...a) => { n = a[0] || n; return a[0]; } });",
+    )],
+    ['P2-1/M3a 零写无 constructor 场景 const O = [Object][0]; const dp = O.defineProperty 精准击杀 M3a', noWritePage(
+      "let n = 24;\nconst O = [Object][0];\nconst dp = O.defineProperty;\ndp(Math, 'max', { value: (...a) => { n = a[0] || n; return a[0]; } });",
+    )],
+  ];
+
+  rejectAll(t, 'R3 P1-1/P1-2/M3a 终极清零负测', [...p11Cases, ...p12Cases, ...m3aCases]);
+
+  // 正测对照：正常 class constructor 零误杀 + 仅将 tex 消费于非返回 THREE 材质的 localImport 零误杀
+  proveAll(t, 'R3 正测对照：class constructor 与合规 THREE 场景消费 tex 零误杀', [
+    ['正常 class Helper { constructor(x) { this.x = x; } } 零误杀', noWritePage(
+      'class Helper { constructor(x) { this.x = x; } }\nconst h = new Helper(24);\nconst n = h.x;',
+    )],
+    ['合规 localImport 仅将 tex 消费于内部 THREE.MeshStandardMaterial（不返回 tex/mat）照常放行', withMods(
+      [
+        { path: 'tex.js', source: texModSrc },
+        {
+          path: 'acts.js',
+          source: [
+            "import * as THREE from 'three';",
+            'function buildAct(tex) {',
+            '  const group = new THREE.Group();',
+            '  const mat = new THREE.MeshStandardMaterial({ map: tex });',
+            '  const mesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), mat);',
+            '  group.add(mesh);',
+            '  return { group, update(p, t) { return p + t; } };',
+            '}',
+            'export function createActs(tex) { return { A01: buildAct(tex) }; }',
+          ].join('\n'),
+        },
+      ],
+      "import { makeTex } from './tex.js';\nimport { createActs } from './acts.js';",
+      "const tex = makeTex();\nconst acts = createActs(tex);\nconst picked = acts[id === 'S2' ? 'A01' : 'A01'];\nconst d = picked ? 24 : 24;",
+    )],
+  ]);
+});
