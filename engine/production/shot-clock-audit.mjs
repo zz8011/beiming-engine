@@ -54,6 +54,17 @@ const GLOBAL_STATIC_KEYS = new Set([
 ]);
 // 全局对象上只许独占一条表达式语句去调的成员：事件注册与帧回调登记，调用结果不被继续使用，也就带不回全局对象
 const GLOBAL_BARE_CALL_KEYS = new Set(['addEventListener', 'removeEventListener', 'requestAnimationFrame', 'cancelAnimationFrame']);
+// winTainted 非空时的单源正向白名单（全局对象与 document 零值逃逸）
+const GLOBAL_TAINT_SAFE_READ_KEYS = new Set([
+  '__RENDER', 'innerWidth', 'innerHeight', 'outerWidth', 'outerHeight', 'devicePixelRatio', 'scrollX', 'scrollY', 'screenX', 'screenY',
+  'location', 'history', '__WX_ASSETS', 'OfflineAudioContext', 'webkitOfflineAudioContext', 'AudioContext', 'webkitAudioContext',
+  'performance', 'navigator', 'screen', 'visualViewport',
+]);
+const GLOBAL_TAINT_SAFE_CALL_KEYS = new Set([...GLOBAL_BARE_CALL_KEYS, 'matchMedia', 'getComputedStyle']);
+const GLOBAL_TAINT_FORBIDDEN_WRITE_KEYS = new Set(['__proto__', '__WX_ASSETS', '__RENDER', ...GLOBAL_REF_OBJECTS, ...WINDOW_PATH_GETTERS, ...BENCH_ROOT_OBJECTS]);
+const DOCUMENT_SAFE_READ_KEYS = new Set(['baseURI', 'body', 'documentElement', 'head', 'title', 'readyState', 'visibilityState', 'hidden', 'fonts']);
+const DOCUMENT_SAFE_CALL_KEYS = new Set(['querySelector', 'querySelectorAll', 'getElementById', 'createElement']);
+const UNSAFE_DOM_TAGS = new Set(['iframe', 'script', 'object', 'embed', 'frame', 'frameset']);
 const LOCATION_NAV_KEYS = new Set(['assign', 'replace', 'reload']);
 // 内建容器：new 出来的一定是新对象，不可能是全局对象
 const FRESH_CONTAINERS = new Set(['Array', 'Map', 'Set', 'WeakMap', 'WeakSet', 'ArrayBuffer', 'SharedArrayBuffer', 'DataView',
@@ -66,7 +77,7 @@ const DOCUMENT_GLOBAL = new Set(['document']);
 const DOM_GLOBAL_OBJECTS = new Set(['window', 'globalThis', 'self', 'document']);
 const DOM_FACTORY_METHODS = new Set(['querySelector', 'getElementById', 'createElement']);
 const DOM_STATIC_PROPS = new Set(['body', 'documentElement', 'head']);
-const DOM_SENSITIVE_KEYS = new Set(['addEventListener', ...DOM_FACTORY_METHODS, ...DOM_STATIC_PROPS]);
+const DOM_SENSITIVE_KEYS = new Set(['addEventListener', 'parentElement', 'parentNode', ...DOM_FACTORY_METHODS, ...DOM_STATIC_PROPS]);
 const BENCH_GLOBAL_KEYS = new Set(['URLSearchParams', 'location', 'history', 'has', 'search', 'pushState', 'replaceState']);
 const REFLECTIVE_MUTATORS = new Set(['defineProperty', 'defineProperties', 'assign', 'setPrototypeOf', 'set', 'deleteProperty']);
 const TIMELINE_REFL_METHODS = new Set([...REFLECTIVE_MUTATORS, 'get', 'getOwnPropertyDescriptor', 'getOwnPropertyDescriptors', 'values', 'entries']);
@@ -74,17 +85,22 @@ const STRICT_UI_RENDER_EVENTS = new Set(['click', 'input', 'webglcontextlost', '
 // 只能由真实输入触发的监听事件：DOM 没有任何方法会派发它们，全树又禁了 dispatchEvent / click / loseContext / restoreContext / execCommand，无头渲染期回调不会执行
 const INPUT_ONLY_EVENT_RE = /^(?:pointer(?:down|up|move|enter|leave|over|out|cancel)|mouse(?:down|up|move|enter|leave|over|out)|key(?:down|up|press)|wheel|touch(?:start|move|end|cancel))$/;
 const PROGRAMMATIC_ACTIVATION_KEYS = new Set(['dispatchEvent', 'loseContext', 'restoreContext', 'execCommand']);
-// 经源码逐一核实既不回写实参对象、也不写模块级可读状态的极小引擎纯汇白名单（规范引擎子路径 -> 导出名 -> 允许的只读形参位及返回值是否保污）：
-// - stage/deck.js#createDeckModel（第 0 参只读配置；返回值持有镜头时序快照，继续保污）
-// - stage/deck.js#createDeck（第 0 参只读配置；返回值暴露 model，继续保污）
-// - stage/deck-ui.js#createDeckUI（第 0 参 deck 仅在 click 回调内使用，不写入返回值或初始 DOM；第 1/2 参不在白名单内）
+// 原型与内建篡改单源守卫覆盖的内建全局（未遮蔽词法绑定）及纯原始值运算符
+const PROTECTED_BUILTINS = new Set(['Math', 'Array', 'Set', 'Map', 'WeakMap', 'WeakSet', 'Object', 'Number', 'String', 'Boolean',
+  'JSON', 'Reflect', 'Proxy', 'Symbol', 'Function', 'Promise', 'Date', 'RegExp', 'EventTarget', 'Element', 'HTMLElement', 'Node', 'Document', 'Window', 'URLSearchParams']);
+const PROTO_FORBIDDEN_KEYS = new Set(['__proto__', 'setPrototypeOf']), PROTO_REF_KEYS = new Set(['prototype', 'getPrototypeOf']);
+const PRIMITIVE_UNARY_OPS = new Set(['+', '-', '~', '!', 'typeof', 'void']);
+const PRIMITIVE_BINARY_OPS = new Set(['+', '-', '*', '/', '%', '**', '<<', '>>', '>>>', '&', '|', '^', '<', '<=', '>', '>=', '==', '!=', '===', '!==']);
+// 经源码核实的极小引擎纯汇白名单（规范引擎子路径 -> 导出名 -> 允许的只读实参位与返回值保污）：
+// - stage/deck.js#createDeckModel / createDeck：第 0 参须为静态 ObjectExpression 字面量（shots/events 须为未篡改 film.* 或纯静态数组、notes 纯字面量、禁自定义 win 与非可信 root），返回值保污
+// - stage/deck-ui.js#createDeckUI：第 0 参须为静态 ObjectExpression 字面量（仅 model），只读 deck.model，第 1/2 参不豁免
 const PURE_ENGINE_SINKS = new Map([
   ['stage/deck.js', new Map([
-    ['createDeckModel', { argIndices: new Set([0]), taintsReturn: true }],
-    ['createDeck', { argIndices: new Set([0]), taintsReturn: true }],
+    ['createDeckModel', { name: 'createDeckModel', argIndices: new Set([0]), taintsReturn: true }],
+    ['createDeck', { name: 'createDeck', argIndices: new Set([0]), taintsReturn: true }],
   ])],
   ['stage/deck-ui.js', new Map([
-    ['createDeckUI', { argIndices: new Set([0]), taintsReturn: false }],
+    ['createDeckUI', { name: 'createDeckUI', argIndices: new Set([0]), taintsReturn: false }],
   ])],
 ]);
 const isUnshadowedGlobal = (node, scopes, names = GLOBAL_OBJECTS) =>
@@ -881,10 +897,11 @@ function collectGlobalAliases(ast, sc) {
       const b = sc.resolve(cur, cur.name);
       return (b === null && GLOBAL_REF_OBJECTS.has(cur.name)) || (b !== null && globalAliases.has(b));
     }
-    if (cur.type === 'MemberExpression') {
+    if (cur.type === 'MemberExpression' || cur.type === 'OptionalMemberExpression') {
       const obj = unwrapChain(cur.object);
       if (isGlobalContainerExpr(obj)) return true;
       const k = staticKey(cur.property, cur.computed);
+      if (k && WINDOW_PATH_GETTERS.has(k)) return true;
       return Boolean(k && GLOBAL_REF_OBJECTS.has(k) && isGlobalExpr(obj));
     }
     if (cur.type === 'CallExpression') {
@@ -1107,10 +1124,10 @@ function isHeadlessDisabledInit(expr, scopes, mutatedRenderGlobal = false, mutat
   return false;
 }
 
-function isTrustedDomEventTarget(node, scopes, domElementBindings) {
+function isTrustedDomEventTarget(node, scopes, domElementBindings, { allowGlobal = true } = {}) {
   const cur = unwrapChain(node);
   if (!cur) return false;
-  if (isUnshadowedGlobal(cur, scopes, DOM_GLOBAL_OBJECTS)) return true;
+  if (isUnshadowedGlobal(cur, scopes, allowGlobal ? DOM_GLOBAL_OBJECTS : DOCUMENT_GLOBAL)) return true;
   if (cur.type === 'Identifier') {
     const b = scopes.resolve(cur, cur.name);
     return Boolean(b && domElementBindings.has(b));
@@ -1118,47 +1135,107 @@ function isTrustedDomEventTarget(node, scopes, domElementBindings) {
   if (cur.type === 'MemberExpression') {
     const k = staticKey(cur.property, cur.computed);
     if (k === 'parentElement' || k === 'parentNode' || (isUnshadowedGlobal(unwrapChain(cur.object), scopes, DOCUMENT_GLOBAL) && k && DOM_STATIC_PROPS.has(k))) {
-      return isTrustedDomEventTarget(cur.object, scopes, domElementBindings);
+      return isTrustedDomEventTarget(cur.object, scopes, domElementBindings, { allowGlobal });
     }
     return false;
   }
   if (cur.type === 'CallExpression' && cur.callee?.type === 'MemberExpression') {
     const m = staticKey(cur.callee.property, cur.callee.computed);
-    if (m && DOM_FACTORY_METHODS.has(m)) return isTrustedDomEventTarget(cur.callee.object, scopes, domElementBindings);
+    if (m && DOM_FACTORY_METHODS.has(m)) return isTrustedDomEventTarget(cur.callee.object, scopes, domElementBindings, { allowGlobal });
   }
   return false;
 }
 
-function collectNonProgrammaticRenderCallbacks(entryCtx, importCtxs, renderReachable) {
-  const { ast: entryAst, scopes, parents } = entryCtx;
-  let unsafe = false;
-  for (const { ast, scopes: sc, globalTracker, reflTracker } of [entryCtx, ...importCtxs]) {
-    if (!globalTracker.converged || !reflTracker.converged) return new Set();
-    const isSensitive = n => { const c = unwrapChain(n); return globalTracker.isGlobalRef(c) || isPrototypeExpr(c) || isUnshadowedGlobal(c, sc, DOCUMENT_GLOBAL) || (c?.type === 'MemberExpression' && globalTracker.isGlobalRef(c.object) && staticKey(c.property, c.computed) === 'document'); };
-    walk(ast, node => {
-      if (unsafe) return false;
-      if ((node.type === 'Identifier' && (node.name === 'click' || PROGRAMMATIC_ACTIVATION_KEYS.has(node.name)))
-        || (node.type === 'Literal' && typeof node.value === 'string' && PROGRAMMATIC_ACTIVATION_KEYS.has(node.value))) { unsafe = true; return false; }
-      if (node.type === 'MemberExpression' || node.type === 'Property') {
-        const k = staticKey(node.type === 'MemberExpression' ? node.property : node.key, node.computed);
-        if (k === 'click' || (k && PROGRAMMATIC_ACTIVATION_KEYS.has(k))) { unsafe = true; return false; }
+// 单源原型与内建篡改守卫（跨入口与全部本地导入模块，按未遮蔽词法绑定校验）：
+//   __proto__ / setPrototypeOf（含解构、别名、字面量与间接调用）与内建写/动态访问/非新鲜容器动态写零容忍；
+//   .prototype / getPrototypeOf 引用或受保护内建值逃逸叠加任意成员/反射写一律判 tampered。
+function hasProtoOrBuiltinTampering(entryCtx, importCtxs) {
+  let hasProtoOrEscapedBuiltin = false, hasAnyWrite = false;
+  for (const { ast, scopes: sc, parents: modParents, globalTracker, reflTracker } of [entryCtx, ...importCtxs]) {
+    if (!globalTracker.converged || !reflTracker.converged) return true;
+    const fresh = collectFreshContainers(ast, sc), writeLeaves = new Set();
+    const isFresh = n => { const c = unwrapChain(n); return c?.type === 'ObjectExpression' || c?.type === 'ArrayExpression' || (c?.type === 'Identifier' && fresh.has(sc.resolve(c, c.name))); };
+    const isDirectBuiltin = n => { const c = unwrapChain(n), k = (c?.type === 'MemberExpression' || c?.type === 'OptionalMemberExpression') && globalTracker.isGlobalRef(c.object) ? staticKey(c.property, c.computed) : null; return (c?.type === 'Identifier' && PROTECTED_BUILTINS.has(c.name) && sc.resolve(c, c.name) === null) || Boolean(k && PROTECTED_BUILTINS.has(k)); };
+    walk(ast, node => eachStmtWriteLeaf(node, t => writeLeaves.add(unwrapChain(t))));
+    let tampered = false;
+    const flagKey = k => { if (k && PROTO_FORBIDDEN_KEYS.has(k)) tampered = true; else if (k && PROTO_REF_KEYS.has(k)) hasProtoOrEscapedBuiltin = true; };
+    walk(ast, (node, parent) => {
+      if (tampered) return false;
+      const p = parent ?? modParents.get(node), owner = p?.type === 'ChainExpression' ? modParents.get(p) : p;
+      if (node.type === 'Literal' && typeof node.value === 'string') flagKey(node.value);
+      else if (node.type === 'TemplateLiteral') flagKey(staticKey(node, true));
+      else if (node.type === 'Identifier' && !isNonReadIdent(node, p)) { if (PROTO_FORBIDDEN_KEYS.has(node.name)) tampered = true; else if (node.name === 'getPrototypeOf') hasProtoOrEscapedBuiltin = true; }
+      else if (node.type === 'MemberExpression' || node.type === 'OptionalMemberExpression') {
+        const k = staticKey(node.property, node.computed); flagKey(k);
+        if (node.type === 'MemberExpression' && reflTracker.nsOf(node.object) && k && REFLECTIVE_MUTATORS.has(k) && !isTrackedReflAccess(node, modParents)) tampered = true;
+      } else if (node.type === 'Property' || node.type === 'MethodDefinition' || node.type === 'PropertyDefinition') {
+        const k = staticKey(node.key, node.computed); flagKey(k);
+        if (node.type === 'Property' && p?.type === 'ObjectPattern' && k && PROTECTED_BUILTINS.has(k)) hasProtoOrEscapedBuiltin = true;
       }
       eachStmtWriteLeaf(node, t => {
-        if (t.type === 'Identifier' && sc.resolve(t, t.name) === null && t.name === 'document') unsafe = true;
-        else if (t.type === 'MemberExpression') { const k = staticKey(t.property, t.computed); if ((k && DOM_SENSITIVE_KEYS.has(k)) || (isSensitive(t.object) && (k === null || k === 'document'))) unsafe = true; }
+        if (t.type === 'Identifier' && PROTECTED_BUILTINS.has(t.name) && sc.resolve(t, t.name) === null) tampered = true;
+        else if (t.type === 'MemberExpression') {
+          hasAnyWrite = true;
+          const k = staticKey(t.property, t.computed);
+          if (isDirectBuiltin(t.object) || (k && PROTECTED_BUILTINS.has(k) && globalTracker.isGlobalRef(t.object)) || (k === null && !isFresh(t.object))) tampered = true;
+        }
+      });
+      if (!tampered && node.type === 'CallExpression') {
+        const cal = unwrapChain(node.callee), info = reflTracker.callInfo(node);
+        if ((cal?.type === 'MemberExpression' && cal.computed) || reflTracker.isReflectApply(node)) hasAnyWrite = true;
+        if (info?.method === 'getPrototypeOf') hasProtoOrEscapedBuiltin = true;
+        if (info && REFLECTIVE_MUTATORS.has(info.method)) {
+          hasAnyWrite = true;
+          if (info.method === 'setPrototypeOf' || info.dynamicArgs || isDirectBuiltin(info.args[0])) tampered = true;
+          else if (globalTracker.isGlobalRef(info.args[0])) eachReflWriteEntry(info, k => { if (k === null || PROTECTED_BUILTINS.has(k)) tampered = true; });
+        }
+      }
+      if (tampered || !(isDirectBuiltin(node) && (node.type !== 'Identifier' || (!isNonReadIdent(node, p) && !isPatternTarget(node, p, modParents))))) return !tampered;
+      if ((owner?.type === 'MemberExpression' || owner?.type === 'OptionalMemberExpression') && owner.object === node) {
+        if (staticKey(owner.property, owner.computed) === null || writeLeaves.has(owner) || isPatternTarget(owner, p, modParents)) { tampered = true; return false; }
+      } else if ((owner?.type === 'VariableDeclarator' && owner.init === node && owner.id.type === 'ObjectPattern') || (owner?.type === 'AssignmentExpression' && owner.right === node && owner.left.type === 'ObjectPattern')) {
+        const pat = owner.type === 'VariableDeclarator' ? owner.id : owner.left;
+        if (!pat.properties.every(pr => { const pk = pr.type === 'Property' && !pr.computed ? staticKey(pr.key, false) : null; return Boolean(pk && !PROTO_FORBIDDEN_KEYS.has(pk) && !PROTO_REF_KEYS.has(pk)); })) hasProtoOrEscapedBuiltin = true;
+      } else if (!((owner?.type === 'CallExpression' && directCallee(owner, node)) || (owner?.type === 'NewExpression' && owner.callee === node)
+        || (owner?.type === 'UnaryExpression' && owner.operator === 'typeof' && owner.argument === node) || (owner?.type === 'BinaryExpression' && owner.operator === 'instanceof' && owner.right === node))) hasProtoOrEscapedBuiltin = true;
+    });
+    if (tampered) return true;
+  }
+  return hasProtoOrEscapedBuiltin && hasAnyWrite;
+}
+
+function collectNonProgrammaticRenderCallbacks(entryCtx, importCtxs, renderReachable, domOut = null, protoTampered = hasProtoOrBuiltinTampering(entryCtx, importCtxs)) {
+  const { ast: entryAst, scopes, parents } = entryCtx;
+  let domTampered = Boolean(protoTampered);
+  let programmaticActivation = false;
+  for (const { ast, scopes: sc, globalTracker, reflTracker } of [entryCtx, ...importCtxs]) {
+    if (!globalTracker.converged || !reflTracker.converged) { domTampered = programmaticActivation = true; break; }
+    const isSensitive = n => { const c = unwrapChain(n); return globalTracker.isGlobalRef(c) || isPrototypeExpr(c) || isUnshadowedGlobal(c, sc, DOCUMENT_GLOBAL) || (c?.type === 'MemberExpression' && globalTracker.isGlobalRef(c.object) && staticKey(c.property, c.computed) === 'document'); };
+    walk(ast, node => {
+      if (domTampered && programmaticActivation) return false;
+      if ((node.type === 'Identifier' && (node.name === 'click' || PROGRAMMATIC_ACTIVATION_KEYS.has(node.name)))
+        || (node.type === 'Literal' && typeof node.value === 'string' && PROGRAMMATIC_ACTIVATION_KEYS.has(node.value))) { programmaticActivation = true; }
+      if (node.type === 'MemberExpression' || node.type === 'Property') {
+        const k = staticKey(node.type === 'MemberExpression' ? node.property : node.key, node.computed);
+        if (k === 'click' || (k && PROGRAMMATIC_ACTIVATION_KEYS.has(k))) { programmaticActivation = true; }
+      }
+      eachStmtWriteLeaf(node, t => {
+        if (t.type === 'Identifier' && sc.resolve(t, t.name) === null && t.name === 'document') domTampered = true;
+        else if (t.type === 'MemberExpression') {
+          const k = staticKey(t.property, t.computed);
+          if (k === '__proto__' || (k && DOM_SENSITIVE_KEYS.has(k)) || (isSensitive(t.object) && (k === null || k === 'document'))) domTampered = true;
+        }
       });
       if (node.type === 'CallExpression') {
         const cal = unwrapChain(node.callee);
-        if ((cal?.type === 'MemberExpression' && cal.computed) || reflTracker.isReflectApply(node)) { unsafe = true; return false; }
+        if ((cal?.type === 'MemberExpression' && cal.computed) || reflTracker.isReflectApply(node)) { domTampered = true; return; }
         const info = reflTracker.callInfo(node);
         if (!info || !REFLECTIVE_MUTATORS.has(info.method)) return;
         const sens = isSensitive(info.args[0]);
-        if (info.method === 'setPrototypeOf') { if (sens) unsafe = true; return false; }
-        if (info.method === 'assign' && !info.dynamicArgs && !sens) { eachReflWriteEntry(info, k => { if (k && DOM_SENSITIVE_KEYS.has(k)) unsafe = true; }); return; }
-        eachReflWriteEntry(info, k => { if (k === null || DOM_SENSITIVE_KEYS.has(k) || (sens && k === 'document')) unsafe = true; });
+        if (info.method === 'assign' && !info.dynamicArgs && !sens) { eachReflWriteEntry(info, k => { if (k === '__proto__' || (k && DOM_SENSITIVE_KEYS.has(k))) domTampered = true; }); return; }
+        eachReflWriteEntry(info, k => { if (k === null || k === '__proto__' || DOM_SENSITIVE_KEYS.has(k) || (sens && k === 'document')) domTampered = true; });
       }
     });
-    if (unsafe) return new Set();
   }
   const domElementBindings = new Set();
   walk(entryAst, node => {
@@ -1169,6 +1246,8 @@ function collectNonProgrammaticRenderCallbacks(entryCtx, importCtxs, renderReach
       if (b && isTrustedDomEventTarget(d.init, scopes, domElementBindings)) domElementBindings.add(b);
     }
   });
+  if (domOut) { domOut.domTampered = domTampered; domOut.domElementBindings = domElementBindings; }
+  if (domTampered || programmaticActivation) return new Set();
   const callbacks = new Set();
   const insideRenderReachable = node => {
     for (let cur = node; cur; cur = parents.get(cur)) {
@@ -1208,6 +1287,15 @@ function isBareReturnStmt(node) {
 //   4. 认不出键名的计算访问：读 document、写在局部新建容器以外的接收者上，都撤销；__proto__ 写同理
 //   5. 反射改写（Object.defineProperty / assign / setPrototypeOf、Reflect.set 等）只许落在全局对象（写什么键由调用方逐键核对）
 //      或局部新建容器上；敏感根 / document 出现在 Object.* / Reflect.* 调用的其他任何实参位置、改写方法被带到跟踪不到的地点，都撤销
+function isTrackedReflAccess(node, parents) {
+  const p = parents.get(node), gp = parents.get(p);
+  const isM = p?.type === 'MemberExpression' || p?.type === 'OptionalMemberExpression';
+  return (p?.type === 'CallExpression' && p.callee === node)
+    || (isM && p.object === node && ['call', 'apply', 'bind'].includes(staticKey(p.property, p.computed)) && gp?.type === 'CallExpression' && gp.callee === p)
+    || (p?.type === 'VariableDeclarator' && p.id.type === 'Identifier' && p.init === node)
+    || (p?.type === 'AssignmentExpression' && p.left.type === 'Identifier' && p.right === node);
+}
+
 function findSensitiveRootEscape({ ast, scopes, parents, globalTracker, reflTracker }) {
   const isMember = n => n?.type === 'MemberExpression' || n?.type === 'OptionalMemberExpression';
   const keyed = (n, names, isRoot) => n?.type === 'MemberExpression' && !n.computed && names.has(staticKey(n.property, false)) && isRoot(unwrapChain(n.object));
@@ -1254,13 +1342,8 @@ function findSensitiveRootEscape({ ast, scopes, parents, globalTracker, reflTrac
       const cal = unwrapChain(node.callee);
       if (cal?.type === 'MemberExpression' && LOCATION_NAV_KEYS.has(keyOf(cal)) && cal.object?.type === 'MemberExpression' && keyOf(cal.object) === 'location') return escape('navigation call on a location object');
     }
-    if (node.type === 'MemberExpression' && reflTracker.nsOf(node.object) && TIMELINE_REFL_METHODS.has(keyOf(node))) {
-      const gp = parents.get(p);
-      const viaCall = (p?.type === 'CallExpression' && p.callee === node)
-        || (isMember(p) && p.object === node && ['call', 'apply', 'bind'].includes(keyOf(p)) && gp?.type === 'CallExpression' && gp.callee === p);
-      const viaAlias = (p?.type === 'VariableDeclarator' && p.id.type === 'Identifier' && p.init === node)
-        || (p?.type === 'AssignmentExpression' && p.left.type === 'Identifier' && p.right === node);
-      if (!viaCall && !viaAlias) return escape(`reflective method '${keyOf(node)}' carried outside a tracked alias`);
+    if (node.type === 'MemberExpression' && reflTracker.nsOf(node.object) && TIMELINE_REFL_METHODS.has(keyOf(node)) && !isTrackedReflAccess(node, parents)) {
+      return escape(`reflective method '${keyOf(node)}' carried outside a tracked alias`);
     }
     let kind = null;
     if (node.type === 'ThisExpression') { if (!isInstanceThis(node)) kind = 'this'; }
@@ -1636,6 +1719,13 @@ function proveUncached(input) {
     || resolveUnidentifiedImports(entryAst, importAsts, legacyAsts, records, entryKey)
     || findImportCoverageViolation(entryAst, records, entryKey);
   if (graphErr) return fail(graphErr);
+  const astToCtx = new Map(importCtxs.map(c => [c.ast, c]));
+  const importCtxByKey = new Map();
+  for (const [k, a] of records) {
+    const c = astToCtx.get(a);
+    if (c) { c.moduleKey = k; importCtxByKey.set(k, c); }
+  }
+  entryCtx.importCtxByKey = importCtxByKey;
   const dynErr = findDynamicCodeViolation(entryAst, scopes) || findReflectiveUpdateViolation(entryAst, entryCtx.reflTracker)
     || importCtxs.map(c => findDynamicCodeViolation(c.ast, c.scopes) || findReflectiveUpdateViolation(c.ast, c.reflTracker)).find(Boolean);
   if (dynErr) return fail(dynErr);
@@ -2085,33 +2175,94 @@ function collectPureEngineSinkMap(entryAst, scopes, entryKey) {
   return { named, namespaces };
 }
 
-function matchPureEngineSinkCall(callNode, scopes, parents, sinkMap) {
+const SINK_KEYS = {
+  createDeckModel: new Set(['shots', 'events', 'fps', 'dur', 'notes']),
+  createDeck: new Set(['root', 'model', 'audio', 'ui', 'onRender', 'onTier']),
+  createDeckUI: new Set(['model']),
+};
+
+function isPureStaticValue(node) {
+  const c = unwrapChain(node);
+  if (!c) return false;
+  if (c.type === 'Literal') return true;
+  if (c.type === 'TemplateLiteral') return c.expressions.length === 0;
+  if (c.type === 'UnaryExpression' && ['+', '-', '!', 'void'].includes(c.operator)) return isPureStaticValue(c.argument);
+  if (c.type === 'ArrayExpression') return c.elements.every(el => el && el.type !== 'SpreadElement' && isPureStaticValue(el));
+  return c.type === 'ObjectExpression' && c.properties.every(p => p.type === 'Property' && !p.computed && p.kind === 'init' && !p.method && staticKey(p.key, false) !== '__proto__' && isPureStaticValue(p.value));
+}
+
+function isFilmMutated(entryCtx, importCtxs, filmRoots, protoTampered = hasProtoOrBuiltinTampering(entryCtx, importCtxs)) {
+  if (protoTampered || !entryCtx.globalTracker.converged || !entryCtx.reflTracker.converged) return true;
+  let mutated = false;
+  const hitFilm = n => filmRoots.has(rootIdentifier(n)?.name);
+  walk(entryCtx.ast, node => {
+    if (mutated) return false;
+    eachStmtWriteLeaf(node, t => { if ((t.type === 'Identifier' && filmRoots.has(t.name)) || (t.type === 'MemberExpression' && hitFilm(t.object))) mutated = true; });
+    if (node.type !== 'CallExpression') return;
+    const cal = unwrapChain(node.callee), info = entryCtx.reflTracker.callInfo(node);
+    if ((cal?.type === 'MemberExpression' && MUTATOR_METHODS.has(staticKey(cal.property, cal.computed)) && hitFilm(cal.object))
+      || (info && REFLECTIVE_MUTATORS.has(info.method) && hitFilm(info.args[0]))) mutated = true;
+  });
+  return mutated;
+}
+
+export function pureSinkArg0Violation(callNode, sinkName, scopes, domElementBindings, domTampered = true, filmRoots = null, filmMutated = true) {
+  if (!(domElementBindings instanceof Set)) return `${sinkName}() requires domElementBindings set`;
+  if (domTampered !== false) return `${sinkName}() cannot be trusted when DOM, prototype, or builtins are tampered`;
+  const arg0 = unwrapChain(callNode.arguments[0]), allowed = SINK_KEYS[sinkName];
+  if (arg0?.type !== 'ObjectExpression') return `${sinkName}() argument 0 must be a static object literal`;
+  for (const prop of arg0.properties) {
+    if (prop.type !== 'Property' || prop.computed || prop.kind !== 'init' || prop.method) return `${sinkName}() argument 0 contains unsupported property syntax`;
+    const k = staticKey(prop.key, false);
+    if (!k || k === '__proto__' || !allowed.has(k)) return `${sinkName}() argument 0 forbids property '${k ?? 'unknown'}'`;
+    if (sinkName === 'createDeckModel' && (k === 'shots' || k === 'events')) {
+      const v = unwrapChain(prop.value);
+      const isUntampered = !filmMutated && v?.type === 'MemberExpression' && !v.computed && v.object?.type === 'Identifier' && Boolean(filmRoots?.has(v.object.name)) && staticKey(v.property, false) === k;
+      if (!isUntampered && !(v?.type === 'ArrayExpression' && isPureStaticValue(v))) return `createDeckModel() ${k} must be untampered film.${k} or a pure static array literal`;
+    }
+    if (sinkName === 'createDeckModel' && k === 'notes') {
+      const nv = unwrapChain(prop.value);
+      const okNotes = nv?.type === 'ObjectExpression' && nv.properties.every(np => {
+        const nk = np.type === 'Property' && !np.computed && np.kind === 'init' && !np.method ? staticKey(np.key, false) : null;
+        const v = nk && nk !== '__proto__' ? unwrapChain(np.value) : null;
+        return Boolean(v && (v.type === 'Literal' || (v.type === 'TemplateLiteral' && v.expressions.length === 0)));
+      });
+      if (!okNotes) return 'createDeckModel() notes must be a static literal object';
+    }
+    if (sinkName === 'createDeck' && k === 'root' && !isTrustedDomEventTarget(prop.value, scopes, domElementBindings, { allowGlobal: false })) return 'createDeck() root must be a trusted DOM element';
+  }
+  return null;
+}
+
+function resolvePureSinkRule(callNode, scopes, sinkMap) {
   if (callNode?.type !== 'CallExpression') return null;
-  if (callNode.arguments.some(a => a?.type === 'SpreadElement')) return null;
   const callee = unwrapChain(callNode.callee);
-  let rule = null;
   if (callee?.type === 'Identifier') {
     const b = scopes.resolve(callee, callee.name);
-    rule = b ? sinkMap.named.get(b) ?? null : null;
-  } else if (callee?.type === 'MemberExpression' && !callee.computed && callee.object?.type === 'Identifier') {
-    const b = scopes.resolve(callee.object, callee.object.name);
-    const nsMap = b ? sinkMap.namespaces.get(b) : null;
-    const prop = staticKey(callee.property, false);
-    rule = nsMap && prop ? nsMap.get(prop) ?? null : null;
+    return b ? sinkMap.named.get(b) ?? null : null;
   }
-  if (!rule) return null;
+  if (callee?.type === 'MemberExpression' && !callee.computed && callee.object?.type === 'Identifier') {
+    const b = scopes.resolve(callee.object, callee.object.name);
+    const prop = staticKey(callee.property, false);
+    return b && prop ? sinkMap.namespaces.get(b)?.get(prop) ?? null : null;
+  }
+  return null;
+}
+
+function matchPureEngineSinkCall(callNode, scopes, parents, sinkMap, domElementBindings, domTampered = true, filmRoots = null, filmMutated = true) {
+  const rule = resolvePureSinkRule(callNode, scopes, sinkMap);
+  if (!rule || callNode.arguments.some(a => a?.type === 'SpreadElement')) return null;
+  if (pureSinkArg0Violation(callNode, rule.name, scopes, domElementBindings, domTampered, filmRoots, filmMutated)) return null;
   if (rule.taintsReturn) {
     const p = parents.get(callNode);
-    const boundOrDiscarded = (p?.type === 'VariableDeclarator' && p.id?.type === 'Identifier' && p.init === callNode)
-      || (p?.type === 'ExpressionStatement' && p.expression === callNode);
-    if (!boundOrDiscarded) return null;
+    if (!((p?.type === 'VariableDeclarator' && p.id?.type === 'Identifier' && p.init === callNode) || (p?.type === 'ExpressionStatement' && p.expression === callNode))) return null;
   }
   return rule;
 }
 
 // 仅收集 taintsReturn === false 白名单纯汇（如 createDeckUI 第 0 参）中纯容器通路上的叶读取节点，
 // 使该只读配置参不反向污染返回值；带副作用/调用/计算键的实参不在此列，照常污染并由整树终检拒证
-function collectNonReturnSinkNodes(entryAst, scopes, parents, sinkMap) {
+function collectNonReturnSinkNodes(entryAst, scopes, parents, sinkMap, domElementBindings, domTampered, filmRoots, filmMutated) {
   const nodes = new Set();
   if (!sinkMap.named.size && !sinkMap.namespaces.size) return nodes;
   const markPureContainer = root => {
@@ -2138,7 +2289,7 @@ function collectNonReturnSinkNodes(entryAst, scopes, parents, sinkMap) {
     }
   };
   walk(entryAst, node => {
-    const rule = matchPureEngineSinkCall(node, scopes, parents, sinkMap);
+    const rule = matchPureEngineSinkCall(node, scopes, parents, sinkMap, domElementBindings, domTampered, filmRoots, filmMutated);
     if (!rule || rule.taintsReturn) return;
     for (let i = 0; i < node.arguments.length; i++) {
       if (rule.argIndices.has(i)) markPureContainer(node.arguments[i]);
@@ -2153,7 +2304,6 @@ function collectHeadlessDisabledFns(entryAst, scopes, parents, renderFn, skipped
   const result = new Set();
   if (!skippedSubtrees.size) return result;
   const candidates = new Map(); // Binding -> FunctionDeclaration
-  const fnToBinding = new Map();
   const isInsideSet = (node, set) => {
     for (let cur = node; cur; cur = parents.get(cur)) if (set.has(cur)) return true;
     return false;
@@ -2166,7 +2316,6 @@ function collectHeadlessDisabledFns(entryAst, scopes, parents, renderFn, skipped
     const b = scopes.resolve(node.id, node.id.name);
     if (!b || (entryAst.sourceType === 'script' && b.scope === scopes.root)) return;
     candidates.set(b, node);
-    fnToBinding.set(node, b);
   });
   if (!candidates.size) return result;
 
@@ -2211,12 +2360,9 @@ function collectHeadlessDisabledFns(entryAst, scopes, parents, renderFn, skipped
   return result;
 }
 
-// 整树读禁令的两类受控纯汇：显式白名单 PURE_ENGINE_SINKS 的指定只读实参位（未列举引擎导出与非白名单实参位一律拒证；
-// 其中 createDeckModel / createDeck 的返回值继续保污，别处消费其绑定照常由整树终检拒证），以及页面契约 window.DUR 导出值
-// （window.DUR 随后作为受污全局键，别处读回照样拒证）。只有纯数据通路上的读才随数据进汇：静态成员与静态字面量键、普通非计算
-// 数据属性、数组元素、展开、纯运算、条件与短路运算、逗号末项；动态计算键（staticKey 为 null）、条件一侧带读的条件 / 短路运算、
-// getter / setter / 方法属性、调用、new、赋值、函数字面量均不是通路，照常由整树终检审计。接收者已被污染的 film 读不在此列
-function collectSinkReads(entryAst, scopes, parents, sinkMap, filmRoots, tainted, winTainted, unres, isGlobalObj) {
+// 仅放行 PURE_ENGINE_SINKS 白名单实参位（需满足静态形状与未篡改约束）及 Object.assign(window, { DUR }) 的纯数据通路读；
+// 动态计算键、带读条件/短路、访问器/方法、调用/赋值/函数字面量与带污接收者均不入汇，交由整树终检拒证。
+function collectSinkReads(entryAst, scopes, parents, sinkMap, filmRoots, tainted, winTainted, unres, isGlobalObj, domElementBindings, domTampered, filmMutated) {
   const sink = new Set();
   // film.a.b 或 film.shots[0].out 这类静态成员链上的每一节都是对 film 的读；
   // 沿链遇到任意动态计算属性键（cur.computed && staticKey(cur.property, true) === null）立即返回 null 不入汇，
@@ -2269,7 +2415,7 @@ function collectSinkReads(entryAst, scopes, parents, sinkMap, filmRoots, tainted
   };
   walk(entryAst, node => {
     if (node.type !== 'CallExpression') return;
-    const rule = matchPureEngineSinkCall(node, scopes, parents, sinkMap);
+    const rule = matchPureEngineSinkCall(node, scopes, parents, sinkMap, domElementBindings, domTampered, filmRoots, filmMutated);
     if (rule) {
       for (let i = 0; i < node.arguments.length; i++) if (rule.argIndices.has(i)) mark(node.arguments[i]);
       return;
@@ -2435,7 +2581,8 @@ function checkFilmTaint(entryCtx, importCtxs, renderFn, callArgNodes, filmRoots,
   const entryFnsByBinding = buildFnsByBinding(entryAst, scopes, skippedSubtrees);
   const entryAliasParents = buildAliasParents(entryAst, scopes, entryFnsByBinding, skippedSubtrees);
   const entryPureSinkMap = collectPureEngineSinkMap(entryAst, scopes, entryKey);
-  const entryNonReturnSinkNodes = collectNonReturnSinkNodes(entryAst, scopes, parents, entryPureSinkMap);
+  const domState = { domTampered: true, domElementBindings: new Set() };
+  let entryNonReturnSinkNodes = new Set();
 
   // 正向白名单判定：表达式是否读取了未放行的 film.* 或受污染绑定（绝不因安全属性白名单丢弃 receiver 已有污点）
   const exprHit = (root, sc, safeSet, localTainted, winTainted, unresTainted, globalTracker, astParents, extraSkip = null) => {
@@ -2510,7 +2657,10 @@ function checkFilmTaint(entryCtx, importCtxs, renderFn, callArgNodes, filmRoots,
 
   // 仅当整份入口与 import 零编程式触发（无 .click / dispatchEvent / loseContext / restoreContext / 计算方法调用 / Reflect.apply / 改写 addEventListener）
   // 且回调位于 render 可达图之外、挂在未遮蔽 DOM EventTarget 上时，才隔离回调内对 render() 的交互重绘调用参数（回调体内所有外层写副作用仍全量审计）
-  const nonProgrammaticRenderCallbacks = collectNonProgrammaticRenderCallbacks(entryCtx, importCtxs, renderReachable);
+  const protoOrBuiltinTampered = hasProtoOrBuiltinTampering(entryCtx, importCtxs);
+  const nonProgrammaticRenderCallbacks = collectNonProgrammaticRenderCallbacks(entryCtx, importCtxs, renderReachable, domState, protoOrBuiltinTampered);
+  const filmMutated = isFilmMutated(entryCtx, importCtxs, filmRoots, protoOrBuiltinTampered);
+  entryNonReturnSinkNodes = collectNonReturnSinkNodes(entryAst, scopes, parents, entryPureSinkMap, domState.domElementBindings, domState.domTampered, filmRoots, filmMutated);
   const isInsideNonProgrammaticRenderCb = (node, astParents) => {
     if (!nonProgrammaticRenderCallbacks.size) return false;
     for (let cur = node; cur; cur = astParents.get(cur)) {
@@ -2928,6 +3078,21 @@ function checkFilmTaint(entryCtx, importCtxs, renderFn, callArgNodes, filmRoots,
   runPropagation(entryAst, scopes, safeNodes, guardedSafeGroups, taintedBindings, taintedWindowProps, unresolvedTainted, entryGlobalTracker, entryCtx.reflTracker, entryFnsByBinding, entryAliasParents, parents, true);
   if (failClosedErr) return failClosedErr;
 
+  // 先完成所有 import 模块的污点传播（共享 taintedWindowProps），以便后续整树受污全局键禁令同时覆盖跨模块写入的全局键
+  const importRunStates = [];
+  for (const impCtx of importCtxs) {
+    const { ast: impAst, scopes: impScopes, parents: impParents, globalTracker: impGlobalTracker, reflTracker: impReflTracker } = impCtx;
+    if (!impGlobalTracker.converged) return 'global alias propagation exceeded fixed-point iteration limit';
+    const impFnsByBinding = buildFnsByBinding(impAst, impScopes, null);
+    if (failClosedErr) return failClosedErr;
+    const impAliasParents = buildAliasParents(impAst, impScopes, impFnsByBinding, null);
+    const impTainted = new Set();
+    const impUnres = new Set();
+    runPropagation(impAst, impScopes, null, null, impTainted, taintedWindowProps, impUnres, impGlobalTracker, impReflTracker, impFnsByBinding, impAliasParents, impParents, false);
+    if (failClosedErr) return failClosedErr;
+    importRunStates.push({ impCtx, impFnsByBinding, impTainted, impUnres });
+  }
+
   // 检查 renderFn 与其可达 helper 体内及形参默认值是否存在任何污点命中
   for (const fn of renderReachable) {
     if (isFnNode(fn)) {
@@ -2989,65 +3154,272 @@ function checkFilmTaint(entryCtx, importCtxs, renderFn, callArgNodes, filmRoots,
   // 的纯数据通路实参节点；任何未列举引擎导出与返回值承接后的消费一律由整树终检审计并拒证
   const headlessDisabledFns = collectHeadlessDisabledFns(entryAst, scopes, parents, renderFn, skippedSubtrees, nonProgrammaticRenderCallbacks);
   const wholeExtraSkip = new Set([...nonProgrammaticRenderCallbacks, ...headlessDisabledFns]);
+
+  let sinkShapeErr = null;
+  walk(entryAst, node => {
+    if (sinkShapeErr || skippedSubtrees.has(node) || wholeExtraSkip.has(node)) return false;
+    const rule = resolvePureSinkRule(node, scopes, entryPureSinkMap);
+    if (!rule) return;
+    const err = node.arguments.some(a => a?.type === 'SpreadElement')
+      ? `${rule.name}() does not allow spread arguments`
+      : pureSinkArg0Violation(node, rule.name, scopes, domState.domElementBindings, domState.domTampered, filmRoots, filmMutated);
+    if (err) { sinkShapeErr = err; return false; }
+  });
+  if (sinkShapeErr) return sinkShapeErr;
+
   if (taintedWindowProps.size) {
-    let globalArgErr = null;
-    const isResolvedCall = cal => {
-      const c = unwrapChain(cal);
-      if (!c) return false;
-      if (isFnNode(c)) return true;
-      if (c.type === 'Identifier') { const b = scopes.resolve(c, c.name); return Boolean(b && entryFnsByBinding.has(b)); }
-      if (c.type === 'MemberExpression') {
-        const m = staticKey(c.property, c.computed);
-        if (m === 'call' || m === 'bind' || m === 'apply') return isResolvedCall(c.object);
-        const r = rootIdentifier(c.object);
-        const b = r ? scopes.resolve(r, r.name) : null;
-        return Boolean(b && entryFnsByBinding.has(b));
-      }
-      if (c.type === 'SequenceExpression' && c.expressions.length) return isResolvedCall(c.expressions.at(-1));
-      return false;
-    };
-    walk(entryAst, node => {
-      if (globalArgErr || skippedSubtrees.has(node) || wholeExtraSkip.has(node)) return false;
-      if (node.type !== 'CallExpression' && node.type !== 'NewExpression') return;
-      const info = node.type === 'CallExpression' ? entryCtx.reflTracker.callInfo(node) : null;
-      const allowReflArg0 = Boolean(info && REFLECTIVE_MUTATORS.has(info.method) && !info.dynamicArgs && info.args === node.arguments);
-      const cal = unwrapChain(node.callee);
-      const calMethod = cal?.type === 'MemberExpression' ? staticKey(cal.property, cal.computed) : null;
-      const isCallBindApply = calMethod === 'call' || calMethod === 'bind' || calMethod === 'apply';
-      const args = node.arguments;
-      for (let i = 0; i < args.length; i++) {
-        if (allowReflArg0 && i === 0) continue;
-        const val = args[i]?.type === 'SpreadElement' ? args[i].argument : args[i];
-        if (!val) continue;
-        if (entryGlobalTracker.isGlobalRef(val) || entryGlobalTracker.isGlobalContainer(val)) {
-          if (node.type === 'NewExpression' || (isCallBindApply && i === 0) || !isResolvedCall(node.callee)) {
-            globalArgErr = 'global object with tainted property passed to unresolved call';
-            return false;
-          }
-        }
-      }
-    });
-    if (globalArgErr) return globalArgErr;
+    const winErr = findTaintedGlobalViolation(entryCtx, importCtxs, taintedWindowProps, skippedSubtrees, wholeExtraSkip, filmRoots, filmMutated, protoOrBuiltinTampered);
+    if (winErr) return winErr;
   }
-  const sinkReads = collectSinkReads(entryAst, scopes, parents, entryPureSinkMap, filmRoots, taintedBindings, taintedWindowProps, unresolvedTainted, entryGlobalTracker.isGlobalRef);
+
+  const sinkReads = collectSinkReads(entryAst, scopes, parents, entryPureSinkMap, filmRoots, taintedBindings, taintedWindowProps, unresolvedTainted, entryGlobalTracker.isGlobalRef, domState.domElementBindings, domState.domTampered, filmMutated);
   const wholeHit = exprHit(entryAst, scopes, new Set([...safeNodes, ...sinkReads]), taintedBindings, taintedWindowProps, unresolvedTainted, entryGlobalTracker, parents, wholeExtraSkip);
   if (wholeHit) return `film timing source '${wholeHit}' read outside the shot-clock proof`;
 
-  // 检查所有 import 模块（复用预构建 ctx，共享全局 window 属性污点集）
-  for (const impCtx of importCtxs) {
-    const { ast: impAst, scopes: impScopes, parents: impParents, globalTracker: impGlobalTracker, reflTracker: impReflTracker } = impCtx;
-    if (!impGlobalTracker.converged) return 'global alias propagation exceeded fixed-point iteration limit';
-    const impFnsByBinding = buildFnsByBinding(impAst, impScopes, null);
-    if (failClosedErr) return failClosedErr;
-    const impAliasParents = buildAliasParents(impAst, impScopes, impFnsByBinding, null);
-    const impTainted = new Set();
-    const impUnres = new Set();
-    runPropagation(impAst, impScopes, null, null, impTainted, taintedWindowProps, impUnres, impGlobalTracker, impReflTracker, impFnsByBinding, impAliasParents, impParents, false);
-    if (failClosedErr) return failClosedErr;
+  for (const { impCtx, impTainted, impUnres } of importRunStates) {
+    const { ast: impAst, scopes: impScopes, parents: impParents, globalTracker: impGlobalTracker } = impCtx;
     const iHit = exprHit(impAst, impScopes, null, impTainted, taintedWindowProps, impUnres, impGlobalTracker, impParents);
     if (iHit) return `film timing source '${iHit}' in imported module`;
     const eTaint = importedExportTaint(impAst, impScopes, impTainted);
     if (eTaint) return `film timing source '${eTaint}' exported from an imported module`;
+  }
+  return null;
+}
+
+const REFL_READ_METHODS = new Set([...TIMELINE_REFL_METHODS, 'keys', 'getOwnPropertyNames', 'ownKeys', 'hasOwn', 'fromEntries']);
+const REFL_ENUM_METHODS = new Set(['keys', 'values', 'entries', 'getOwnPropertyNames', 'getOwnPropertyDescriptors', 'fromEntries', 'ownKeys']);
+const REFL_RO_CONTAINER_METHODS = new Set(['keys', 'values', 'entries', 'getOwnPropertyNames', 'getOwnPropertyDescriptors', 'ownKeys']);
+
+// 单源保守 Fail-Closed 正向白名单（winTainted 非空时横跨入口与全部本地导入模块执行）：
+// - 不变量 A：全局对象与 document 零值逃逸（仅放行顶层静态属性写、白名单只读属性/安全调用与 typeof；禁值逃逸 / 取窗 getter / 非实例 this / 原型篡改）
+// - 不变量 B：受污全局键全树读禁令 + 动态读/展开/反射枚举/for..in 单源正向白名单
+function findTaintedGlobalViolation(entryCtx, importCtxs, winTainted, skippedSubtrees, wholeExtraSkip, filmRoots, filmMutated, protoTampered = hasProtoOrBuiltinTampering(entryCtx, importCtxs)) {
+  if (protoTampered) return 'prototype or builtin tampering not allowed while global keys are tainted';
+  const { entryKey = 'entry.js', importCtxByKey = new Map() } = entryCtx;
+  const isPureObjForGlobalAssign = obj => obj?.type === 'ObjectExpression' && obj.properties.every(p => p.type === 'Property' && !p.computed && p.kind === 'init' && !p.method && !GLOBAL_TAINT_FORBIDDEN_WRITE_KEYS.has(staticKey(p.key, false) ?? '__proto__'));
+  const isInstanceThis = (node, parents) => { for (let p = parents.get(node); p; p = parents.get(p)) if (isFnNode(p) && p.type !== 'ArrowFunctionExpression') { const m = parents.get(p); return m?.type === 'MethodDefinition' && !m.static; } return false; };
+  // 导入模块预检：仅放行未向外暴露 DOM 且导出函数不写形参的本地导入作为安全容器来源
+  const impMeta = new Map();
+  for (const impCtx of importCtxs) {
+    const { ast: iAst, scopes: iSc, parents: iPar, reflTracker: iRefl } = impCtx, canvasIds = new Set(), expParams = new Set();
+    let domUnsafe = false, expParamMut = false;
+    for (const st of iAst.body ?? []) if ((st.type === 'ExportNamedDeclaration' || st.type === 'ExportDefaultDeclaration') && st.declaration?.type === 'FunctionDeclaration') for (const p of st.declaration.params) for (const id of collectPatternIds(p)) { const b = iSc.resolve(id, id.name); if (b) expParams.add(b); }
+    const markExpMut = tgt => { const r = tgt ? rootIdentifier(tgt) : null; if (r && expParams.has(iSc.resolve(r, r.name))) expParamMut = true; };
+    walk(iAst, (n, p) => {
+      const ep = p ?? iPar.get(n);
+      if (n.type === 'Identifier' && n.name === 'document' && !isNonReadIdent(n, ep) && iSc.resolve(n, 'document') === null) {
+        const call = ep?.type === 'MemberExpression' && ep.object === n && !ep.computed && staticKey(ep.property, false) === 'createElement' ? iPar.get(ep) : null;
+        const decl = call?.type === 'CallExpression' && call.callee === ep && staticKey(call.arguments[0], true)?.toLowerCase() === 'canvas' ? iPar.get(call) : null;
+        if (decl?.type === 'VariableDeclarator' && decl.id.type === 'Identifier' && iPar.get(decl)?.kind === 'const') { const cb = iSc.resolve(decl.id, decl.id.name); if (cb) canvasIds.add(cb); } else domUnsafe = true;
+      }
+      eachStmtWriteLeaf(n, t => { if (t.type === 'MemberExpression') markExpMut(t.object); });
+      if (n.type === 'CallExpression') {
+        const cal = unwrapChain(n.callee), info = iRefl.callInfo(n);
+        if (info && REFLECTIVE_MUTATORS.has(info.method)) markExpMut(info.args[0]);
+        if (cal?.type === 'MemberExpression' && MUTATOR_METHODS.has(staticKey(cal.property, cal.computed))) markExpMut(cal.object);
+      }
+    });
+    if (!domUnsafe && canvasIds.size) walk(iAst, (n, p) => { const ep = p ?? iPar.get(n); if (!domUnsafe && n.type === 'Identifier' && !isNonReadIdent(n, ep) && canvasIds.has(iSc.resolve(n, n.name)) && (ep?.type === 'ReturnStatement' || ep?.type === 'ExportDefaultDeclaration' || ep?.type === 'Property' || ep?.type === 'ArrayExpression' || (ep?.type === 'AssignmentExpression' && ep.right === n))) domUnsafe = true; });
+    impMeta.set(impCtx, { domFree: !domUnsafe, roParams: !domUnsafe && !expParamMut });
+  }
+
+  for (const ctx of [entryCtx, ...importCtxs]) {
+    const { ast, scopes: sc, parents, reflTracker } = ctx, isEntry = ctx === entryCtx;
+    if (!ctx.globalTracker.converged || !reflTracker.converged) return 'alias propagation failed to converge while global keys are tainted';
+    const constInits = new Map(), mutated = new Set(), writtenProps = new Map(), wxAssetsBindings = new Set();
+    const engineImports = new Set(), engineNamespaces = new Set(), localImports = new Set(), roLocalImports = new Set(), localFns = new Set();
+    const pendingPushes = [], pendingPropWrites = [], pendingCallArgs = [];
+    let wxAssetsMutated = false;
+    const markWrittenProp = (b, k) => { let s = writtenProps.get(b); if (!s) { s = new Set(); writtenProps.set(b, s); } s.add(k); };
+    const touchesWxAssets = expr => { for (let c = unwrapChain(expr); c?.type === 'MemberExpression' || c?.type === 'OptionalMemberExpression'; c = unwrapChain(c.object)) if (!c.computed && staticKey(c.property, false) === '__WX_ASSETS' && isUnshadowedGlobal(unwrapChain(c.object), sc)) return true; return false; };
+    for (const st of ast.body ?? []) {
+      if (st.type !== 'ImportDeclaration') continue;
+      const spec = st.source?.value, req = requiredModuleKey(isEntry ? entryKey : (ctx.moduleKey ?? ''), spec);
+      const isEngine = req === null && classifyImportSpec(spec) === 'engine', impCtx = req !== null ? importCtxByKey.get(req) ?? null : null, meta = impCtx ? impMeta.get(impCtx) : null;
+      for (const sp of st.specifiers) {
+        const b = sc.resolve(sp.local, sp.local.name);
+        if (b && isEngine) (sp.type === 'ImportNamespaceSpecifier' ? engineNamespaces : engineImports).add(b);
+        else if (b && impCtx && sp.type === 'ImportSpecifier' && meta?.domFree) { localImports.add(b); if (meta.roParams) roLocalImports.add(b); }
+      }
+    }
+    const skipEntry = n => isEntry && (skippedSubtrees.has(n) || wholeExtraSkip.has(n));
+    walk(ast, node => {
+      if (skipEntry(node)) return false;
+      if (node.type === 'FunctionDeclaration' && node.id) { const b = sc.resolve(node.id, node.id.name); if (b) localFns.add(b); }
+      else if (node.type === 'VariableDeclaration' && node.kind === 'const') for (const d of node.declarations) if (d.id.type === 'Identifier' && d.init) { const b = sc.resolve(d.id, d.id.name); if (b) { constInits.set(b, d.init); if (touchesWxAssets(d.init)) wxAssetsBindings.add(b); } }
+    });
+    const isSafeRoCallee = node => { const cal = node.type === 'CallExpression' ? unwrapChain(node.callee) : null, b = cal?.type === 'Identifier' ? sc.resolve(cal, cal.name) : (cal?.type === 'MemberExpression' && !cal.computed && cal.object?.type === 'Identifier' ? sc.resolve(cal.object, cal.object.name) : null); return Boolean(b && (cal.type === 'Identifier' ? (engineImports.has(b) || roLocalImports.has(b)) : engineNamespaces.has(b))); };
+    walk(ast, node => {
+      if (skipEntry(node)) return false;
+      eachStmtWriteLeaf(node, t => {
+        if (t.type === 'Identifier') { const b = sc.resolve(t, t.name); if (b) mutated.add(b); }
+        else if (t.type === 'MemberExpression') {
+          if (touchesWxAssets(t.object)) wxAssetsMutated = true;
+          const r = rootIdentifier(t.object), b = r ? sc.resolve(r, r.name) : null, k = staticKey(t.property, t.computed);
+          if (!b) return;
+          if (t.computed || !k || node.type !== 'AssignmentExpression' || node.operator !== '=' || constInits.get(b)?.type === 'ObjectExpression' || constInits.get(b)?.type === 'ArrayExpression') mutated.add(b);
+          else { markWrittenProp(b, k); pendingPropWrites.push({ b, rhs: node.right }); }
+        }
+      });
+      if (node.type === 'VariableDeclarator' && node.init && unwrapChain(node.init)?.type === 'Identifier') { const c = unwrapChain(node.init), b = sc.resolve(c, c.name); if (b && !engineImports.has(b) && !localImports.has(b)) mutated.add(b); }
+      if (node.type !== 'CallExpression' && node.type !== 'NewExpression' && node.type !== 'TaggedTemplateExpression') return;
+      const info = node.type === 'CallExpression' ? reflTracker.callInfo(node) : null, args = node.type === 'TaggedTemplateExpression' ? node.quasi.expressions : node.arguments;
+      if (!(info && REFL_RO_CONTAINER_METHODS.has(info.method) && !info.dynamicArgs) && !(isEntry && isPurePageTimingCall(node, sc))) {
+        const deferArgMut = isSafeRoCallee(node);
+        for (const a of args) {
+          const v = unwrapChain(a?.type === 'SpreadElement' ? a.argument : a);
+          if (v?.type === 'Identifier') { const b = sc.resolve(v, v.name); if (b && !engineImports.has(b) && !localImports.has(b)) { if (deferArgMut && a?.type !== 'SpreadElement') pendingCallArgs.push({ b, args }); else mutated.add(b); } }
+          else if (v?.type === 'MemberExpression') { const r = rootIdentifier(v.object), b = r ? sc.resolve(r, r.name) : null, k = staticKey(v.property, v.computed); if (b && !engineImports.has(b) && !localImports.has(b)) { if (k) markWrittenProp(b, k); else mutated.add(b); } }
+        }
+      }
+      if (node.type !== 'CallExpression') return;
+      if (info && REFLECTIVE_MUTATORS.has(info.method)) { if (touchesWxAssets(info.args[0])) wxAssetsMutated = true; const r = rootIdentifier(info.args[0]), b = r ? sc.resolve(r, r.name) : null; if (b) mutated.add(b); }
+      const cal = unwrapChain(node.callee), m = cal?.type === 'MemberExpression' ? staticKey(cal.property, cal.computed) : null;
+      if (m && MUTATOR_METHODS.has(m)) {
+        if (touchesWxAssets(cal.object)) wxAssetsMutated = true;
+        const r = rootIdentifier(cal.object), b = r ? sc.resolve(r, r.name) : null;
+        if (b) { if (m === 'push' && constInits.get(b)?.type === 'ArrayExpression' && args.every(a => a && a.type !== 'SpreadElement')) pendingPushes.push({ b, args }); else mutated.add(b); }
+      }
+    });
+
+    const isPurePrimitive = c => (c.type === 'Literal' && !c.regex) || c.type === 'TemplateLiteral' || (c.type === 'Identifier' && c.name === 'undefined' && sc.resolve(c, 'undefined') === null)
+      || (c.type === 'UnaryExpression' && PRIMITIVE_UNARY_OPS.has(c.operator)) || (c.type === 'BinaryExpression' && PRIMITIVE_BINARY_OPS.has(c.operator));
+    const isJsonFilmInit = (expr, seen) => { const c = unwrapChain(expr); return Boolean(c && (c.type === 'AwaitExpression' ? isJsonFilmInit(c.argument, seen) : (c.type === 'LogicalExpression' && (c.operator === '??' || c.operator === '||') ? (isJsonFilmInit(c.left, seen) || isSafeNode(c.left, seen, false)) && isJsonFilmInit(c.right, seen) : c.type === 'CallExpression' && c.callee?.type === 'MemberExpression' && !c.callee.computed && staticKey(c.callee.property, false) === 'json'))); };
+    const isSafeNode = (expr, seen = new Set(), allowPrim = false) => {
+      const c = unwrapChain(expr);
+      if (!c) return false;
+      if (allowPrim && (isPureStaticValue(c) || isPurePrimitive(c))) return true;
+      if (c.type === 'AwaitExpression') return isSafeNode(c.argument, seen, allowPrim);
+      if (c.type === 'ConditionalExpression') return isSafeNode(c.consequent, seen, allowPrim) && isSafeNode(c.alternate, seen, allowPrim);
+      if (c.type === 'LogicalExpression') return isSafeNode(c.left, seen, allowPrim) && isSafeNode(c.right, seen, allowPrim);
+      if (c.type === 'SequenceExpression') return c.expressions.length > 0 && isSafeNode(c.expressions.at(-1), seen, allowPrim);
+      if (c.type === 'ArrayExpression') return c.elements.every(el => !el || (el.type !== 'SpreadElement' && isSafeNode(el, seen, true)));
+      if (c.type === 'ObjectExpression') return c.properties.every(p => p.type === 'SpreadElement' ? isSafeNode(p.argument, seen, false) : (p.type === 'Property' && !p.computed && p.kind === 'init' && !p.method && staticKey(p.key, false) !== '__proto__' && !winTainted.has(staticKey(p.key, false)) && isSafeNode(p.value, seen, true)));
+      if (c.type === 'NewExpression') return c.callee?.type === 'Identifier' && sc.resolve(c.callee, c.callee.name) === null && FRESH_CONTAINERS.has(c.callee.name) && c.arguments.every(a => a && a.type !== 'SpreadElement' && isSafeNode(a, seen, true));
+      if (c.type === 'Identifier') {
+        if (GLOBAL_REF_OBJECTS.has(c.name) || LOCATION_OBJECTS.has(c.name) || HISTORY_OBJECTS.has(c.name) || DOCUMENT_GLOBAL.has(c.name)) return false;
+        const b = sc.resolve(c, c.name);
+        if (!b || seen.has(b) || mutated.has(b)) return false;
+        if (engineImports.has(b) || localImports.has(b)) return true;
+        if (b.kind !== 'const' || !constInits.has(b)) return false;
+        seen.add(b); const ok = isSafeNode(constInits.get(b), seen, allowPrim); seen.delete(b); return ok;
+      }
+      if (c.type === 'MemberExpression' || c.type === 'OptionalMemberExpression') {
+        const obj = unwrapChain(c.object), k = staticKey(c.property, c.computed);
+        if (!wxAssetsMutated && !c.computed && isUnshadowedGlobal(obj, sc) && k === '__WX_ASSETS') return true;
+        if (isEntry && !filmMutated && !c.computed && obj?.type === 'Identifier' && filmRoots.has(obj.name) && (k === 'shots' || k === 'events' || SAFE_FILM_PROPS.has(k))) { const fb = sc.resolve(obj, obj.name); if (fb && !mutated.has(fb) && isJsonFilmInit(constInits.get(fb), seen)) return true; }
+        if (!k || GLOBAL_REF_OBJECTS.has(k) || WINDOW_PATH_GETTERS.has(k) || k === 'ownerDocument' || k === '__proto__' || k === 'constructor' || k === 'prototype' || winTainted.has(k)) return false;
+        const rb = rootIdentifier(obj) ? sc.resolve(rootIdentifier(obj), rootIdentifier(obj).name) : null, ob = obj?.type === 'Identifier' ? sc.resolve(obj, obj.name) : null;
+        return !(rb && writtenProps.get(rb)?.has(k)) && Boolean((ob && engineNamespaces.has(ob)) || isSafeNode(obj, seen, false));
+      }
+      if (c.type === 'CallExpression' && c.arguments.every(a => a && a.type !== 'SpreadElement' && isSafeNode(a, seen, true))) {
+        const cal = unwrapChain(c.callee), b = cal?.type === 'Identifier' ? sc.resolve(cal, cal.name) : (cal?.type === 'MemberExpression' && !cal.computed && cal.object?.type === 'Identifier' ? sc.resolve(cal.object, cal.object.name) : null);
+        return Boolean(b && (cal.type === 'Identifier' ? (engineImports.has(b) || localImports.has(b) || (!isEntry && localFns.has(b))) : engineNamespaces.has(b)));
+      }
+      return false;
+    };
+    const isSafeContainer = (expr, seen = new Set()) => isSafeNode(expr, seen, false);
+    let pruneConverged = false;
+    for (let pass = 0; pass < MAX_FIXED_POINT_PASSES; pass++) {
+      const before = mutated.size, beforeWx = wxAssetsMutated;
+      for (const { b, args } of pendingPushes) if (!mutated.has(b) && !args.every(a => isSafeNode(a, new Set(), true))) mutated.add(b);
+      for (const { b, rhs } of pendingPropWrites) if (!mutated.has(b) && !isSafeNode(rhs, new Set(), true) && !((unwrapChain(rhs)?.type === 'MemberExpression' || unwrapChain(rhs)?.type === 'OptionalMemberExpression') && isSafeContainer(unwrapChain(rhs).object))) mutated.add(b);
+      for (const { b, args } of pendingCallArgs) if (!mutated.has(b) && !args.every(a => a && a.type !== 'SpreadElement' && isSafeNode(a, new Set(), true))) mutated.add(b);
+      for (const wb of wxAssetsBindings) if (mutated.has(wb)) wxAssetsMutated = true;
+      if (mutated.size === before && wxAssetsMutated === beforeWx) { pruneConverged = true; break; }
+    }
+    if (!pruneConverged) return 'safe-container mutation pruning failed to converge while global keys are tainted';
+
+    const isAllowedRootPos = (node, p, isDoc) => {
+      const owner = p?.type === 'ChainExpression' ? parents.get(p) : p;
+      if (owner?.type === 'UnaryExpression' && owner.operator === 'typeof' && owner.argument === node) return true;
+      if ((owner?.type === 'MemberExpression' || owner?.type === 'OptionalMemberExpression') && owner.object === node && !owner.computed) {
+        const k = staticKey(owner.property, false), rawOp = parents.get(owner), op = rawOp?.type === 'ChainExpression' ? parents.get(rawOp) : rawOp;
+        const asCallee = op && ((op.type === 'CallExpression' && directCallee(op, owner)) || (op.type === 'NewExpression' && op.callee === owner) || (op.type === 'TaggedTemplateExpression' && op.tag === owner));
+        if (asCallee) {
+          if (op.type !== 'CallExpression' || !k) return false;
+          if (isDoc) return DOCUMENT_SAFE_CALL_KEYS.has(k) && (k !== 'createElement' || Boolean(staticKey(op.arguments[0], true) && !UNSAFE_DOM_TAGS.has(staticKey(op.arguments[0], true).toLowerCase())));
+          return GLOBAL_TAINT_SAFE_CALL_KEYS.has(k) && (!GLOBAL_BARE_CALL_KEYS.has(k) || k === 'requestAnimationFrame' || parents.get(op)?.type === 'ExpressionStatement');
+        }
+        if (!isDoc && op?.type === 'AssignmentExpression' && op.operator === '=' && op.left === owner) return owner.type === 'MemberExpression' && !owner.optional && Boolean(k && !GLOBAL_TAINT_FORBIDDEN_WRITE_KEYS.has(k));
+        if ((op?.type === 'AssignmentExpression' && op.left === owner) || op?.type === 'UpdateExpression' || (op?.type === 'UnaryExpression' && op.operator === 'delete') || isPatternTarget(owner, rawOp, parents)) return false;
+        return isDoc ? Boolean(k && DOCUMENT_SAFE_READ_KEYS.has(k)) : Boolean(k && GLOBAL_TAINT_SAFE_READ_KEYS.has(k) && !winTainted.has(k));
+      }
+      if (!isDoc && owner?.type === 'CallExpression' && owner.arguments[0] && unwrapChain(owner.arguments[0]) === node && parents.get(owner)?.type === 'ExpressionStatement') {
+        const info = reflTracker.callInfo(owner);
+        if (!info || info.dynamicArgs || info.args !== owner.arguments) return false;
+        if (info.method === 'assign') return info.args.slice(1).every(isPureObjForGlobalAssign);
+        if (info.method === 'defineProperty' || info.method === 'defineProperties' || info.method === 'set') {
+          let ok = true; eachReflWriteEntry(info, k => { if (!k || GLOBAL_TAINT_FORBIDDEN_WRITE_KEYS.has(k)) ok = false; }); return ok;
+        }
+      }
+      return false;
+    };
+
+    const patternRhs = pat => { const p = parents.get(pat); return p?.type === 'VariableDeclarator' && p.id === pat ? p.init : ((p?.type === 'AssignmentExpression' || p?.type === 'AssignmentPattern') && p.left === pat ? p.right : null); };
+    let err = null;
+    walk(ast, (node, parent) => {
+      if (err || skipEntry(node)) return false;
+      const effParent = parent ?? parents.get(node);
+      if (node.type === 'ThisExpression' && !isInstanceThis(node, parents)) { err = "non-instance 'this' not allowed while global keys are tainted"; return false; }
+      if (node.type === 'Identifier' && !isNonReadIdent(node, effParent) && sc.resolve(node, node.name) === null) {
+        if (GLOBAL_REF_OBJECTS.has(node.name) && !isAllowedRootPos(node, effParent, false)) { err = `global object '${node.name}' cannot escape as a value while global keys are tainted`; return false; }
+        if (node.name === 'document' && !isAllowedRootPos(node, effParent, true)) { err = 'document cannot escape as a value while global keys are tainted'; return false; }
+      }
+      if (node.type === 'Property' || node.type === 'MethodDefinition' || node.type === 'PropertyDefinition') {
+        const k = staticKey(node.key, node.computed);
+        if (k && (WINDOW_PATH_GETTERS.has(k) || k === 'ownerDocument')) { err = `window getter '${k}' not allowed while global keys are tainted`; return false; }
+      }
+      if (node.type === 'MemberExpression' || node.type === 'OptionalMemberExpression') {
+        const k = staticKey(node.property, node.computed);
+        if (k && (WINDOW_PATH_GETTERS.has(k) || k === 'ownerDocument')) { err = `window getter '${k}' not allowed while global keys are tainted`; return false; }
+        if (k !== null && winTainted.has(k)) {
+          const isGlobalWrite = effParent?.type === 'AssignmentExpression' && effParent.operator === '=' && effParent.left === node && !node.computed && isUnshadowedGlobal(unwrapChain(node.object), sc, GLOBAL_REF_OBJECTS);
+          if (!isGlobalWrite) { err = `film timing source 'window.${k}' read outside the shot-clock proof`; return false; }
+        }
+        if (node.computed && k === null) {
+          const isPureWrite = (effParent?.type === 'AssignmentExpression' && effParent.operator === '=' && effParent.left === node) || ((effParent?.type === 'ForInStatement' || effParent?.type === 'ForOfStatement') && effParent.left === node);
+          if (!isPureWrite && !isSafeContainer(node.object)) { err = 'dynamic computed member read while global keys are tainted'; return false; }
+        }
+        if (node.type === 'MemberExpression' && reflTracker.nsOf(node.object) && REFL_READ_METHODS.has(k) && !isTrackedReflAccess(node, parents)) { err = `reflective method '${k}' carried outside tracked alias while global keys are tainted`; return false; }
+      }
+      if (node.type === 'ObjectPattern') {
+        const rhs = patternRhs(node);
+        for (const prop of node.properties) {
+          if (prop.type === 'RestElement') { if (!rhs || !isSafeContainer(rhs)) { err = 'object rest destructuring while global keys are tainted'; return false; } continue; }
+          const pk = staticKey(prop.key, prop.computed);
+          if (pk !== null && winTainted.has(pk)) { err = `film timing source 'window.${pk}' destructured outside the shot-clock proof`; return false; }
+          if (prop.computed && pk === null && (!rhs || !isSafeContainer(rhs))) { err = 'dynamic destructuring key while global keys are tainted'; return false; }
+        }
+      }
+      if (node.type === 'SpreadElement' && effParent?.type === 'ObjectExpression' && !isSafeContainer(node.argument)) { err = 'object spread on unproven container while global keys are tainted'; return false; }
+      if (node.type === 'ForInStatement' && !isSafeContainer(node.right)) { err = 'for..in enumeration on unproven container while global keys are tainted'; return false; }
+      if (node.type === 'BinaryExpression' && node.operator === 'in') {
+        const k = staticKey(node.left, true);
+        if (k !== null && (winTainted.has(k) || WINDOW_PATH_GETTERS.has(k))) { err = `film timing source 'window.${k}' checked via 'in' outside the shot-clock proof`; return false; }
+        if (k === null && !isSafeContainer(node.right)) { err = "dynamic 'in' check while global keys are tainted"; return false; }
+      }
+      if (node.type === 'CallExpression') {
+        const info = reflTracker.callInfo(node), cal = unwrapChain(node.callee);
+        const checkKeyed = (target, keyArg, label) => {
+          const k = staticKey(keyArg, true);
+          if (k !== null && (winTainted.has(k) || WINDOW_PATH_GETTERS.has(k))) err = `film timing source 'window.${k}' read via ${label}`;
+          else if (k === null && !isSafeContainer(target)) err = `dynamic ${label} while global keys are tainted`;
+        };
+        if (info?.method === 'setPrototypeOf') { err = `${info.ns}.setPrototypeOf() not allowed while global keys are tainted`; return false; }
+        if (info && ((info.ns === 'Reflect' && info.method === 'get') || info.method === 'getOwnPropertyDescriptor' || (info.ns === 'Object' && info.method === 'hasOwn'))) {
+          if (info.dynamicArgs) { err = `dynamic ${info.ns}.${info.method}() while global keys are tainted`; return false; }
+          checkKeyed(info.args[0], info.args[1], `${info.ns}.${info.method}()`);
+        } else if (info && REFL_ENUM_METHODS.has(info.method) && ((info.ns === 'Object' && info.method !== 'ownKeys') || (info.ns === 'Reflect' && info.method === 'ownKeys'))) {
+          if (info.dynamicArgs || !isSafeContainer(info.args[0])) { err = `${info.ns}.${info.method}() on unproven container while global keys are tainted`; return false; }
+        } else if (info && info.ns === 'Object' && info.method === 'assign') {
+          if (info.dynamicArgs || info.args.slice(1).some(src => unwrapChain(src)?.type !== 'ObjectExpression' && !isSafeContainer(src))) { err = 'Object.assign() from unproven source while global keys are tainted'; return false; }
+        }
+        if (!err && cal?.type === 'MemberExpression' && staticKey(cal.property, cal.computed) === 'hasOwnProperty' && !node.arguments.some(a => a?.type === 'SpreadElement')) checkKeyed(cal.object, node.arguments[0], 'hasOwnProperty()');
+        if (err) return false;
+      }
+    });
+    if (err) return err;
   }
   return null;
 }

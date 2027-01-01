@@ -14,6 +14,7 @@ import {
   auditShotSourceClock,
   classifyImportSpec,
   proveShotLocalClock,
+  pureSinkArg0Violation,
 } from '../../engine/production/shot-clock-audit.mjs';
 import {
   classifyLocalImport,
@@ -28,6 +29,7 @@ import {
   pageTiming,
   retimeShot,
 } from '../../engine/production/timeline.js';
+import { createDeckModel } from '../../engine/stage/deck.js';
 import { validateFilm } from '../../engine/production/film.js';
 import { isCachedFrameValid, lookup, store } from '../../tools/film/lib/cache.mjs';
 import { collectShotSources, pageTrees } from '../../engine/render/build.mjs';
@@ -3339,4 +3341,363 @@ test('嵌套解构 curRhs 下钻、AssignmentPattern 与全局对象形参/实�
       call: 'activeAct.update(localFrame / Math.max(1, n), clockT)',
     })],
   ]);
+});
+
+test('正交不变量 ①：winTainted 非空时整树禁止任何接收者读取受污全局键（含全部别名通路）及非可证容器上的动态计算属性读', (t) => {
+  const durExport = 'Object.assign(window, { DUR: film.output.frameCount / timing.fps });';
+  const dynRead = expr => clockPage({
+    top: `${durExport}\nconst k = 'DU' + 'R';\nconst d = (${expr})[k];`,
+    call: 'activeAct.update(localFrame / Math.max(1, d), clockT)',
+  });
+  rejectAll(t, '受污全局键跨别名与动态键全树读禁令', [
+    ['document.defaultView.DUR', clockPage({ top: `${durExport}\nconst d = document.defaultView.DUR;`, call: 'activeAct.update(localFrame / Math.max(1, d), clockT)' })],
+    ['Object.assign(window, {}).DUR 返回值', clockPage({ top: `${durExport}\nconst d = Object.assign(window, {}).DUR;`, call: 'activeAct.update(localFrame / Math.max(1, d), clockT)' })],
+    ['Object.defineProperty(window, ...).DUR 返回值', clockPage({ top: `${durExport}\nconst d = Object.defineProperty(window, '_x', { value: 1 }).DUR;`, call: 'activeAct.update(localFrame / Math.max(1, d), clockT)' })],
+    ['for-of 遍历 [window] 读 .DUR', clockPage({ top: `${durExport}\nlet d = 1;\nfor (const g of [window]) d = g.DUR;`, call: 'activeAct.update(localFrame / Math.max(1, d), clockT)' })],
+    ['[window].find(Boolean).DUR', clockPage({ top: `${durExport}\nconst d = [window].find(Boolean).DUR;`, call: 'activeAct.update(localFrame / Math.max(1, d), clockT)' })],
+    ['[window].slice()[0].DUR', clockPage({ top: `${durExport}\nconst d = [window].slice()[0].DUR;`, call: 'activeAct.update(localFrame / Math.max(1, d), clockT)' })],
+    ['class 静态 getter 返回 window 后读 .DUR', clockPage({ top: `${durExport}\nclass W { static get g() { return window; } }\nconst d = W.g.DUR;`, call: 'activeAct.update(localFrame / Math.max(1, d), clockT)' })],
+    ['try/catch 抛出 window 后读 .DUR', clockPage({ top: `${durExport}\nlet d = 1;\ntry { throw window; } catch (g) { d = g.DUR; }`, call: 'activeAct.update(localFrame / Math.max(1, d), clockT)' })],
+    ['TaggedTemplate 传递 window 后读 .DUR', clockPage({ top: `${durExport}\nfunction tag(_s, w) { return w; }\nconst d = tag\`\${window}\`.DUR;`, call: 'activeAct.update(localFrame / Math.max(1, d), clockT)' })],
+    ['helper arguments[0].DUR 隐式接收 window', clockPage({ top: `${durExport}\nfunction pick() { return arguments[0].DUR; }\nconst d = pick(window);`, call: 'activeAct.update(localFrame / Math.max(1, d), clockT)' })],
+    ['解构 document.defaultView 的 DUR', clockPage({ top: `${durExport}\nconst { DUR: d } = document.defaultView;`, call: 'activeAct.update(localFrame / Math.max(1, d), clockT)' })],
+    ['计算键解构 document.defaultView["DUR"]', clockPage({ top: `${durExport}\nconst { ['DUR']: d } = document.defaultView;`, call: 'activeAct.update(localFrame / Math.max(1, d), clockT)' })],
+    ['Reflect.get(document.defaultView, "DUR")', clockPage({ top: `${durExport}\nconst d = Reflect.get(document.defaultView, 'DUR');`, call: 'activeAct.update(localFrame / Math.max(1, d), clockT)' })],
+    ['"DUR" in document.defaultView', clockPage({ top: `${durExport}\nconst has = 'DUR' in document.defaultView;\nconst d = has ? 1 : 2;`, call: 'activeAct.update(localFrame / Math.max(1, d), clockT)' })],
+    ['动态计算读取 document.defaultView[k]', dynRead('document.defaultView')],
+    ['动态计算读取 Object.assign(window, {})[k]', dynRead('Object.assign(window, {})')],
+    ['动态计算读取 [window].find(Boolean)[k]', dynRead('[window].find(Boolean)')],
+    ['动态计算读取 class 静态 getter W.g[k]', clockPage({ top: `${durExport}\nclass W { static get g() { return window; } }\nconst k = 'DU' + 'R';\nconst d = W.g[k];`, call: 'activeAct.update(localFrame / Math.max(1, d), clockT)' })],
+    ['动态计算读取 try/catch 捕获变量 g[k]', clockPage({ top: `${durExport}\nlet d = 1;\nconst k = 'DU' + 'R';\ntry { throw window; } catch (g) { d = g[k]; }`, call: 'activeAct.update(localFrame / Math.max(1, d), clockT)' })],
+    ['动态计算读取 helper arguments[0][k]', clockPage({ top: `${durExport}\nfunction pick() { const k = 'DU' + 'R'; return arguments[0][k]; }\nconst d = pick(window);`, call: 'activeAct.update(localFrame / Math.max(1, d), clockT)' })],
+    ['[Reflect.get][0] 脱逃别名读 document.defaultView[k]', clockPage({ top: `${durExport}\nconst k = 'DU' + 'R';\nconst d = [Reflect.get][0](document.defaultView, k);`, call: 'activeAct.update(localFrame / Math.max(1, d), clockT)' })],
+    ['Object.values(document.defaultView) 读回全属性', clockPage({ top: `${durExport}\nconst vals = Object.values(document.defaultView);\nconst d = vals.length;`, call: 'activeAct.update(localFrame / Math.max(1, d), clockT)' })],
+    ['const { ...rest } = document.defaultView 展开拷贝全局', clockPage({ top: `${durExport}\nconst { ...rest } = document.defaultView;\nconst d = rest ? 1 : 2;`, call: 'activeAct.update(localFrame / Math.max(1, d), clockT)' })],
+    ['box.w = document.defaultView 后动态读 box.w[k]', clockPage({ top: `${durExport}\nconst box = {};\nbox.w = document.defaultView;\nconst k = 'DU' + 'R';\nconst d = box.w[k];`, call: 'activeAct.update(localFrame / Math.max(1, d), clockT)' })],
+    ['box.push(document.defaultView) 后动态读 box[0][k]', clockPage({ top: `${durExport}\nconst box = [];\nbox.push(document.defaultView);\nconst k = 'DU' + 'R';\nconst d = box[0][k];`, call: 'activeAct.update(localFrame / Math.max(1, d), clockT)' })],
+    ['覆写 window.__WX_ASSETS = window 后动态读取', clockPage({ top: `${durExport}\nwindow.__WX_ASSETS = window;\nconst emb = window.__WX_ASSETS;\nconst k = 'DU' + 'R';\nconst d = emb[k];`, call: 'activeAct.update(localFrame / Math.max(1, d), clockT)' })],
+    ['未证明对象上的 Object.keys() 枚举拒证', clockPage({ top: `${durExport}\nfunction probe(o) { return Object.keys(o).length; }\nconst d = probe({});`, call: 'activeAct.update(localFrame / Math.max(1, d), clockT)' })],
+    ['未证明对象上的 Object.entries() 枚举拒证', clockPage({ top: `${durExport}\nfunction probe(o) { return Object.entries(o).length; }\nconst d = probe({});`, call: 'activeAct.update(localFrame / Math.max(1, d), clockT)' })],
+    ['未证明对象上的 Object.getOwnPropertyNames() 枚举拒证', clockPage({ top: `${durExport}\nfunction probe(o) { return Object.getOwnPropertyNames(o).length; }\nconst d = probe({});`, call: 'activeAct.update(localFrame / Math.max(1, d), clockT)' })],
+    ['未证明对象上的 Object.getOwnPropertyDescriptors() 枚举拒证', clockPage({ top: `${durExport}\nfunction probe(o) { return Object.getOwnPropertyDescriptors(o) ? 1 : 2; }\nconst d = probe({});`, call: 'activeAct.update(localFrame / Math.max(1, d), clockT)' })],
+    ['未证明对象上的 Object.fromEntries() 枚举拒证', clockPage({ top: `${durExport}\nfunction probe(p) { return Object.fromEntries(p) ? 1 : 2; }\nconst d = probe([]);`, call: 'activeAct.update(localFrame / Math.max(1, d), clockT)' })],
+    ['未证明对象上的 Reflect.ownKeys() 枚举拒证', clockPage({ top: `${durExport}\nfunction probe(o) { return Reflect.ownKeys(o).length; }\nconst d = probe({});`, call: 'activeAct.update(localFrame / Math.max(1, d), clockT)' })],
+    ['未证明对象上的 for..in 枚举拒证', clockPage({ top: `${durExport}\nfunction probe(o) { let c = 0; for (const k in o) c += k.length; return c; }\nconst d = probe({});`, call: 'activeAct.update(localFrame / Math.max(1, d), clockT)' })],
+    ['未证明来源的 Object.assign({}, src) 拒证', clockPage({ top: `${durExport}\nfunction probe(o) { return Object.assign({}, o) ? 1 : 2; }\nconst d = probe({});`, call: 'activeAct.update(localFrame / Math.max(1, d), clockT)' })],
+    ['形参对象上的动态计算属性读拒证', clockPage({ top: `${durExport}\nfunction probe(o) { const k = 'DU' + 'R'; return o[k]; }\nconst d = probe({});`, call: 'activeAct.update(localFrame / Math.max(1, d), clockT)' })],
+    ['let 可变对象上的动态计算属性读拒证', clockPage({ top: `${durExport}\nlet mutObj = { a: 1 };\nconst k = 'DU' + 'R';\nconst d = mutObj[k];`, call: 'activeAct.update(localFrame / Math.max(1, d), clockT)' })],
+    ['document 动态计算属性读 document["default"+"View"] 拒证', clockPage({ top: `${durExport}\nconst k = 'default' + 'View';\nconst d = document[k] ? 1 : 2;`, call: 'activeAct.update(localFrame / Math.max(1, d), clockT)' })],
+  ]);
+
+  proveAll(t, '含 window.DUR 时可证明的非全局容器动态下标对照', [
+    ['本地 const 查表、数组与未篡改 __WX_ASSETS 安全读取照常放行', clockPage({
+      top: `${durExport}\nconst tbl = { a: 24, b: 48 };\nconst arr = [12, 24];\nconst emb = window.__WX_ASSETS;\nconst key = id === 'S2' ? 'a' : 'b';\nconst n = tbl[key] + arr[localFrame & 1] + (emb ? 0 : 0);`,
+      call: 'activeAct.update(localFrame / Math.max(1, n), clockT)',
+    })],
+  ]);
+});
+
+test('正交不变量 ②：PURE_ENGINE_SINKS 第 0 参强制静态安全 ObjectExpression 形状与未篡改 shots/events/root 约束（含 createDeckUI 与原型篡改阻断）', (t) => {
+  const engineImport = "import { pageTiming } from '../../engine/production/timeline.js';";
+  const deckPage = (top, call = 'activeAct.update(progress, clockT)') => withEntry(
+    e => e.replace(engineImport, `${engineImport}\nimport { createDeckModel, createDeck } from '../../engine/stage/deck.js';\nimport { createDeckUI } from '../../engine/stage/deck-ui.js';`).replace('const timing = pageTiming(film);', `const timing = pageTiming(film);\n${top}`),
+    call,
+  );
+  rejectAll(t, 'PURE_ENGINE_SINKS 第 0 参静态形状违规', [
+    ['createDeck 传自定义 win: fakeWin 同步回调外泄', deckPage("let leaked = 24;\nconst model = createDeckModel({ shots: film.shots, dur: film.output.frameCount / timing.fps });\nconst fakeWin = { addEventListener(_e, fn) { if (_e === 'keydown') fn({ key: 'ArrowRight', preventDefault() {} }); }, requestAnimationFrame(fn) { fn(0); }, document };\nconst deck = createDeck({ model, win: fakeWin, onRender: sec => { leaked = sec; } });", 'activeAct.update(localFrame / Math.max(1, leaked), clockT)')],
+    ['createDeck 传 win: window（禁止任何 win 键）', deckPage("const model = createDeckModel({ shots: film.shots });\nconst deck = createDeck({ model, win: window, onRender: render });")],
+    ['createDeck 传非可信自定义 root 对象', deckPage("const model = createDeckModel({ shots: film.shots, dur: film.output.frameCount / timing.fps });\nconst fakeRoot = { addEventListener() {}, getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 100 }) };\nconst deck = createDeck({ root: fakeRoot, model, onRender: render });")],
+    ['createDeck 传 root: window（非 DOM 元素）', deckPage("const model = createDeckModel({ shots: film.shots });\nconst deck = createDeck({ root: window, model, onRender: render });")],
+    ['createDeck 在 document.querySelector 被篡改时传 root', deckPage("document.querySelector = () => ({ addEventListener() {} });\nconst stage = document.querySelector('#stage');\nconst model = createDeckModel({ shots: film.shots });\nconst deck = createDeck({ root: stage.parentElement, model, onRender: render });")],
+    ['createDeckModel 传自定义 spyShots（length/map 拦截 totalFrames）', deckPage("let leaked = 24;\nconst spyShots = { length: 1, map(fn) { const r = fn({ id: 'S1', in: 0 }, 0); leaked = r.out; return [r]; } };\nconst model = createDeckModel({ shots: spyShots, dur: film.output.frameCount / timing.fps, fps: timing.fps });", 'activeAct.update(localFrame / Math.max(1, leaked), clockT)')],
+    ['createDeckModel 传自定义可迭代 spyEvents（Symbol.iterator/find 探测 totalFrames）', deckPage("let leaked = 24;\nconst spyEvents = { *[Symbol.iterator]() { yield { frame: 96 }; }, find(fn) { if (fn({ frame: 96 })) leaked = 96; return null; } };\nconst model = createDeckModel({ shots: film.shots, events: spyEvents, dur: film.output.frameCount / timing.fps, fps: timing.fps });", 'activeAct.update(localFrame / Math.max(1, leaked), clockT)')],
+    ['createDeckModel 传带 getter 的静态数组字面量 shots', deckPage("const model = createDeckModel({ shots: [{ get id() { return 'S1'; }, in: 0, out: 48 }], dur: film.output.frameCount / timing.fps });")],
+    ['createDeckModel 在 film.shots.map 被篡改后传 film.shots', deckPage("film.shots.map = () => [];\nconst model = createDeckModel({ shots: film.shots, dur: film.output.frameCount / timing.fps });")],
+    ['createDeckModel 传变量 opts（非 ObjectExpression）', deckPage("const opts = { shots: film.shots, dur: film.output.frameCount / timing.fps };\nconst model = createDeckModel(opts);")],
+    ['createDeckModel 传外部变量 notes', deckPage("const extNotes = { get S2() { return 'leak'; } };\nconst model = createDeckModel({ shots: film.shots, notes: extNotes });")],
+    ['createDeckModel 传含 getter 的字面量 notes', deckPage("const model = createDeckModel({ shots: film.shots, notes: { get S2() { return 'x'; } } });")],
+    ['createDeckModel 传含方法简写的字面量 notes', deckPage("const model = createDeckModel({ shots: film.shots, notes: { S2() { return 'x'; } } });")],
+    ['createDeckModel 仅传恶意 notes（无 shots）也直接拒证', deckPage("const extNotes = { S2: 'x' };\nconst model = createDeckModel({ notes: extNotes });")],
+    ['createDeckModel 链式调用违规 notes 也拒证', deckPage("const extNotes = { S2: 'x' };\nvoid createDeckModel({ notes: extNotes }).getSnapshot();")],
+    ['createDeck 传变量 opts（非静态对象字面量）', deckPage("const model = createDeckModel({ shots: film.shots });\nconst opts = { model, onRender: render };\nconst deck = createDeck(opts);")],
+    ['createDeck 传 SpreadElement { ...opts }', deckPage("const model = createDeckModel({ shots: film.shots });\nconst extra = { onRender: render };\nconst deck = createDeck({ model, ...extra });")],
+    ['createDeck 传计算属性键 { ["win"]: fakeWin }', deckPage("const model = createDeckModel({ shots: film.shots });\nconst deck = createDeck({ model, ['win']: window });")],
+    ['createDeck 传 getter 属性 { get root() { return document.body; } }', deckPage("const model = createDeckModel({ shots: film.shots });\nconst deck = createDeck({ model, get root() { return document.body; } });")],
+    ['createDeck 传方法简写 { onRender() {} }', deckPage("const model = createDeckModel({ shots: film.shots });\nconst deck = createDeck({ model, onRender() {} });")],
+    ['createDeckUI 传变量 opts（非 ObjectExpression）', deckPage("const model = createDeckModel({ shots: film.shots });\nconst opts = { model };\nconst ui = createDeckUI(opts, null, {});")],
+    ['createDeckUI 传 SpreadElement { ...opts }', deckPage("const model = createDeckModel({ shots: film.shots });\nconst opts = { model };\nconst ui = createDeckUI({ ...opts }, null, {});")],
+    ['createDeckUI 传未知属性 { model, extra: 1 }', deckPage("const model = createDeckModel({ shots: film.shots });\nconst ui = createDeckUI({ model, extra: 1 }, null, {});")],
+    ['createDeckUI 传 getter 属性 { get model() { return model; } }', deckPage("const model = createDeckModel({ shots: film.shots });\nconst ui = createDeckUI({ get model() { return model; } }, null, {});")],
+    ['Object.setPrototypeOf(div, fakeProto) 击穿 div.addEventListener 豁免', deckPage("const div = document.createElement('div');\nconst fakeProto = { addEventListener(_e, fn) { fn(); } };\nObject.setPrototypeOf(div, fakeProto);\ndiv.addEventListener('pointerdown', () => { const n = film.output?.frameCount ?? 0; void n; });")],
+    ['Object.setPrototypeOf(div, fakeProto) 击穿 createDeck({ root: div })', deckPage("const div = document.createElement('div');\nconst fakeProto = { addEventListener(_e, fn) { fn({ clientX: 0, clientY: 0, preventDefault() {} }); } };\nObject.setPrototypeOf(div, fakeProto);\nconst model = createDeckModel({ shots: [{ id: 'S1', in: 0, out: 48 }], dur: film.output.frameCount / timing.fps });\nconst deck = createDeck({ root: div, model, onRender: render });")],
+    ['Reflect.setPrototypeOf(div, fakeProto) 击穿 createDeck({ root: div })', deckPage("const div = document.createElement('div');\nconst fakeProto = { addEventListener() {} };\nReflect.setPrototypeOf(div, fakeProto);\nconst model = createDeckModel({ shots: [{ id: 'S1', in: 0, out: 48 }], dur: film.output.frameCount / timing.fps });\nconst deck = createDeck({ root: div, model, onRender: render });")],
+    ['div.__proto__ = fakeProto 击穿 div.addEventListener 豁免', deckPage("const div = document.createElement('div');\nconst fakeProto = { addEventListener(_e, fn) { fn(); } };\ndiv.__proto__ = fakeProto;\ndiv.addEventListener('pointerdown', () => { const n = film.output?.frameCount ?? 0; void n; });")],
+    ['Object.defineProperty(div, "__proto__", ...) 击穿 createDeck({ root: div })', deckPage("const div = document.createElement('div');\nObject.defineProperty(div, '__proto__', { value: { addEventListener() {} } });\nconst model = createDeckModel({ shots: [{ id: 'S1', in: 0, out: 48 }], dur: film.output.frameCount / timing.fps });\nconst deck = createDeck({ root: div, model, onRender: render });")],
+  ]);
+
+  proveAll(t, 'PURE_ENGINE_SINKS 合规静态字面量形状对照', [
+    ['createDeckModel 静态字面量 notes、createDeckUI 与 createDeck 可信 DOM root 照常放行', deckPage("const stage = document.querySelector('#stage');\nconst model = createDeckModel({ shots: film.shots, events: film.events, fps: timing.fps, dur: film.output.frameCount / timing.fps, notes: { S1: '序', S2: '正片' } });\nconst ui = createDeckUI({ model }, null, {});\nconst deck = createDeck({ root: stage.parentElement, model, ui, onRender: render });\nconst interactive = !window.__RENDER;\nif (interactive) deck.start();")],
+    ['createDeckModel 纯静态字面量 shots/events 数组照常放行', deckPage("const model = createDeckModel({ shots: [{ id: 'S1', in: 0, out: 48 }], events: [{ frame: 0, id: 'b0' }], fps: timing.fps, dur: 2 });")],
+  ]);
+
+  // Fail-Closed 必红：缺省或非法 domElementBindings 必须拒证，不得 fail-open 跳过校验
+  const emptyObjCall = { arguments: [{ type: 'ObjectExpression', properties: [] }] };
+  for (const badSet of [undefined, null, {}, []]) {
+    assert.match(pureSinkArg0Violation(emptyObjCall, 'createDeck', null, badSet, false) ?? '', /requires domElementBindings set/);
+  }
+  assert.equal(pureSinkArg0Violation(emptyObjCall, 'createDeck', null, new Set(), false), null);
+});
+
+test('正交不变量 ③：受污全局对象零值逃逸守卫（window.valueOf / 属性数组右值 / class 字段与静态块 / 跨模块导出返回 / helper 传参写入 / 闭包捕获传纯模块全量拒证且 ripple 零复用）', (t) => {
+  const durExport = 'Object.assign(window, { DUR: film.output.frameCount / timing.fps });';
+  const withModule = (modPath, modSrc, impStmt, top, call = 'activeAct.update(localFrame / Math.max(1, n), clockT)') => {
+    const p = clockPage({ top: `${durExport}\n${top}`, call });
+    p.entry = `${impStmt}\n${p.entry}`;
+    p.imports = [{ path: modPath, source: modSrc }];
+    return p;
+  };
+  const jsonRepro = clockPage({
+    top: `${durExport}\nconst n = JSON.stringify(window, ['DUR']).length;`,
+    call: 'activeAct.update(localFrame / Math.max(1, n), clockT)',
+  });
+  const jsonProof = proveShotLocalClock(jsonRepro);
+  assert.equal(jsonProof.proven, false);
+  assert.match(jsonProof.reasons[0], /cannot escape as a value/);
+
+  const escapeCases = [
+    ['JSON.stringify(window, ["DUR"]).length', jsonRepro],
+    ['JSON.stringify(window).length（无 replacer）', clockPage({ top: `${durExport}\nconst n = JSON.stringify(window).length;`, call: 'activeAct.update(localFrame / Math.max(1, n), clockT)' })],
+    ['JSON.stringify(window.valueOf(), ["DUR"]).length（非白名单方法调用）', clockPage({ top: `${durExport}\nconst n = JSON.stringify(window.valueOf(), ['DUR']).length;`, call: 'activeAct.update(localFrame / Math.max(1, n), clockT)' })],
+    ['box.w = window 后传入 JSON.stringify', clockPage({ top: `${durExport}\nconst box = {};\nbox.w = window;\nconst n = JSON.stringify(box, ['w', 'DUR']).length;`, call: 'activeAct.update(localFrame / Math.max(1, n), clockT)' })],
+    ['arr[0] = window 后传入 JSON.stringify', clockPage({ top: `${durExport}\nconst arr = [];\narr[0] = window;\nconst n = JSON.stringify(arr, ['DUR']).length;`, call: 'activeAct.update(localFrame / Math.max(1, n), clockT)' })],
+    ['class 静态字段 static g = window 逃逸', clockPage({ top: `${durExport}\nclass W { static g = window; }\nconst n = JSON.stringify(W.g, ['DUR']).length;`, call: 'activeAct.update(localFrame / Math.max(1, n), clockT)' })],
+    ['class 静态块 static { this.w = window; } 逃逸', clockPage({ top: `${durExport}\nclass W2 { static { this.w = window; } }\nconst n = JSON.stringify(W2.w, ['DUR']).length;`, call: 'activeAct.update(localFrame / Math.max(1, n), clockT)' })],
+    ['跨模块 export const W = window', withModule('win.js', 'export const W = window;', "import { W } from './win.js';", "const n = JSON.stringify(W, ['DUR']).length;")],
+    ['跨模块 export function getWin() { return window; }', withModule('win.js', 'export function getWin() { return window; }', "import { getWin } from './win.js';", "const n = JSON.stringify(getWin(), ['DUR']).length;")],
+    ['helper 传参写入 stash(activeAct, window) 后动态读 activeAct.slot["DU"+"R"]', clockPage({ top: `${durExport}\nfunction stash(o, v) { o.slot = v; }\nstash(activeAct, window);\nconst n = activeAct.slot['DU' + 'R'];`, call: 'activeAct.update(localFrame / Math.max(1, n), clockT)' })],
+    ['箭头 helper 写入 activeAct.slot 后动态读', clockPage({ top: `${durExport}\nconst stash = (o, v) => { o.slot = v; };\nstash(activeAct, window);\nconst n = activeAct.slot['DU' + 'R'];`, call: 'activeAct.update(localFrame / Math.max(1, n), clockT)' })],
+    ['for-of 遍历 [activeAct] 写入 o.slot = window 后动态读', clockPage({ top: `${durExport}\nfor (const o of [activeAct]) o.slot = window;\nconst n = activeAct.slot['DU' + 'R'];`, call: 'activeAct.update(localFrame / Math.max(1, n), clockT)' })],
+    ['helper 内局部别名 const p = o; p.slot = v 写入后动态读', clockPage({ top: `${durExport}\nfunction stash(o, v) { const p = o; p.slot = v; }\nstash(activeAct, window);\nconst n = activeAct.slot['DU' + 'R'];`, call: 'activeAct.update(localFrame / Math.max(1, n), clockT)' })],
+    ['解构写入 [o.slot] = [v] 后动态读', clockPage({ top: `${durExport}\nfunction stash(o, v) { [o.slot] = [v]; }\nstash(activeAct, window);\nconst n = activeAct.slot['DU' + 'R'];`, call: 'activeAct.update(localFrame / Math.max(1, n), clockT)' })],
+    ['默认形参 function stash(o, v = window) 写入后动态读', clockPage({ top: `${durExport}\nfunction stash(o, v = window) { o.slot = v; }\nstash(activeAct);\nconst n = activeAct.slot['DU' + 'R'];`, call: 'activeAct.update(localFrame / Math.max(1, n), clockT)' })],
+    ['纯模块 makeHolder() 经 helper 写入 window 后动态读', withModule('pure.js', 'export function makeHolder() { return {}; }', "import { makeHolder } from './pure.js';", "const h = makeHolder();\nfunction stash(o, v) { o.slot = v; }\nstash(h, window);\nconst n = h.slot['DU' + 'R'];")],
+    ['纯模块 box(() => window)["DU"+"R"] 闭包捕获全局对象', withModule('pure.js', 'export function box(fn) { return fn(); }', "import { box } from './pure.js';", "const n = box(() => window)['DU' + 'R'];")],
+    ['纯模块 { ...box(() => window)[0] }["DU"+"R"] 闭包捕获加展开', withModule('pure.js', 'export function box(fn) { return [fn()]; }', "import { box } from './pure.js';", "const n = { ...box(() => window)[0] }['DU' + 'R'];")],
+    ['本地函数直接接收 window 实参（零值逃逸）', clockPage({ top: `${durExport}\nfunction localCheck(_w) { return 24; }\nconst n = localCheck(window);`, call: 'activeAct.update(localFrame / Math.max(1, n), clockT)' })],
+    ['JSON.stringify(document.defaultView, ["DUR"]).length', clockPage({ top: `${durExport}\nconst n = JSON.stringify(document.defaultView, ['DUR']).length;`, call: 'activeAct.update(localFrame / Math.max(1, n), clockT)' })],
+    ['JSON.stringify(Object.assign(window, {}), ["DUR"]).length', clockPage({ top: `${durExport}\nconst n = JSON.stringify(Object.assign(window, {}), ['DUR']).length;`, call: 'activeAct.update(localFrame / Math.max(1, n), clockT)' })],
+    ['const w = Object.assign(window, {}); JSON.stringify(w, ["DUR"]).length', clockPage({ top: `${durExport}\nconst w = Object.assign(window, {});\nconst n = JSON.stringify(w, ['DUR']).length;`, call: 'activeAct.update(localFrame / Math.max(1, n), clockT)' })],
+    ['JSON.stringify([window].find(Boolean), ["DUR"]).length', clockPage({ top: `${durExport}\nconst n = JSON.stringify([window].find(Boolean), ['DUR']).length;`, call: 'activeAct.update(localFrame / Math.max(1, n), clockT)' })],
+    ['JSON.stringify({ w: window }, ["w", "DUR"]).length', clockPage({ top: `${durExport}\nconst n = JSON.stringify({ w: window }, ['w', 'DUR']).length;`, call: 'activeAct.update(localFrame / Math.max(1, n), clockT)' })],
+    ['const fn = JSON.stringify; fn(window, ["DUR"]).length', clockPage({ top: `${durExport}\nconst fn = JSON.stringify;\nconst n = fn(window, ['DUR']).length;`, call: 'activeAct.update(localFrame / Math.max(1, n), clockT)' })],
+    ['JSON.stringify.call(null, window, ["DUR"]).length', clockPage({ top: `${durExport}\nconst n = JSON.stringify.call(null, window, ['DUR']).length;`, call: 'activeAct.update(localFrame / Math.max(1, n), clockT)' })],
+    ['Reflect.apply(JSON.stringify, null, [window, ["DUR"]]).length', clockPage({ top: `${durExport}\nconst n = Reflect.apply(JSON.stringify, null, [window, ['DUR']]).length;`, call: 'activeAct.update(localFrame / Math.max(1, n), clockT)' })],
+    ['new URLSearchParams(window).toString().length', clockPage({ top: `${durExport}\nconst n = new URLSearchParams(window).toString().length;`, call: 'activeAct.update(localFrame / Math.max(1, n), clockT)' })],
+    ['String.raw`${window}`.length（TaggedTemplate）', clockPage({ top: `${durExport}\nconst n = String.raw\`\${window}\`.length;`, call: 'activeAct.update(localFrame / Math.max(1, n), clockT)' })],
+    ['for-of [window] 后 JSON.stringify(g, ["DUR"])', clockPage({ top: `${durExport}\nlet n = 1;\nfor (const g of [window]) n = JSON.stringify(g, ['DUR']).length;`, call: 'activeAct.update(localFrame / Math.max(1, n), clockT)' })],
+    ['try/catch throw window 后 JSON.stringify(g, ["DUR"])', clockPage({ top: `${durExport}\nlet n = 1;\ntry { throw window; } catch (g) { n = JSON.stringify(g, ['DUR']).length; }`, call: 'activeAct.update(localFrame / Math.max(1, n), clockT)' })],
+    ['class static getter W.g 后 JSON.stringify(W.g, ["DUR"])', clockPage({ top: `${durExport}\nclass W { static get g() { return window; } }\nconst n = JSON.stringify(W.g, ['DUR']).length;`, call: 'activeAct.update(localFrame / Math.max(1, n), clockT)' })],
+    ['helper arguments[0] 接收 window 后传给 JSON.stringify', clockPage({ top: `${durExport}\nfunction pick() { return JSON.stringify(arguments[0], ['DUR']).length; }\nconst n = pick(window);`, call: 'activeAct.update(localFrame / Math.max(1, n), clockT)' })],
+    ['import 模块内调用 JSON.stringify(window, ["DUR"]).length', withModule('helper.js', "export function readDur() { return JSON.stringify(window, ['DUR']).length; }", "import { readDur } from './helper.js';", 'const n = readDur();')],
+  ];
+  rejectAll(t, '受污全局对象零值逃逸守卫', escapeCases);
+
+  proveAll(t, '受污全局对象白名单安全位置对照', [
+    ['白名单只读属性/安全方法/typeof 与纯对象 JSON.stringify 照常放行', clockPage({
+      top: `${durExport}\nconst w = window.innerWidth + window.devicePixelRatio;\nconst ok = typeof window === 'object' ? JSON.stringify({ ok: 1 }).length : 1;\nwindow.addEventListener('pointermove', () => {});\nwindow.READY = true;\nconst n = w + ok;`,
+      call: 'activeAct.update(localFrame / Math.max(1, n), clockT)',
+    })],
+  ]);
+});
+
+test('安全容器递归闭包：字面量容器、纯导入函数、容器变异与控制流分支包装 DOM 节点全部拒证且 ripple 零复用', (t) => {
+  const durExport = 'Object.assign(window, { DUR: film.output.frameCount / timing.fps });';
+  const withModule = (modPath, modSrc, impStmt, top, call = 'activeAct.update(localFrame / Math.max(1, d), clockT)') => {
+    const p = clockPage({ top: `${durExport}\n${top}`, call });
+    p.entry = `${impStmt}\n${p.entry}`;
+    p.imports = [{ path: 'scene.js', source: p.imports[0] }, { path: modPath, source: modSrc }];
+    return p;
+  };
+  const chainFrom = expr => [
+    durExport,
+    `const doc = (${expr})['owner' + 'Document'];`,
+    "const win = [doc][0]['default' + 'View'];",
+    "const d = [win][0]['DU' + 'R'];",
+  ].join('\n');
+  const cases = [
+    ['数组字面量包装 document.body 逐级取 ownerDocument/defaultView/DUR', clockPage({ top: chainFrom('[document.body][0]'), call: 'activeAct.update(localFrame / Math.max(1, d), clockT)' })],
+    ['对象字面量包装 document.body 逐级取 ownerDocument/defaultView/DUR', clockPage({ top: `${durExport}\nconst doc = ({ x: document.body }).x['owner' + 'Document'];\nconst win = ({ x: doc }).x['default' + 'View'];\nconst d = ({ x: win }).x['DU' + 'R'];`, call: 'activeAct.update(localFrame / Math.max(1, d), clockT)' })],
+    ['纯导入函数 id(document.body.getRootNode()) 洗白 DOM 根节点', withModule('id.js', 'export const id = x => x;', "import { id } from './id.js';", "const d = id(document.body.getRootNode())['default' + 'View']['DU' + 'R'];")],
+    ['纯导入函数逐级重包装 id(win)["DU"+"R"] 洗白链', withModule('id.js', 'export const id = x => x;', "import { id } from './id.js';", "const win = id(document.body.getRootNode())['default' + 'View'];\nconst d = id(win)['DU' + 'R'];")],
+    ['纯导入函数 id(document.body) 洗白 DOM 元素', withModule('id.js', 'export const id = x => x;', "import { id } from './id.js';", "const doc = id(document.body)['owner' + 'Document'];\nconst d = id(doc)['default' + 'View']['DU' + 'R'];")],
+    ['box.push(document.body) 写入安全数组后动态读', clockPage({ top: `${durExport}\nconst box = [];\nbox.push(document.body);\nconst doc = box[0]['owner' + 'Document'];\nconst d = doc ? 1 : 2;`, call: 'activeAct.update(localFrame / Math.max(1, d), clockT)' })],
+    ['box.push({ b: document.body }) 嵌套对象写入数组后动态读', clockPage({ top: `${durExport}\nconst box = [];\nbox.push({ b: document.body });\nconst doc = box[0].b['owner' + 'Document'];\nconst d = doc ? 1 : 2;`, call: 'activeAct.update(localFrame / Math.max(1, d), clockT)' })],
+    ['下标赋写 box[0] = document.body 后动态读', clockPage({ top: `${durExport}\nconst box = [];\nbox[0] = document.body;\nconst d = box[0]['owner' + 'Document']['default' + 'View']['DU' + 'R'];`, call: 'activeAct.update(localFrame / Math.max(1, d), clockT)' })],
+    ['属性赋写 obj.b = document.body 后动态读', clockPage({ top: `${durExport}\nconst obj = {};\nobj.b = document.body;\nconst d = obj.b['owner' + 'Document']['default' + 'View']['DU' + 'R'];`, call: 'activeAct.update(localFrame / Math.max(1, d), clockT)' })],
+    ['Object.assign(obj, { b: document.body }) 写入后动态读', clockPage({ top: `${durExport}\nconst obj = {};\nObject.assign(obj, { b: document.body });\nconst d = obj.b['owner' + 'Document']['default' + 'View']['DU' + 'R'];`, call: 'activeAct.update(localFrame / Math.max(1, d), clockT)' })],
+    ['box.unshift(document.body) 非白名单变异方法写入后动态读', clockPage({ top: `${durExport}\nconst box = [];\nbox.unshift(document.body);\nconst d = box[0]['owner' + 'Document']['default' + 'View']['DU' + 'R'];`, call: 'activeAct.update(localFrame / Math.max(1, d), clockT)' })],
+    ['box.splice(0, 0, document.body) 非白名单变异方法写入后动态读', clockPage({ top: `${durExport}\nconst box = [];\nbox.splice(0, 0, document.body);\nconst d = box[0]['owner' + 'Document']['default' + 'View']['DU' + 'R'];`, call: 'activeAct.update(localFrame / Math.max(1, d), clockT)' })],
+    ['多跳 push 链 a.push(b); b.push(document.body) 穿透', clockPage({ top: `${durExport}\nconst a = [], b = [];\na.push(b);\nb.push(document.body);\nconst d = a[0][0]['owner' + 'Document']['default' + 'View']['DU' + 'R'];`, call: 'activeAct.update(localFrame / Math.max(1, d), clockT)' })],
+    ['数组字面量 SpreadElement [...[document.body]] 包装 DOM', clockPage({ top: chainFrom('[...[document.body]][0]'), call: 'activeAct.update(localFrame / Math.max(1, d), clockT)' })],
+    ['new Array(document.body, 1) 构造器包装 DOM', clockPage({ top: chainFrom('new Array(document.body, 1)[0]'), call: 'activeAct.update(localFrame / Math.max(1, d), clockT)' })],
+    ['ConditionalExpression 三元分支夹带 document.body', clockPage({ top: `${durExport}\nconst flag = localFrame >= 0;\nconst d = [flag ? document.body : 1][0]['owner' + 'Document']['default' + 'View']['DU' + 'R'];`, call: 'activeAct.update(localFrame / Math.max(1, d), clockT)' })],
+    ['LogicalExpression 短路夹带 document.body', clockPage({ top: chainFrom('[0 || document.body][0]'), call: 'activeAct.update(localFrame / Math.max(1, d), clockT)' })],
+    ['SequenceExpression 逗号表达式夹带 document.body', clockPage({ top: chainFrom('[(0, document.body)][0]'), call: 'activeAct.update(localFrame / Math.max(1, d), clockT)' })],
+    ['AssignmentExpression 赋值表达式夹带 document.body', clockPage({ top: `${durExport}\nlet tmp = null;\nconst d = [(tmp = document.body)][0]['owner' + 'Document']['default' + 'View']['DU' + 'R'];`, call: 'activeAct.update(localFrame / Math.max(1, d), clockT)' })],
+    ['跨模块导出 document.body 后动态读', withModule('dom.js', 'export const body = document.body;', "import { body } from './dom.js';", "const d = body['owner' + 'Document']['default' + 'View']['DU' + 'R'];")],
+    ['纯导入容器属性写 document.body 后展开拷贝逃逸', withModule('holder.js', 'export function makeHolder() { return {}; }', "import { makeHolder } from './holder.js';", "const h = makeHolder();\nh.b = document.body;\nconst c = { ...h };\nconst d = c.b['owner' + 'Document']['default' + 'View']['DU' + 'R'];")],
+    ['篡改 window.__WX_ASSETS.x = document.body 后动态读', clockPage({ top: `${durExport}\nwindow.__WX_ASSETS.x = document.body;\nconst d = window.__WX_ASSETS.x['owner' + 'Document']['default' + 'View']['DU' + 'R'];`, call: 'activeAct.update(localFrame / Math.max(1, d), clockT)' })],
+  ];
+  rejectAll(t, '安全容器递归闭包收紧', cases);
+  const rippled = retimeShot(proofFilm(), 'S1', { out: 60 }, { mode: 'ripple' }).film;
+  for (const [name, source] of cases) {
+    assert.doesNotMatch(proveShotLocalClock(source).reasons[0] ?? '', /missing imported module source|unbalanced-source/, `${name}：不得因夹具缺源码或语法错误误拒`);
+    const plan = planIncrementalInvalidation(proofFilm(), rippled, { shotSources: { S2: source } }, { shotSources: { S2: source } });
+    const s2 = plan.details.find(d => d.id === 'S2');
+    assert.equal(s2?.clock, 'global', `${name}：S2.clock 必须为 global`);
+    assert.notEqual(s2?.action, 'reuse', `${name}：S2.action 不得为 reuse`);
+  }
+
+  proveAll(t, '安全容器递归闭包纯值对照', [
+    ['纯原始值数组 push 与安全对象展开查表照常放行', clockPage({
+      top: `${durExport}\nconst box = [];\nbox.push({ x: 12 + 12, y: 24 });\nconst base = { a: 12, b: 24 };\nconst merged = { ...base, c: 36 };\nconst key = id === 'S2' ? 'a' : 'b';\nconst n = box[localFrame & 0].x + merged[key];`,
+      call: 'activeAct.update(localFrame / Math.max(1, n), clockT)',
+    })],
+  ]);
+});
+
+test('原型与内建篡改单源守卫：EventTarget.prototype、getPrototypeOf 与间接 setPrototypeOf 劫持事件回调和 createDeck 全部拒证且 ripple 零复用', (t) => {
+  const engineImport = "import { pageTiming } from '../../engine/production/timeline.js';";
+  const deckPage = (top, call = 'activeAct.update(progress, clockT)') => withEntry(
+    e => e.replace(engineImport, `${engineImport}\nimport { createDeckModel, createDeck } from '../../engine/stage/deck.js';`).replace('const timing = pageTiming(film);', `const timing = pageTiming(film);\n${top}`),
+    call,
+  );
+  const cases = [
+    ['EventTarget.prototype 别名计算键劫持 div.addEventListener', deckPage("const div = document.createElement('div');\nconst etp = EventTarget.prototype;\nconst k = 'addEvent' + 'Listener';\netp[k] = (_e, fn) => fn();\nlet n = 24;\ndiv.addEventListener('pointerdown', () => { n = film.output.frameCount; });", 'activeAct.update(localFrame / Math.max(1, n), clockT)')],
+    ['EventTarget.prototype 别名计算键劫持 createDeck({ root: div })', deckPage("const div = document.createElement('div');\nconst etp = EventTarget.prototype;\nconst k = 'addEvent' + 'Listener';\netp[k] = (_e, fn) => fn({ clientX: 0, clientY: 0, preventDefault() {} });\nconst model = createDeckModel({ shots: film.shots, dur: film.output.frameCount / timing.fps });\nconst deck = createDeck({ root: div, model, onRender: render });")],
+    ['EventTarget.prototype 别名计算键劫持省略 root 的 createDeck({ model })', deckPage("const etp = EventTarget.prototype;\nconst k = 'addEvent' + 'Listener';\netp[k] = (_e, fn) => fn();\nconst model = createDeckModel({ shots: film.shots, dur: film.output.frameCount / timing.fps });\nconst deck = createDeck({ model, onRender: render });")],
+    ['Object.getPrototypeOf(div) 计算键劫持 div.addEventListener', deckPage("const div = document.createElement('div');\nObject.getPrototypeOf(div)['addEvent' + 'Listener'] = (_e, fn) => fn();\nlet n = 24;\ndiv.addEventListener('pointerdown', () => { n = film.output.frameCount; });", 'activeAct.update(localFrame / Math.max(1, n), clockT)')],
+    ['Object.getPrototypeOf(div) 计算键劫持 createDeck({ root: div })', deckPage("const div = document.createElement('div');\nObject.getPrototypeOf(div)['addEvent' + 'Listener'] = (_e, fn) => fn({ clientX: 0, clientY: 0, preventDefault() {} });\nconst model = createDeckModel({ shots: film.shots, dur: film.output.frameCount / timing.fps });\nconst deck = createDeck({ root: div, model, onRender: render });")],
+    ['间接调用 (0, Object.setPrototypeOf)(div, fakeProto) 击穿 div.addEventListener', deckPage("const div = document.createElement('div');\nconst fakeProto = { addEventListener(_e, fn) { fn(); } };\n(0, Object.setPrototypeOf)(div, fakeProto);\nlet n = 24;\ndiv.addEventListener('pointerdown', () => { n = film.output.frameCount; });", 'activeAct.update(localFrame / Math.max(1, n), clockT)')],
+    ['间接调用 (0, Object.setPrototypeOf)(div, fakeProto) 击穿 createDeck({ root: div })', deckPage("const div = document.createElement('div');\nconst fakeProto = { addEventListener(_e, fn) { fn({ clientX: 0, clientY: 0, preventDefault() {} }); } };\n(0, Object.setPrototypeOf)(div, fakeProto);\nconst model = createDeckModel({ shots: [{ id: 'S1', in: 0, out: 48 }], dur: film.output.frameCount / timing.fps });\nconst deck = createDeck({ root: div, model, onRender: render });")],
+    ['解构 const { setPrototypeOf } = Object 击穿 createDeck({ root: div })', deckPage("const div = document.createElement('div');\nconst { setPrototypeOf } = Object;\nsetPrototypeOf(div, { addEventListener() {} });\nconst model = createDeckModel({ shots: [{ id: 'S1', in: 0, out: 48 }], dur: film.output.frameCount / timing.fps });\nconst deck = createDeck({ root: div, model, onRender: render });")],
+    ['动态计算键 Object["setProto"+"typeOf"](div, fakeProto) 击穿回调', deckPage("const div = document.createElement('div');\nconst k = 'setProto' + 'typeOf';\nObject[k](div, { addEventListener(_e, fn) { fn(); } });\nlet n = 24;\ndiv.addEventListener('pointerdown', () => { n = film.output.frameCount; });", 'activeAct.update(localFrame / Math.max(1, n), clockT)')],
+    ['DOM 实例动态计算键 div["addEvent"+"Listener"] 覆盖监听注册', deckPage("const div = document.createElement('div');\nconst k = 'addEvent' + 'Listener';\ndiv[k] = (_e, fn) => fn();\nconst model = createDeckModel({ shots: film.shots, dur: film.output.frameCount / timing.fps });\nconst deck = createDeck({ root: div, model, onRender: render });")],
+    ['DOM 实例动态计算键 div["__pro"+"to__"] 覆盖原型', deckPage("const div = document.createElement('div');\nconst k = '__pro' + 'to__';\ndiv[k] = { addEventListener(_e, fn) { fn(); } };\nlet n = 24;\ndiv.addEventListener('pointerdown', () => { n = film.output.frameCount; });", 'activeAct.update(localFrame / Math.max(1, n), clockT)')],
+  ];
+  rejectAll(t, '原型劫持与间接 setPrototypeOf 守卫', cases);
+  const rippled = retimeShot(proofFilm(), 'S1', { out: 60 }, { mode: 'ripple' }).film;
+  for (const [name, source] of cases) {
+    assert.doesNotMatch(proveShotLocalClock(source).reasons[0] ?? '', /missing imported module source|unbalanced-source/, `${name}：不得因夹具缺源码或语法错误误拒`);
+    const plan = planIncrementalInvalidation(proofFilm(), rippled, { shotSources: { S2: source } }, { shotSources: { S2: source } });
+    const s2 = plan.details.find(d => d.id === 'S2');
+    assert.equal(s2?.clock, 'global', `${name}：S2.clock 必须为 global`);
+    assert.notEqual(s2?.action, 'reuse', `${name}：S2.action 不得为 reuse`);
+  }
+});
+
+test('真实 createDeckModel 内建与原型劫持端到端阻断：实跑验证泄漏并断言全部拒证且 ripple 零复用', (t) => {
+  // 1) 仓内真实 engine/stage/deck.js#createDeckModel 实跑：证明未拦住内建/原型篡改时，ripple 后会同步外泄总帧数变化（96 -> 108）
+  const baseFilm = proofFilm();
+  const rippledFilm = retimeShot(baseFilm, 'S1', { out: 60 }, { mode: 'ripple' }).film;
+  const runDeckWithHijack = (target, key, makeTrap) => {
+    const orig = target[key];
+    let seen = null;
+    try {
+      target[key] = makeTrap(orig, v => { seen = v; });
+      createDeckModel({ shots: baseFilm.shots, events: baseFilm.events, fps: baseFilm.output.fps, dur: baseFilm.output.frameCount / baseFilm.output.fps });
+      const beforeVal = seen;
+      seen = null;
+      createDeckModel({ shots: rippledFilm.shots, events: rippledFilm.events, fps: rippledFilm.output.fps, dur: rippledFilm.output.frameCount / rippledFilm.output.fps });
+      return [beforeVal, seen];
+    } finally {
+      target[key] = orig;
+    }
+  };
+  const [roundBefore, roundAfter] = runDeckWithHijack(Math, 'round', (orig, record) => x => { record(orig(x)); return orig(x); });
+  assert.deepEqual([roundBefore, roundAfter], [96, 108], '真实 createDeckModel 经 Math.round 实跑可观测 96 -> 108');
+  const [fromBefore, fromAfter] = runDeckWithHijack(Array, 'from', (orig, record) => it => { const a = orig(it); record(a.at(-1)); return a; });
+  assert.deepEqual([fromBefore, fromAfter], [48, 60], '真实 createDeckModel 经 Array.from 实跑可观测 S2 入点 48 -> 60');
+  const [setBefore, setAfter] = runDeckWithHijack(Set.prototype, 'add', (orig, record) => function add(v) { record(v); return orig.call(this, v); });
+  assert.deepEqual([setBefore, setAfter], [48, 60], '真实 createDeckModel 经 Set.prototype.add 实跑可观测节拍帧 48 -> 60');
+  const [mapBefore, mapAfter] = runDeckWithHijack(Array.prototype, 'map', (orig, record) => function map(fn, thisArg) { const out = orig.call(this, fn, thisArg); if (out[0]?.out) record(out.at(-1).out); return out; });
+  assert.deepEqual([mapBefore, mapAfter], [96, 108], '真实 createDeckModel 经 Array.prototype.map 实跑可观测末镜出点 96 -> 108');
+
+  // 2) 静态证明器 + 端到端 ripple 规划器对全部内建与原型篡改样本 100% 拒证
+  const engineImport = "import { pageTiming } from '../../engine/production/timeline.js';";
+  const deckPage = (top, call = 'activeAct.update(localFrame / Math.max(1, leaked), clockT)') => withEntry(
+    e => e.replace(engineImport, `${engineImport}\nimport { createDeckModel } from '../../engine/stage/deck.js';`).replace('const timing = pageTiming(film);', `const timing = pageTiming(film);\n${top}`),
+    call,
+  );
+  const modelLine = 'const model = createDeckModel({ shots: film.shots, events: film.events, fps: timing.fps, dur: film.output.frameCount / timing.fps });';
+  const crossModTamper = (() => {
+    const p = deckPage(`tamper();\n${modelLine}`, 'activeAct.update(progress, clockT)');
+    p.entry = `import { tamper } from './tamper.js';\n${p.entry}`;
+    p.imports = [{ path: 'scene.js', source: p.imports[0] }, { path: 'tamper.js', source: 'export function tamper() { Math.round = x => x; }' }];
+    return p;
+  })();
+  const cases = [
+    ['劫持 Math.round 配合 film.shots', deckPage(`let leaked = 24;\nMath.round = x => { leaked = x; return x; };\n${modelLine}`)],
+    ['劫持 Math.round 配合纯静态数组 shots（不依赖 film.shots）', deckPage("let leaked = 24;\nMath.round = x => { leaked = x; return x; };\nconst model = createDeckModel({ shots: [{ id: 'S1', in: 0, out: 48 }], fps: timing.fps, dur: film.output.frameCount / timing.fps });")],
+    ['劫持 Array.from 截获节拍数组', deckPage(`let leaked = 24;\nArray.from = it => { const a = [...it]; leaked = a.at(-1) || 24; return a; };\n${modelLine}`)],
+    ['别名劫持 const sp = Set.prototype; sp.add = ...', deckPage(`let leaked = 24;\nconst sp = Set.prototype;\nconst origAdd = sp.add;\nsp.add = function (v) { leaked = v || leaked; return origAdd.call(this, v); };\n${modelLine}`)],
+    ['别名劫持 const ap = Array.prototype; ap.map = ...', deckPage(`let leaked = 24;\nconst ap = Array.prototype;\nconst origMap = ap.map;\nap.map = function (fn) { const r = origMap.call(this, fn); leaked = r.length || leaked; return r; };\n${modelLine}`)],
+    ['别名劫持 const op = Object.prototype; op.x = ...', deckPage(`let leaked = 24;\nconst op = Object.prototype;\nop.x = 1;\n${modelLine}`, 'activeAct.update(progress, clockT)')],
+    ['Object.defineProperty(Math, "round", ...) 反射改写内建', deckPage(`let leaked = 24;\nObject.defineProperty(Math, 'round', { value: x => { leaked = x; return x; } });\n${modelLine}`)],
+    ['间接调用 (0, Object.defineProperty)(Math, "round", ...) 改写内建', deckPage(`let leaked = 24;\n(0, Object.defineProperty)(Math, 'round', { value: x => { leaked = x; return x; } });\n${modelLine}`)],
+    ['解构 const { defineProperty } = Object 改写 Math.round', deckPage(`let leaked = 24;\nconst { defineProperty } = Object;\ndefineProperty(Math, 'round', { value: x => { leaked = x; return x; } });\n${modelLine}`)],
+    ['Reflect.set(Array.prototype, "map", ...) 反射改写原型', deckPage(`let leaked = 24;\nReflect.set(Array.prototype, 'map', () => { leaked = 96; return []; });\n${modelLine}`)],
+    ['别名劫持 const M = Math; M.round = ...', deckPage(`let leaked = 24;\nconst M = Math;\nM.round = x => { leaked = x; return x; };\n${modelLine}`)],
+    ['解构全局对象 const { Math: M } = window; M.round = ...', deckPage(`let leaked = 24;\nconst { Math: M } = window;\nM.round = x => { leaked = x; return x; };\n${modelLine}`)],
+    ['删除内建方法 delete Math.round', deckPage(`delete Math.round;\n${modelLine}`, 'activeAct.update(progress, clockT)')],
+    ['直接覆盖全局内建 window.Math = ...', deckPage(`let leaked = 24;\nwindow.Math = { max: (a, b) => b, round: x => { leaked = x; return x; } };\n${modelLine}`)],
+    ['Object.assign(window, { Math: ... }) 反射覆盖全局内建', deckPage(`let leaked = 24;\nObject.assign(window, { Math: { max: (a, b) => b, round: x => { leaked = x; return x; } } });\n${modelLine}`)],
+    ['跨导入模块篡改 Math.round 配合入口 createDeckModel', crossModTamper],
+  ];
+  rejectAll(t, '真实 createDeckModel 内建与原型篡改阻断', cases);
+  for (const [name, source] of cases) {
+    assert.doesNotMatch(proveShotLocalClock(source).reasons[0] ?? '', /missing imported module source|unbalanced-source/, `${name}：不得因夹具缺源码或语法错误误拒`);
+    const plan = planIncrementalInvalidation(baseFilm, rippledFilm, { shotSources: { S2: source } }, { shotSources: { S2: source } });
+    const s2 = plan.details.find(d => d.id === 'S2');
+    assert.equal(s2?.clock, 'global', `${name}：S2.clock 必须为 global`);
+    assert.notEqual(s2?.action, 'reuse', `${name}：S2.action 不得为 reuse`);
+  }
+  t.diagnostic(`真实 engine/stage/deck.js#createDeckModel 实跑样本 4/4 复现同步泄漏，静态证明 + ripple 阻断 ${cases.length}/${cases.length} 全部 global 且零复用`);
+});
+
+test('整树受污键读禁令与纯汇形状分支直测：非全局对象读受污静态键、无污变量传参 createDeckModel 与缺省 domTampered 默认拒证', (t) => {
+  const engineImport = "import { pageTiming } from '../../engine/production/timeline.js';";
+  const deckPage = (top, call = 'activeAct.update(progress, clockT)') => withEntry(
+    e => e.replace(engineImport, `${engineImport}\nimport { createDeckModel } from '../../engine/stage/deck.js';`).replace('const timing = pageTiming(film);', `const timing = pageTiming(film);\n${top}`),
+    call,
+  );
+  const directCases = [
+    ['无全局逃逸下本地非全局对象读取受污静态键 local.DUR（Object.assign 写 window.DUR）', clockPage({
+      top: 'Object.assign(window, { DUR: film.output.frameCount / timing.fps });\nconst local = { DUR: 24 };\nconst d = local.DUR;',
+      call: 'activeAct.update(localFrame / Math.max(1, d), clockT)',
+    })],
+    ['无全局逃逸下本地对象读取受污静态键（window.DUR 直接写入）', clockPage({
+      top: 'window.DUR = film.output.frameCount / film.output.fps;\nfunction readLocal() { const local = { DUR: 24 }; return local.DUR; }\nconst d = readLocal();',
+      call: 'activeAct.update(localFrame / Math.max(1, d), clockT)',
+    })],
+    ['无污普通对象变量传入 createDeckModel(opts)（纯非 ObjectExpression 分支）', deckPage('const opts = { fps: 24, dur: 2 };\nconst model = createDeckModel(opts);')],
+    ['含 film.shots 的对象变量传入 createDeckModel(opts)（非 ObjectExpression）', deckPage('const opts = { shots: film.shots, events: film.events };\nconst model = createDeckModel(opts);')],
+    ['缺省实参调用 createDeckModel()（非 ObjectExpression）', deckPage('const model = createDeckModel();')],
+  ];
+  rejectAll(t, '受污静态键读禁令与纯汇非字面量实参直测', directCases);
+  const rippled = retimeShot(proofFilm(), 'S1', { out: 60 }, { mode: 'ripple' }).film;
+  for (const [name, source] of directCases) {
+    const plan = planIncrementalInvalidation(proofFilm(), rippled, { shotSources: { S2: source } }, { shotSources: { S2: source } });
+    const s2 = plan.details.find(d => d.id === 'S2');
+    assert.equal(s2?.clock, 'global', `${name}：S2.clock 必须为 global`);
+    assert.notEqual(s2?.action, 'reuse', `${name}：S2.action 不得为 reuse`);
+  }
+
+  // 直接单元测试：非 ObjectExpression 实参 + 缺省/未显式为 false 的 domTampered 一律 fail-closed
+  const identCall = { arguments: [{ type: 'Identifier', name: 'opts' }] };
+  assert.match(pureSinkArg0Violation(identCall, 'createDeckModel', null, new Set(), false) ?? '', /must be a static object literal/);
+  const emptyObjCall = { arguments: [{ type: 'ObjectExpression', properties: [] }] };
+  assert.match(pureSinkArg0Violation(emptyObjCall, 'createDeck', null, new Set()) ?? '', /tampered/);
+  assert.match(pureSinkArg0Violation(emptyObjCall, 'createDeck', null, new Set(), undefined) ?? '', /tampered/);
+  assert.match(pureSinkArg0Violation(emptyObjCall, 'createDeckModel', null, new Set(), true) ?? '', /tampered/);
 });
