@@ -347,7 +347,12 @@ async function runServeJobs(ctx, rt, presetsDir, jobs, label, { usageFile = null
   const onStderrLine = (line, stopNow) => {
     if (!dropped) {
       if (!DROPPED.test(line)) return;
+      // settle 窗口里攒着的应答不能一刀切丢：后面已有更晚的帧应答过，那些是早先画完的帧，照常入账，出错的是再往后那一帧；
+      // 只剩一条时应答与本帧那句话孰先孰后分不清（IOCP 乱序），仍不入账，归因到它
+      const window = [...pendingReplies.values()];
+      const suspect = window.length === 1 ? window[0] : null;
       clearPendingReplies();
+      for (const e of window) if (e !== suspect) commitReply(e.msg);
       dropped = { job: jobs.find(j => !results.has(j.id)) ?? jobs.at(-1), lines: [] };
       onDropped?.();
       droppedStopFn = stopNow ?? null;

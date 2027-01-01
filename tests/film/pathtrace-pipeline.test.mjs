@@ -124,6 +124,20 @@ if (sub === 'serve' && process.argv[2] === '--presets') {
     const isDropFrame = job.state?.frame === dropAt;
     const waitMs = ms => new Promise(r => setTimeout(r, ms));
     if (isDropFrame && Number(process.env.MOCK_PT_DROP_START_MS) > 0) await waitMs(Number(process.env.MOCK_PT_DROP_START_MS));
+    if (mode === 'burst' && !isDropFrame) {
+      // 前几帧紧挨着画完就应答；隔 3ms 只为让应答一定先于下一帧的那句话被读到
+      fs.appendFileSync(CALLS, JSON.stringify(job) + '\\n');
+      writeTestPng(job.out, job.width, job.height, job.state?.frame ?? 0, Boolean(job.state?.hideTexts));
+      process.stdout.write(JSON.stringify({ id: job.id, ok: true, stats: { timings_ms: { trace_ms: 4.2 } } }) + '\\n');
+      await waitMs(3);
+      continue;
+    }
+    if (mode === 'burst' && isDropFrame) {
+      // 一开工就说这句话，不等不睡；出错帧之后发不发应答由 MOCK_PT_BURST_REPLY 定
+      fs.writeSync(2, "[game error] this scene's material, volume or geometry functions do not compile, so it is drawn without them: the kernel's WESL: error: chars 9..10: unexpected token \`identifier \`o\`\`, expected \`;\`\\n    --> package::kernel:1131:5\\n     |\\n1131 |     o.base = vec3<f32>(n);\\n     |     ^ chars 9..10\\n");
+      if (process.env.MOCK_PT_BURST_REPLY) fs.writeSync(1, JSON.stringify({ id: job.id, ok: true, stats: { timings_ms: { trace_ms: 4.2 } } }) + '\\n');
+      continue;
+    }
     if (isDropFrame && (mode === 'iocp-race' || mode === 'chunked-crlf' || mode === 'early-slow')) {
       fs.appendFileSync(CALLS, JSON.stringify(job) + '\\n');
       writeTestPng(job.out, job.width, job.height, job.state?.frame ?? 0, Boolean(job.state?.hideTexts));
@@ -778,6 +792,32 @@ test('真打包器：Windows IOCP/CRLF 竞态下 stdout 先于 stderr 或分块�
   }
   assert.equal((await stills([20, 21, 22, 23])).rendered, 4, '恢复后需完整重渲，不能沿用竞态批的帧');
   assert.match(pathtraceReason("functions do not compile, so it is drawn without them: error: bad\r1131 | o.base = vec3<f32>(n);\r     | ^\r"), /o\.base = vec3<f32>\(n\);/);
+}));
+
+test('真打包器：前两帧的应答还攒在 settle 窗口里、出错帧紧接着就说那句话（无人工等待），归因第 22 帧且保留前两帧已核验用量', () => withRealBundler(async ({ stills, outRoot }) => {
+  const failed22 = e => e.exitCode === 1 && e.short === 'pathtrace-job-failed'
+    && e.message.includes('第 22 帧')
+    && /自写的着色代码有语法错：unexpected token `identifier `o``/.test(e.message);
+  const kept = () => fs.readdirSync(outRoot, { recursive: true }).filter(n => /pt-frames.*\.png$|video\.mp4$/.test(n));
+  process.env.MOCK_PT_DROPPED_AT = 22;
+  process.env.MOCK_PT_DROPPED_MODE = 'burst';
+  try {
+    for (const replies of [0, 1]) {
+      if (replies) process.env.MOCK_PT_BURST_REPLY = '1'; else delete process.env.MOCK_PT_BURST_REPLY;
+      const seen = await stills([20, 21, 22, 23]).then(() => '', e => e.message);
+      assert.ok(failed22({ exitCode: 1, short: 'pathtrace-job-failed', message: seen }), `出错帧${replies ? '发' : '不发'}应答：必须报第 22 帧，实际：${seen}`);
+      assert.deepEqual(kept(), []);
+      const usageFiles = fs.readdirSync(outRoot, { recursive: true }).filter(n => n.endsWith('pathtrace-stills.usage.json')).sort();
+      const lastUsage = JSON.parse(fs.readFileSync(path.join(outRoot, usageFiles.at(-1)), 'utf8')).usage;
+      assert.equal(lastUsage.renderedFrames, null);
+      assert.deepEqual(lastUsage.verified, { gpuSeconds: 0.008, renderedFrames: 2 }, '第 20、21 帧在出错前已画完，已核验用量不能丢');
+    }
+  } finally {
+    delete process.env.MOCK_PT_DROPPED_AT;
+    delete process.env.MOCK_PT_DROPPED_MODE;
+    delete process.env.MOCK_PT_BURST_REPLY;
+  }
+  assert.equal((await stills([20, 21, 22, 23])).rendered, 4, '出错批一张也不接着用');
 }));
 
 test('真打包器：按新采样数渲好的帧，写进缓存时中途停掉，之后不会被当成原来采样数的帧', () => withRealBundler(async ({ setFilm, build, stills, outRoot }) => {
