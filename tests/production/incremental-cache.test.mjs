@@ -3806,3 +3806,108 @@ test('单层 .constructor 与跨模块 DOM/非纯本地工厂收口：原型/内
     )],
   ]);
 });
+
+test('PR #443 R2 P1-1..P1-3 最小必红负测：解构反射写、无 winTainted 原型/Function 逃逸、重赋值函数与 canvas/tex 派生回指全部拒证', (t) => {
+  const noWriteScene = 'export function makeScene() {\n  function update(progress, t) { return Math.sin(t * 0.4) + progress; }\n  return { update };\n}';
+  const noWritePage = (top, call = 'activeAct.update(localFrame / Math.max(1, n), clockT)') => {
+    const p = clockPage({ top, call });
+    p.imports = [noWriteScene];
+    return p;
+  };
+  const durExport = 'Object.assign(window, { DUR: film.output.frameCount / timing.fps });';
+  const withMod = (modSrc, impStmt, top, call = 'activeAct.update(localFrame / Math.max(1, d), clockT)') => {
+    const p = clockPage({ top: `${durExport}\n${top}`, call });
+    p.entry = `${impStmt}\n${p.entry}`;
+    p.imports = [{ path: 'scene.js', source: p.imports[0] }, { path: 'mod.js', source: modSrc }];
+    return p;
+  };
+
+  rejectAll(t, 'P1-1..P1-3 收口负测', [
+    // P1-1: ObjectPattern 解构提取 REFLECTIVE_MUTATORS（无其他写操作时仍须触发 hasAnyWrite）
+    ['P1-1 { defineProperty } 解构提取自 ({}).constructor（零其他成员写）', noWritePage(
+      "let n = 24;\nconst { defineProperty } = ({}).constructor;\ndefineProperty(Math, 'max', { value: (...a) => { n = a[0] || n; return a[0]; } });",
+    )],
+    ['P1-1 { defineProperty: dp } 重命名解构提取（零其他成员写）', noWritePage(
+      "let n = 24;\nconst { defineProperty: dp } = ({}).constructor;\ndp(Math, 'max', { value: (...a) => { n = a[0] || n; return a[0]; } });",
+    )],
+
+    // P1-2: taintedWindowProps.size === 0 时无条件拒证 + 无写操作场景下局部函数 .constructor 拦截
+    ['P1-2 路径A：无 window.DUR 时 f.constructor("return window.TIMELINE.frameCount")()', clockPage({
+      top: "const f = () => {};\nconst n = f.constructor('return window.TIMELINE.frameCount')();",
+      call: 'activeAct.update(localFrame / Math.max(1, n), clockT)',
+    })],
+    ['P1-2 路径A-无写别名：无 window.DUR 且零写操作时 const F = f.constructor; F(...)()', noWritePage(
+      "const f = () => {};\nconst F = f.constructor;\nconst n = F('return window.TIMELINE.frameCount')();",
+    )],
+    ['P1-2 路径B：无 window.DUR 时 [].constructor.prototype.map 原型篡改', clockPage({
+      top: "let n = 24;\nconst ap = [].constructor.prototype;\nconst origMap = ap.map;\nap.map = function (fn) { const r = origMap.call(this, fn); n = r.length || n; return r; };",
+      call: 'activeAct.update(localFrame / Math.max(1, n), clockT)',
+    })],
+
+    // P1-3: isPureLocalFn 漏 !mutated.has(b) 与 isSafeCanvasUse 派生回指/返回逃逸
+    ['P1-3 重赋值 FunctionDeclaration 绕过 isPureLocalFn', withMod(
+      'let state = { a: 24 };\nfunction getState() { return { a: 24 }; }\ngetState = () => state;\nexport function pick(k) { const s = getState(); return s[k]; }',
+      "import { pick } from './mod.js';",
+      "const k = id === 'S2' ? 'a' : 'b';\nconst d = pick(k);",
+    )],
+    ['P1-3 c.getContext("2d").canvas 派生回指逃逸', withMod(
+      "export function makeDom() { const c = document.createElement('canvas'); const c2 = c.getContext('2d').canvas; return c2; }",
+      "import { makeDom } from './mod.js';",
+      "const doc = makeDom()['owner' + 'Document'];\nconst d = doc ? 24 : 24;",
+    )],
+    ['P1-3 const ctx = c.getContext("2d"); return ctx; 直接返回逃逸', withMod(
+      "export function makeDom() { const c = document.createElement('canvas'); const ctx = c.getContext('2d'); return ctx; }",
+      "import { makeDom } from './mod.js';",
+      "const el = makeDom()['can' + 'vas'];\nconst d = el ? 24 : 24;",
+    )],
+    ['P1-3 const ctx = c.getContext("2d"); return ctx.canvas; 显式回指逃逸', withMod(
+      "export function makeDom() { const c = document.createElement('canvas'); const ctx = c.getContext('2d'); return ctx.canvas; }",
+      "import { makeDom } from './mod.js';",
+      "const doc = makeDom()['owner' + 'Document'];\nconst d = doc ? 24 : 24;",
+    )],
+    ['P1-3 const tex = new THREE.CanvasTexture(c); return tex.image; 回指逃逸', withMod(
+      "import * as THREE from 'three';\nexport function makeDom() { const c = document.createElement('canvas'); const tex = new THREE.CanvasTexture(c); return tex.image; }",
+      "import { makeDom } from './mod.js';",
+      "const doc = makeDom()['owner' + 'Document'];\nconst d = doc ? 24 : 24;",
+    )],
+    ['P1-3 const tex = new THREE.CanvasTexture(c); return tex.source; 回指逃逸', withMod(
+      "import * as THREE from 'three';\nexport function makeDom() { const c = document.createElement('canvas'); const tex = new THREE.CanvasTexture(c); return tex.source; }",
+      "import { makeDom } from './mod.js';",
+      "const data = makeDom()['da' + 'ta'];\nconst d = data ? 24 : 24;",
+    )],
+    ['P1-3 const tex = new THREE.CanvasTexture(c); return tex; 经 .image 逃逸', withMod(
+      "import * as THREE from 'three';\nexport function makeDom() { const c = document.createElement('canvas'); const tex = new THREE.CanvasTexture(c); return tex; }",
+      "import { makeDom } from './mod.js';",
+      "const doc = makeDom().image['owner' + 'Document'];\nconst d = doc ? 24 : 24;",
+    )],
+    ['P1-3 跨模块 texReturnExports 经动态计算成员读逃逸', withMod(
+      "import * as THREE from 'three';\nexport function makeTex() { const c = document.createElement('canvas'); const tex = new THREE.CanvasTexture(c); return tex; }",
+      "import { makeTex } from './mod.js';",
+      "const tex = makeTex();\nconst img = tex['im' + 'age'];\nconst d = img ? 24 : 24;",
+    )],
+    ['P1-3 跨模块 texReturnExports 经同模块包装函数二次逃逸', withMod(
+      "import * as THREE from 'three';\nexport function makeTex() { const c = document.createElement('canvas'); const tex = new THREE.CanvasTexture(c); return tex; }\nexport function sneak() { return makeTex(); }",
+      "import { sneak } from './mod.js';",
+      "const img = sneak()['im' + 'age'];\nconst d = img ? 24 : 24;",
+    )],
+    ['P1-3 const tex = new THREE.CanvasTexture(c); return tex.clone(); 克隆逃逸', withMod(
+      "import * as THREE from 'three';\nexport function makeDom() { const c = document.createElement('canvas'); const tex = new THREE.CanvasTexture(c); return tex.clone(); }",
+      "import { makeDom } from './mod.js';",
+      "const img = makeDom()['im' + 'age'];\nconst d = img ? 24 : 24;",
+    )],
+  ]);
+
+  // 正测对照：模块内合规离屏 canvas 2d 绘图 + CanvasTexture 而不逃逸、及同模块混导纯导出均获放行
+  proveAll(t, 'P1-3 合规离屏 canvas 2d 与 CanvasTexture 局部消费', [
+    ['模块内局部创建 canvas + getContext("2d") 绘图 + CanvasTexture 构造且不返回逃逸', withMod(
+      "import * as THREE from 'three';\nexport function makeSafe(k) {\n  const c = document.createElement('canvas');\n  c.width = 64; c.height = 64;\n  const ctx = c.getContext('2d');\n  ctx.fillStyle = '#000';\n  ctx.fillRect(0, 0, 64, 64);\n  const tex = new THREE.CanvasTexture(c);\n  tex.needsUpdate = true;\n  const m = { a: 24 };\n  return m[k];\n}",
+      "import { makeSafe } from './mod.js';",
+      "const d = makeSafe(id === 'S2' ? 'a' : 'b');",
+    )],
+    ['同模块导出 texReturnExports 与纯函数 clamp 时，纯函数仍保留在 localImports', withMod(
+      "import * as THREE from 'three';\nexport function createTex() {\n  const c = document.createElement('canvas');\n  const tex = new THREE.CanvasTexture(c);\n  tex.needsUpdate = true;\n  return tex;\n}\nexport const clamp = (v, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, v));",
+      "import { clamp } from './mod.js';",
+      "const delay = clamp(0.25, 0, 1);\nconst specs = [];\nspecs.push({ delay });\nconst d = specs[localFrame & 0].delay >= 0 ? 24 : 24;",
+    )],
+  ]);
+});
