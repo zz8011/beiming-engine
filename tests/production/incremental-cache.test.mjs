@@ -29,6 +29,7 @@ import {
   pageTiming,
   retimeShot,
 } from '../../engine/production/timeline.js';
+import { createDeckModel } from '../../engine/stage/deck.js';
 import { validateFilm } from '../../engine/production/film.js';
 import { isCachedFrameValid, lookup, store } from '../../tools/film/lib/cache.mjs';
 import { collectShotSources, pageTrees } from '../../engine/render/build.mjs';
@@ -3507,4 +3508,196 @@ test('正交不变量 ③：受污全局对象零值逃逸守卫（window.valueO
       call: 'activeAct.update(localFrame / Math.max(1, n), clockT)',
     })],
   ]);
+});
+
+test('安全容器递归闭包：字面量容器、纯导入函数、容器变异与控制流分支包装 DOM 节点全部拒证且 ripple 零复用', (t) => {
+  const durExport = 'Object.assign(window, { DUR: film.output.frameCount / timing.fps });';
+  const withModule = (modPath, modSrc, impStmt, top, call = 'activeAct.update(localFrame / Math.max(1, d), clockT)') => {
+    const p = clockPage({ top: `${durExport}\n${top}`, call });
+    p.entry = `${impStmt}\n${p.entry}`;
+    p.imports = [{ path: 'scene.js', source: p.imports[0] }, { path: modPath, source: modSrc }];
+    return p;
+  };
+  const chainFrom = expr => [
+    durExport,
+    `const doc = (${expr})['owner' + 'Document'];`,
+    "const win = [doc][0]['default' + 'View'];",
+    "const d = [win][0]['DU' + 'R'];",
+  ].join('\n');
+  const cases = [
+    ['数组字面量包装 document.body 逐级取 ownerDocument/defaultView/DUR', clockPage({ top: chainFrom('[document.body][0]'), call: 'activeAct.update(localFrame / Math.max(1, d), clockT)' })],
+    ['对象字面量包装 document.body 逐级取 ownerDocument/defaultView/DUR', clockPage({ top: `${durExport}\nconst doc = ({ x: document.body }).x['owner' + 'Document'];\nconst win = ({ x: doc }).x['default' + 'View'];\nconst d = ({ x: win }).x['DU' + 'R'];`, call: 'activeAct.update(localFrame / Math.max(1, d), clockT)' })],
+    ['纯导入函数 id(document.body.getRootNode()) 洗白 DOM 根节点', withModule('id.js', 'export const id = x => x;', "import { id } from './id.js';", "const d = id(document.body.getRootNode())['default' + 'View']['DU' + 'R'];")],
+    ['纯导入函数逐级重包装 id(win)["DU"+"R"] 洗白链', withModule('id.js', 'export const id = x => x;', "import { id } from './id.js';", "const win = id(document.body.getRootNode())['default' + 'View'];\nconst d = id(win)['DU' + 'R'];")],
+    ['纯导入函数 id(document.body) 洗白 DOM 元素', withModule('id.js', 'export const id = x => x;', "import { id } from './id.js';", "const doc = id(document.body)['owner' + 'Document'];\nconst d = id(doc)['default' + 'View']['DU' + 'R'];")],
+    ['box.push(document.body) 写入安全数组后动态读', clockPage({ top: `${durExport}\nconst box = [];\nbox.push(document.body);\nconst doc = box[0]['owner' + 'Document'];\nconst d = doc ? 1 : 2;`, call: 'activeAct.update(localFrame / Math.max(1, d), clockT)' })],
+    ['box.push({ b: document.body }) 嵌套对象写入数组后动态读', clockPage({ top: `${durExport}\nconst box = [];\nbox.push({ b: document.body });\nconst doc = box[0].b['owner' + 'Document'];\nconst d = doc ? 1 : 2;`, call: 'activeAct.update(localFrame / Math.max(1, d), clockT)' })],
+    ['下标赋写 box[0] = document.body 后动态读', clockPage({ top: `${durExport}\nconst box = [];\nbox[0] = document.body;\nconst d = box[0]['owner' + 'Document']['default' + 'View']['DU' + 'R'];`, call: 'activeAct.update(localFrame / Math.max(1, d), clockT)' })],
+    ['属性赋写 obj.b = document.body 后动态读', clockPage({ top: `${durExport}\nconst obj = {};\nobj.b = document.body;\nconst d = obj.b['owner' + 'Document']['default' + 'View']['DU' + 'R'];`, call: 'activeAct.update(localFrame / Math.max(1, d), clockT)' })],
+    ['Object.assign(obj, { b: document.body }) 写入后动态读', clockPage({ top: `${durExport}\nconst obj = {};\nObject.assign(obj, { b: document.body });\nconst d = obj.b['owner' + 'Document']['default' + 'View']['DU' + 'R'];`, call: 'activeAct.update(localFrame / Math.max(1, d), clockT)' })],
+    ['box.unshift(document.body) 非白名单变异方法写入后动态读', clockPage({ top: `${durExport}\nconst box = [];\nbox.unshift(document.body);\nconst d = box[0]['owner' + 'Document']['default' + 'View']['DU' + 'R'];`, call: 'activeAct.update(localFrame / Math.max(1, d), clockT)' })],
+    ['box.splice(0, 0, document.body) 非白名单变异方法写入后动态读', clockPage({ top: `${durExport}\nconst box = [];\nbox.splice(0, 0, document.body);\nconst d = box[0]['owner' + 'Document']['default' + 'View']['DU' + 'R'];`, call: 'activeAct.update(localFrame / Math.max(1, d), clockT)' })],
+    ['多跳 push 链 a.push(b); b.push(document.body) 穿透', clockPage({ top: `${durExport}\nconst a = [], b = [];\na.push(b);\nb.push(document.body);\nconst d = a[0][0]['owner' + 'Document']['default' + 'View']['DU' + 'R'];`, call: 'activeAct.update(localFrame / Math.max(1, d), clockT)' })],
+    ['数组字面量 SpreadElement [...[document.body]] 包装 DOM', clockPage({ top: chainFrom('[...[document.body]][0]'), call: 'activeAct.update(localFrame / Math.max(1, d), clockT)' })],
+    ['new Array(document.body, 1) 构造器包装 DOM', clockPage({ top: chainFrom('new Array(document.body, 1)[0]'), call: 'activeAct.update(localFrame / Math.max(1, d), clockT)' })],
+    ['ConditionalExpression 三元分支夹带 document.body', clockPage({ top: `${durExport}\nconst flag = localFrame >= 0;\nconst d = [flag ? document.body : 1][0]['owner' + 'Document']['default' + 'View']['DU' + 'R'];`, call: 'activeAct.update(localFrame / Math.max(1, d), clockT)' })],
+    ['LogicalExpression 短路夹带 document.body', clockPage({ top: chainFrom('[0 || document.body][0]'), call: 'activeAct.update(localFrame / Math.max(1, d), clockT)' })],
+    ['SequenceExpression 逗号表达式夹带 document.body', clockPage({ top: chainFrom('[(0, document.body)][0]'), call: 'activeAct.update(localFrame / Math.max(1, d), clockT)' })],
+    ['AssignmentExpression 赋值表达式夹带 document.body', clockPage({ top: `${durExport}\nlet tmp = null;\nconst d = [(tmp = document.body)][0]['owner' + 'Document']['default' + 'View']['DU' + 'R'];`, call: 'activeAct.update(localFrame / Math.max(1, d), clockT)' })],
+    ['跨模块导出 document.body 后动态读', withModule('dom.js', 'export const body = document.body;', "import { body } from './dom.js';", "const d = body['owner' + 'Document']['default' + 'View']['DU' + 'R'];")],
+    ['纯导入容器属性写 document.body 后展开拷贝逃逸', withModule('holder.js', 'export function makeHolder() { return {}; }', "import { makeHolder } from './holder.js';", "const h = makeHolder();\nh.b = document.body;\nconst c = { ...h };\nconst d = c.b['owner' + 'Document']['default' + 'View']['DU' + 'R'];")],
+    ['篡改 window.__WX_ASSETS.x = document.body 后动态读', clockPage({ top: `${durExport}\nwindow.__WX_ASSETS.x = document.body;\nconst d = window.__WX_ASSETS.x['owner' + 'Document']['default' + 'View']['DU' + 'R'];`, call: 'activeAct.update(localFrame / Math.max(1, d), clockT)' })],
+  ];
+  rejectAll(t, '安全容器递归闭包收紧', cases);
+  const rippled = retimeShot(proofFilm(), 'S1', { out: 60 }, { mode: 'ripple' }).film;
+  for (const [name, source] of cases) {
+    assert.doesNotMatch(proveShotLocalClock(source).reasons[0] ?? '', /missing imported module source|unbalanced-source/, `${name}：不得因夹具缺源码或语法错误误拒`);
+    const plan = planIncrementalInvalidation(proofFilm(), rippled, { shotSources: { S2: source } }, { shotSources: { S2: source } });
+    const s2 = plan.details.find(d => d.id === 'S2');
+    assert.equal(s2?.clock, 'global', `${name}：S2.clock 必须为 global`);
+    assert.notEqual(s2?.action, 'reuse', `${name}：S2.action 不得为 reuse`);
+  }
+
+  proveAll(t, '安全容器递归闭包纯值对照', [
+    ['纯原始值数组 push 与安全对象展开查表照常放行', clockPage({
+      top: `${durExport}\nconst box = [];\nbox.push({ x: 12 + 12, y: 24 });\nconst base = { a: 12, b: 24 };\nconst merged = { ...base, c: 36 };\nconst key = id === 'S2' ? 'a' : 'b';\nconst n = box[localFrame & 0].x + merged[key];`,
+      call: 'activeAct.update(localFrame / Math.max(1, n), clockT)',
+    })],
+  ]);
+});
+
+test('原型与内建篡改单源守卫：EventTarget.prototype、getPrototypeOf 与间接 setPrototypeOf 劫持事件回调和 createDeck 全部拒证且 ripple 零复用', (t) => {
+  const engineImport = "import { pageTiming } from '../../engine/production/timeline.js';";
+  const deckPage = (top, call = 'activeAct.update(progress, clockT)') => withEntry(
+    e => e.replace(engineImport, `${engineImport}\nimport { createDeckModel, createDeck } from '../../engine/stage/deck.js';`).replace('const timing = pageTiming(film);', `const timing = pageTiming(film);\n${top}`),
+    call,
+  );
+  const cases = [
+    ['EventTarget.prototype 别名计算键劫持 div.addEventListener', deckPage("const div = document.createElement('div');\nconst etp = EventTarget.prototype;\nconst k = 'addEvent' + 'Listener';\netp[k] = (_e, fn) => fn();\nlet n = 24;\ndiv.addEventListener('pointerdown', () => { n = film.output.frameCount; });", 'activeAct.update(localFrame / Math.max(1, n), clockT)')],
+    ['EventTarget.prototype 别名计算键劫持 createDeck({ root: div })', deckPage("const div = document.createElement('div');\nconst etp = EventTarget.prototype;\nconst k = 'addEvent' + 'Listener';\netp[k] = (_e, fn) => fn({ clientX: 0, clientY: 0, preventDefault() {} });\nconst model = createDeckModel({ shots: film.shots, dur: film.output.frameCount / timing.fps });\nconst deck = createDeck({ root: div, model, onRender: render });")],
+    ['EventTarget.prototype 别名计算键劫持省略 root 的 createDeck({ model })', deckPage("const etp = EventTarget.prototype;\nconst k = 'addEvent' + 'Listener';\netp[k] = (_e, fn) => fn();\nconst model = createDeckModel({ shots: film.shots, dur: film.output.frameCount / timing.fps });\nconst deck = createDeck({ model, onRender: render });")],
+    ['Object.getPrototypeOf(div) 计算键劫持 div.addEventListener', deckPage("const div = document.createElement('div');\nObject.getPrototypeOf(div)['addEvent' + 'Listener'] = (_e, fn) => fn();\nlet n = 24;\ndiv.addEventListener('pointerdown', () => { n = film.output.frameCount; });", 'activeAct.update(localFrame / Math.max(1, n), clockT)')],
+    ['Object.getPrototypeOf(div) 计算键劫持 createDeck({ root: div })', deckPage("const div = document.createElement('div');\nObject.getPrototypeOf(div)['addEvent' + 'Listener'] = (_e, fn) => fn({ clientX: 0, clientY: 0, preventDefault() {} });\nconst model = createDeckModel({ shots: film.shots, dur: film.output.frameCount / timing.fps });\nconst deck = createDeck({ root: div, model, onRender: render });")],
+    ['间接调用 (0, Object.setPrototypeOf)(div, fakeProto) 击穿 div.addEventListener', deckPage("const div = document.createElement('div');\nconst fakeProto = { addEventListener(_e, fn) { fn(); } };\n(0, Object.setPrototypeOf)(div, fakeProto);\nlet n = 24;\ndiv.addEventListener('pointerdown', () => { n = film.output.frameCount; });", 'activeAct.update(localFrame / Math.max(1, n), clockT)')],
+    ['间接调用 (0, Object.setPrototypeOf)(div, fakeProto) 击穿 createDeck({ root: div })', deckPage("const div = document.createElement('div');\nconst fakeProto = { addEventListener(_e, fn) { fn({ clientX: 0, clientY: 0, preventDefault() {} }); } };\n(0, Object.setPrototypeOf)(div, fakeProto);\nconst model = createDeckModel({ shots: [{ id: 'S1', in: 0, out: 48 }], dur: film.output.frameCount / timing.fps });\nconst deck = createDeck({ root: div, model, onRender: render });")],
+    ['解构 const { setPrototypeOf } = Object 击穿 createDeck({ root: div })', deckPage("const div = document.createElement('div');\nconst { setPrototypeOf } = Object;\nsetPrototypeOf(div, { addEventListener() {} });\nconst model = createDeckModel({ shots: [{ id: 'S1', in: 0, out: 48 }], dur: film.output.frameCount / timing.fps });\nconst deck = createDeck({ root: div, model, onRender: render });")],
+    ['动态计算键 Object["setProto"+"typeOf"](div, fakeProto) 击穿回调', deckPage("const div = document.createElement('div');\nconst k = 'setProto' + 'typeOf';\nObject[k](div, { addEventListener(_e, fn) { fn(); } });\nlet n = 24;\ndiv.addEventListener('pointerdown', () => { n = film.output.frameCount; });", 'activeAct.update(localFrame / Math.max(1, n), clockT)')],
+    ['DOM 实例动态计算键 div["addEvent"+"Listener"] 覆盖监听注册', deckPage("const div = document.createElement('div');\nconst k = 'addEvent' + 'Listener';\ndiv[k] = (_e, fn) => fn();\nconst model = createDeckModel({ shots: film.shots, dur: film.output.frameCount / timing.fps });\nconst deck = createDeck({ root: div, model, onRender: render });")],
+    ['DOM 实例动态计算键 div["__pro"+"to__"] 覆盖原型', deckPage("const div = document.createElement('div');\nconst k = '__pro' + 'to__';\ndiv[k] = { addEventListener(_e, fn) { fn(); } };\nlet n = 24;\ndiv.addEventListener('pointerdown', () => { n = film.output.frameCount; });", 'activeAct.update(localFrame / Math.max(1, n), clockT)')],
+  ];
+  rejectAll(t, '原型劫持与间接 setPrototypeOf 守卫', cases);
+  const rippled = retimeShot(proofFilm(), 'S1', { out: 60 }, { mode: 'ripple' }).film;
+  for (const [name, source] of cases) {
+    assert.doesNotMatch(proveShotLocalClock(source).reasons[0] ?? '', /missing imported module source|unbalanced-source/, `${name}：不得因夹具缺源码或语法错误误拒`);
+    const plan = planIncrementalInvalidation(proofFilm(), rippled, { shotSources: { S2: source } }, { shotSources: { S2: source } });
+    const s2 = plan.details.find(d => d.id === 'S2');
+    assert.equal(s2?.clock, 'global', `${name}：S2.clock 必须为 global`);
+    assert.notEqual(s2?.action, 'reuse', `${name}：S2.action 不得为 reuse`);
+  }
+});
+
+test('真实 createDeckModel 内建与原型劫持端到端阻断：实跑验证泄漏并断言全部拒证且 ripple 零复用', (t) => {
+  // 1) 仓内真实 engine/stage/deck.js#createDeckModel 实跑：证明未拦住内建/原型篡改时，ripple 后会同步外泄总帧数变化（96 -> 108）
+  const baseFilm = proofFilm();
+  const rippledFilm = retimeShot(baseFilm, 'S1', { out: 60 }, { mode: 'ripple' }).film;
+  const runDeckWithHijack = (target, key, makeTrap) => {
+    const orig = target[key];
+    let seen = null;
+    try {
+      target[key] = makeTrap(orig, v => { seen = v; });
+      createDeckModel({ shots: baseFilm.shots, events: baseFilm.events, fps: baseFilm.output.fps, dur: baseFilm.output.frameCount / baseFilm.output.fps });
+      const beforeVal = seen;
+      seen = null;
+      createDeckModel({ shots: rippledFilm.shots, events: rippledFilm.events, fps: rippledFilm.output.fps, dur: rippledFilm.output.frameCount / rippledFilm.output.fps });
+      return [beforeVal, seen];
+    } finally {
+      target[key] = orig;
+    }
+  };
+  const [roundBefore, roundAfter] = runDeckWithHijack(Math, 'round', (orig, record) => x => { record(orig(x)); return orig(x); });
+  assert.deepEqual([roundBefore, roundAfter], [96, 108], '真实 createDeckModel 经 Math.round 实跑可观测 96 -> 108');
+  const [fromBefore, fromAfter] = runDeckWithHijack(Array, 'from', (orig, record) => it => { const a = orig(it); record(a.at(-1)); return a; });
+  assert.deepEqual([fromBefore, fromAfter], [48, 60], '真实 createDeckModel 经 Array.from 实跑可观测 S2 入点 48 -> 60');
+  const [setBefore, setAfter] = runDeckWithHijack(Set.prototype, 'add', (orig, record) => function add(v) { record(v); return orig.call(this, v); });
+  assert.deepEqual([setBefore, setAfter], [48, 60], '真实 createDeckModel 经 Set.prototype.add 实跑可观测节拍帧 48 -> 60');
+  const [mapBefore, mapAfter] = runDeckWithHijack(Array.prototype, 'map', (orig, record) => function map(fn, thisArg) { const out = orig.call(this, fn, thisArg); if (out[0]?.out) record(out.at(-1).out); return out; });
+  assert.deepEqual([mapBefore, mapAfter], [96, 108], '真实 createDeckModel 经 Array.prototype.map 实跑可观测末镜出点 96 -> 108');
+
+  // 2) 静态证明器 + 端到端 ripple 规划器对全部内建与原型篡改样本 100% 拒证
+  const engineImport = "import { pageTiming } from '../../engine/production/timeline.js';";
+  const deckPage = (top, call = 'activeAct.update(localFrame / Math.max(1, leaked), clockT)') => withEntry(
+    e => e.replace(engineImport, `${engineImport}\nimport { createDeckModel } from '../../engine/stage/deck.js';`).replace('const timing = pageTiming(film);', `const timing = pageTiming(film);\n${top}`),
+    call,
+  );
+  const modelLine = 'const model = createDeckModel({ shots: film.shots, events: film.events, fps: timing.fps, dur: film.output.frameCount / timing.fps });';
+  const crossModTamper = (() => {
+    const p = deckPage(`tamper();\n${modelLine}`, 'activeAct.update(progress, clockT)');
+    p.entry = `import { tamper } from './tamper.js';\n${p.entry}`;
+    p.imports = [{ path: 'scene.js', source: p.imports[0] }, { path: 'tamper.js', source: 'export function tamper() { Math.round = x => x; }' }];
+    return p;
+  })();
+  const cases = [
+    ['劫持 Math.round 配合 film.shots', deckPage(`let leaked = 24;\nMath.round = x => { leaked = x; return x; };\n${modelLine}`)],
+    ['劫持 Math.round 配合纯静态数组 shots（不依赖 film.shots）', deckPage("let leaked = 24;\nMath.round = x => { leaked = x; return x; };\nconst model = createDeckModel({ shots: [{ id: 'S1', in: 0, out: 48 }], fps: timing.fps, dur: film.output.frameCount / timing.fps });")],
+    ['劫持 Array.from 截获节拍数组', deckPage(`let leaked = 24;\nArray.from = it => { const a = [...it]; leaked = a.at(-1) || 24; return a; };\n${modelLine}`)],
+    ['别名劫持 const sp = Set.prototype; sp.add = ...', deckPage(`let leaked = 24;\nconst sp = Set.prototype;\nconst origAdd = sp.add;\nsp.add = function (v) { leaked = v || leaked; return origAdd.call(this, v); };\n${modelLine}`)],
+    ['别名劫持 const ap = Array.prototype; ap.map = ...', deckPage(`let leaked = 24;\nconst ap = Array.prototype;\nconst origMap = ap.map;\nap.map = function (fn) { const r = origMap.call(this, fn); leaked = r.length || leaked; return r; };\n${modelLine}`)],
+    ['别名劫持 const op = Object.prototype; op.x = ...', deckPage(`let leaked = 24;\nconst op = Object.prototype;\nop.x = 1;\n${modelLine}`, 'activeAct.update(progress, clockT)')],
+    ['Object.defineProperty(Math, "round", ...) 反射改写内建', deckPage(`let leaked = 24;\nObject.defineProperty(Math, 'round', { value: x => { leaked = x; return x; } });\n${modelLine}`)],
+    ['间接调用 (0, Object.defineProperty)(Math, "round", ...) 改写内建', deckPage(`let leaked = 24;\n(0, Object.defineProperty)(Math, 'round', { value: x => { leaked = x; return x; } });\n${modelLine}`)],
+    ['解构 const { defineProperty } = Object 改写 Math.round', deckPage(`let leaked = 24;\nconst { defineProperty } = Object;\ndefineProperty(Math, 'round', { value: x => { leaked = x; return x; } });\n${modelLine}`)],
+    ['Reflect.set(Array.prototype, "map", ...) 反射改写原型', deckPage(`let leaked = 24;\nReflect.set(Array.prototype, 'map', () => { leaked = 96; return []; });\n${modelLine}`)],
+    ['别名劫持 const M = Math; M.round = ...', deckPage(`let leaked = 24;\nconst M = Math;\nM.round = x => { leaked = x; return x; };\n${modelLine}`)],
+    ['解构全局对象 const { Math: M } = window; M.round = ...', deckPage(`let leaked = 24;\nconst { Math: M } = window;\nM.round = x => { leaked = x; return x; };\n${modelLine}`)],
+    ['删除内建方法 delete Math.round', deckPage(`delete Math.round;\n${modelLine}`, 'activeAct.update(progress, clockT)')],
+    ['直接覆盖全局内建 window.Math = ...', deckPage(`let leaked = 24;\nwindow.Math = { max: (a, b) => b, round: x => { leaked = x; return x; } };\n${modelLine}`)],
+    ['Object.assign(window, { Math: ... }) 反射覆盖全局内建', deckPage(`let leaked = 24;\nObject.assign(window, { Math: { max: (a, b) => b, round: x => { leaked = x; return x; } } });\n${modelLine}`)],
+    ['跨导入模块篡改 Math.round 配合入口 createDeckModel', crossModTamper],
+  ];
+  rejectAll(t, '真实 createDeckModel 内建与原型篡改阻断', cases);
+  for (const [name, source] of cases) {
+    assert.doesNotMatch(proveShotLocalClock(source).reasons[0] ?? '', /missing imported module source|unbalanced-source/, `${name}：不得因夹具缺源码或语法错误误拒`);
+    const plan = planIncrementalInvalidation(baseFilm, rippledFilm, { shotSources: { S2: source } }, { shotSources: { S2: source } });
+    const s2 = plan.details.find(d => d.id === 'S2');
+    assert.equal(s2?.clock, 'global', `${name}：S2.clock 必须为 global`);
+    assert.notEqual(s2?.action, 'reuse', `${name}：S2.action 不得为 reuse`);
+  }
+  t.diagnostic(`真实 engine/stage/deck.js#createDeckModel 实跑样本 4/4 复现同步泄漏，静态证明 + ripple 阻断 ${cases.length}/${cases.length} 全部 global 且零复用`);
+});
+
+test('整树受污键读禁令与纯汇形状分支直测：非全局对象读受污静态键、无污变量传参 createDeckModel 与缺省 domTampered 默认拒证', (t) => {
+  const engineImport = "import { pageTiming } from '../../engine/production/timeline.js';";
+  const deckPage = (top, call = 'activeAct.update(progress, clockT)') => withEntry(
+    e => e.replace(engineImport, `${engineImport}\nimport { createDeckModel } from '../../engine/stage/deck.js';`).replace('const timing = pageTiming(film);', `const timing = pageTiming(film);\n${top}`),
+    call,
+  );
+  const directCases = [
+    ['无全局逃逸下本地非全局对象读取受污静态键 local.DUR（Object.assign 写 window.DUR）', clockPage({
+      top: 'Object.assign(window, { DUR: film.output.frameCount / timing.fps });\nconst local = { DUR: 24 };\nconst d = local.DUR;',
+      call: 'activeAct.update(localFrame / Math.max(1, d), clockT)',
+    })],
+    ['无全局逃逸下本地对象读取受污静态键（window.DUR 直接写入）', clockPage({
+      top: 'window.DUR = film.output.frameCount / film.output.fps;\nfunction readLocal() { const local = { DUR: 24 }; return local.DUR; }\nconst d = readLocal();',
+      call: 'activeAct.update(localFrame / Math.max(1, d), clockT)',
+    })],
+    ['无污普通对象变量传入 createDeckModel(opts)（纯非 ObjectExpression 分支）', deckPage('const opts = { fps: 24, dur: 2 };\nconst model = createDeckModel(opts);')],
+    ['含 film.shots 的对象变量传入 createDeckModel(opts)（非 ObjectExpression）', deckPage('const opts = { shots: film.shots, events: film.events };\nconst model = createDeckModel(opts);')],
+    ['缺省实参调用 createDeckModel()（非 ObjectExpression）', deckPage('const model = createDeckModel();')],
+  ];
+  rejectAll(t, '受污静态键读禁令与纯汇非字面量实参直测', directCases);
+  const rippled = retimeShot(proofFilm(), 'S1', { out: 60 }, { mode: 'ripple' }).film;
+  for (const [name, source] of directCases) {
+    const plan = planIncrementalInvalidation(proofFilm(), rippled, { shotSources: { S2: source } }, { shotSources: { S2: source } });
+    const s2 = plan.details.find(d => d.id === 'S2');
+    assert.equal(s2?.clock, 'global', `${name}：S2.clock 必须为 global`);
+    assert.notEqual(s2?.action, 'reuse', `${name}：S2.action 不得为 reuse`);
+  }
+
+  // 直接单元测试：非 ObjectExpression 实参 + 缺省/未显式为 false 的 domTampered 一律 fail-closed
+  const identCall = { arguments: [{ type: 'Identifier', name: 'opts' }] };
+  assert.match(pureSinkArg0Violation(identCall, 'createDeckModel', null, new Set(), false) ?? '', /must be a static object literal/);
+  const emptyObjCall = { arguments: [{ type: 'ObjectExpression', properties: [] }] };
+  assert.match(pureSinkArg0Violation(emptyObjCall, 'createDeck', null, new Set()) ?? '', /tampered/);
+  assert.match(pureSinkArg0Violation(emptyObjCall, 'createDeck', null, new Set(), undefined) ?? '', /tampered/);
+  assert.match(pureSinkArg0Violation(emptyObjCall, 'createDeckModel', null, new Set(), true) ?? '', /tampered/);
 });
