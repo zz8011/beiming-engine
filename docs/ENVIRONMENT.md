@@ -239,7 +239,12 @@ doctor 的 `env.vars` 一项会列出当前生效的变量，并提示 `BEIMING_
 | `BEIMING_R3D_GOAL_RENDER` | B 路线 | 原生渲染结束后的目标检查开关；`native.mjs` 渲染无声中间视频 `native.mp4` 时设为 `0`，成片检查由 `beiming-r3d floor` 单独执行 | `0`（由 `native.mjs` 设置） |
 | `BEIMING_R3D_MEDIA` | B 路线 | 渲染程序的编解码后端；`native.mjs` 固定设为 `ffmpeg`（libx264 编码、FFmpeg 解码），环境里写的值不生效 | `ffmpeg`（由 `native.mjs` 固定） |
 | `BEIMING_R3D_NV` | B 路线 | 渲染程序改用 NVENC 的开关；`native.mjs` 启动渲染程序前删掉它 | 不设 |
-| `CARGO_TARGET_DIR` | B 路线（Cargo） | `node engine/native/runtime.mjs build` 的 Cargo 编译缓存目录（`--target-dir` 优先）；默认落仓库外缓存 | `<缓存>/beiming/r3d/target` |
+| `CARGO_TARGET_DIR` | B 路线（Cargo） | `engine/native/r3d-target.mjs` 的 Cargo 编译缓存目录（`--target-dir` 与 `BEIMING_R3D_TARGET_DIR` 优先）；默认 Linux 优先 `/mnt/data2` 共享目录，否则回退仓库外缓存 | Linux `/mnt/data2/r3d-target` 或 `<缓存>/beiming/r3d-target` |
+| `BEIMING_R3D_TARGET_DIR` | B 路线（Cargo） | `packages/r3d` 构建与 `tools/r3d-test.mjs` 的共享 Cargo target 目录覆写（优先级高于 `CARGO_TARGET_DIR`，低于 `--target-dir`） | 不设 |
+| `BEIMING_SHOWCASE_DIR` | B 路线（门禁） | 显式指定 showcase 目录以启用 `r3d-target-guard` 防污染门禁校验（未设时沿 cwd 自动向上探测 `beiming-showcase`） | 不设 |
+| `BEIMING_R3D_KEEP_DEBUG` | B 路线（Cargo） | 设为 `1`/`true` 时在 Linux 上保留 Cargo release debuginfo（关闭默认减重策略，供线表排障按需开启） | 不设 |
+| `CARGO_PROFILE_RELEASE_DEBUG` | B 路线（Cargo） | Cargo release profile 的 debuginfo 级别覆写；未设置时在 Linux 默认注入 `0` 以降低 ext4 磁盘占用 | Linux 默认 `0` |
+| `CARGO_PROFILE_RELEASE_STRIP` | B 路线（Cargo） | Cargo release profile 的 strip 策略覆写；未设置时在 Linux 默认注入 `debuginfo`（绝不触碰 macOS 以保留 JIT entitlement） | Linux 默认 `debuginfo` |
 | `BNE_ALLOW_VERSION` | B 路线 | 临时放行光追外部后端 rt 与外置网格整备工具 cond 的未验证版本（B 路线原生运行时已改用源码树锁，不读取此变量） | 不设 |
 | `BNE_RT_BIN` | B 路线 | 光追外部后端 rt（实验）的渲染器可执行文件的完整路径；渲染器不随仓库分发，版本与哈希按 `engine/native/rt.lock.json` 核对 | 不设（只有用 `npm run b:rt` 时需要） |
 | `BNE_COND_BIN` | B 路线 | 外置网格整备工具 cond（实验）的可执行文件的完整路径；工具不随仓库分发，版本按 `engine/native/cond-cli.lock.json` 核对 | 不设（只有用 `npm run b:cond`、在 `film.json` 的外部模型上写 `condition`，或 `npm run eval:stress -- --cond-pipe` 时需要） |

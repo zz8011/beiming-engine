@@ -22,6 +22,8 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { defineCommand, isMain, runCli } from '../../core/foundation/cli.mjs';
+import { filmForPicture } from '../../core/foundation/film-json.mjs';
+import { classifyImportSpec, classifyLocalImport, decodeImportPath, filmIncrementalDigest, listStaticImportSpecifiers } from '../production/incremental.js';
 import { resolveDaemonTarget } from '../offscreen/daemon.mjs';
 import { MASTER_CQ, startEncodeProbe } from '../offscreen/encode.mjs';
 
@@ -35,11 +37,86 @@ const SHARED_TREES = ['engine', 'fonts', 'assets', 'src'];
 const ENGINE_NOT_PAGE = ['render', 'audio', 'native', 'pathtrace', 'production'];
 const FILM_EXCLUDE = ['out', 'media', 'review', 'events.json', 'timeline.json', 'kinematics.json'];
 const PAGE_EXCLUDE = ['node_modules', 'cases', 'out', 'films', 'docs', 'media', 'site', 'tests', 'tools', 'examples', 'routes', 'audio', 'lab', '.github', '.claude', 'engine', 'fonts', 'assets', 'src'];
+
+function readShotSourceText(baseDirs, relPath) {
+  if (typeof relPath !== 'string' || !relPath.trim()) return null;
+  for (const base of baseDirs) {
+    if (!base) continue;
+    const res = resolveContainedPath(base, relPath);
+    if (res.ok && res.exists && hasFile(res.path)) {
+      try { return { path: res.path, base, code: fs.readFileSync(res.path, 'utf8') }; } catch { return null; }
+    }
+  }
+  return null;
+}
+
+/**
+ * 收集镜头源码 { [镜头 id]: { entry, entryPath, imports } | null } 供时钟域审计（仅 Node 侧，不进浏览器模块图）。
+ * 从入口沿静态相对 import 闭包采集全部本地模块：entry 是 module 入口，imports 是 [{ path, source }]（path 为相对作品目录的规范路径），
+ * 审计器按 path 逐条核对每条本地导入都有源码覆盖，入口伪造不了边界，也不再按文件名像不像镜头 id 挑子集。
+ * 外部包（bare 导入）与确实落在仓库 engine/ 里的引擎模块不收；相对导入越出作品目录、缺文件、符号链接逃逸或解析失败一律返回 null，
+ * 交审计器 fail-closed（宁可判 global 重渲，不静默复用脏缓存）。
+ */
+export function collectShotSources(ctx) {
+  const shots = ctx?.film?.raw?.shots;
+  if (!Array.isArray(shots)) return {};
+  const baseDirs = [...new Set([ctx?.film?.dir, ctx?.film?.pageDir].filter(Boolean))];
+  const engineRoot = path.join(ROOT, 'engine');
+  const engineDir = hasDir(engineRoot) ? fs.realpathSync(engineRoot) : null;
+  const sources = {};
+  for (const s of shots) {
+    if (!s?.id) continue;
+    const relSpec = typeof s.module === 'string' && s.module.trim()
+      ? s.module.trim()
+      : (typeof s.file === 'string' && s.file.trim() ? s.file.trim() : null);
+    const loaded = relSpec ? readShotSourceText(baseDirs, relSpec) : null;
+    sources[s.id] = loaded ? collectShotImportClosure(loaded, relSpec, engineDir) : null;
+  }
+  return sources;
+}
+
+function collectShotImportClosure(loaded, relSpec, engineDir) {
+  const baseAbs = path.resolve(loaded.base);
+  const baseReal = fs.existsSync(baseAbs) ? fs.realpathSync(baseAbs) : baseAbs;
+  const toKey = abs => path.relative(baseAbs, abs).split(path.sep).join('/');
+  const entryLex = path.resolve(baseAbs, relSpec);
+  const imports = new Map();
+  const queue = [{ lex: entryLex, specs: listStaticImportSpecifiers(loaded.code) }];
+  const queued = new Set([entryLex]);
+  while (queue.length) {
+    const { lex, specs } = queue.shift();
+    for (const raw of specs ?? []) {
+      // 要不要源码、路径怎么解码，与证明器同一口径（classifyLocalImport）：服务器能当 JS 执行的导入都收，解码不了的直接拒
+      if (classifyLocalImport(raw) !== 'module') continue;
+      const spec = decodeImportPath(raw);
+      if (spec === null) return null;
+      const cand = path.resolve(path.dirname(lex), spec);
+      if (!isWithinDir(cand, baseAbs)) {
+        if (engineDir && spec === raw && classifyImportSpec(raw) === 'engine' && hasFile(cand) && isWithinDir(fs.realpathSync(cand), engineDir)) continue;
+        return null;
+      }
+      if (!hasFile(cand)) return null;
+      let real;
+      try { real = fs.realpathSync(cand); } catch { return null; }
+      if (!isWithinDir(real, baseReal)) return null;
+      if (queued.has(cand)) continue;
+      queued.add(cand);
+      let code;
+      try { code = fs.readFileSync(cand, 'utf8'); } catch { return null; }
+      imports.set(toKey(cand), code);
+      queue.push({ lex: cand, specs: listStaticImportSpecifiers(code) });
+    }
+  }
+  return { entry: loaded.code, entryPath: toKey(entryLex), imports: [...imports].map(([p, source]) => ({ path: p, source })) };
+}
+
 export function pageTrees(ctx) {
   const t = { film: ctx.hashTree(ctx.film.dir, { exclude: FILM_EXCLUDE, film: true }) };
   for (const d of SHARED_TREES) t[d] = ctx.hashTree(path.join(ROOT, d), d === 'engine' ? { exclude: ENGINE_NOT_PAGE } : {});
   if (path.resolve(ctx.film.pageDir) !== path.resolve(ctx.film.dir)) t.page = ctx.hashTree(ctx.film.pageDir, { exclude: PAGE_EXCLUDE });
   try { t.three = JSON.parse(fs.readFileSync(path.join(ROOT, 'node_modules/three/package.json'), 'utf8')).version; } catch { t.three = null; }
+  // 与上面 film 树同一份归一化：只给人看的字段（镜头说明、文档位置、流程标记）不进增量摘要，否则改一句镜头说明就全片失效
+  if (ctx.film?.raw?.shots) t.incremental = filmIncrementalDigest(filmForPicture(ctx.film.raw), { shotSources: collectShotSources(ctx) });
   return t;
 }
 const sizeArg = ctx => `${ctx.width}x${ctx.height}`;

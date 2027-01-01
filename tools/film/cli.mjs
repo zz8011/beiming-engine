@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // 北冥仓库 · 出片编排命令（beiming film <子命令>）：一条 Node 命令依据作品描述 film.json 出片，四条路线、三个平台同一套参数。
-//   node tools/film/cli.mjs <new|check|plan|stills|animatic|build|mix|assemble|render|qa|review|approve|status|stats> … [--json] [--help]
+//   node tools/film/cli.mjs <new|check|plan|stills|animatic|build|mix|assemble|render|qa|review|approve|status|stats|prune> … [--json] [--help]
 //   node tools/film/cli.mjs job-status <作品目录> [任务号] [--events] [--cursor N] [--wait] [--timeout 秒]
 //   node tools/film/cli.mjs job-cancel <作品目录> <任务号>
 // 参数解析、--help、--json 信封与退出码都用命令约定库 core/foundation/cli.mjs（P02，docs/CLI.md）：
@@ -41,6 +41,7 @@ export const SUBCOMMANDS = {
   'paint-approve': { mod: './commands/paint.mjs', spec: 'paintApproveSpec', doc: 'PAINT_APPROVE_DOC', run: (m, o, p) => m.paintApproveCommand(o, p) },
   'paint-act': { mod: './commands/paint.mjs', spec: 'paintActSpec', doc: 'PAINT_ACT_DOC', run: (m, o, p) => m.paintActCommand(o, p) },
   'paint-status': { mod: './commands/paint.mjs', spec: 'paintStatusSpec', doc: 'PAINT_STATUS_DOC', run: (m, o, p) => m.paintStatusCommand(o, p) },
+  prune: { mod: './commands/prune.mjs', spec: 'pruneSpec', doc: 'PRUNE_DOC', run: (m, o, p) => m.pruneCommand(o, p) },
 };
 const ALIASES = { approve: ['review', 'approve'] };
 
@@ -60,6 +61,7 @@ const TOP_DESCRIPTION = [
   '  review approve|reject|waive|note|status  用户的原话和 agent 的备注；approve … 是 review approve … 的简写',
   '  status <作品目录>                        走到哪一步、最近运行、下一步做什么',
   '  stats [目录]                             片型表：按路线与作品分类汇总全部作品的终渲、机器 QA 与审片记录（只读）',
+  '  prune <作品目录> [--apply] [--runs …]    清 out/ 里的历史运行与多余缓存：默认只预演；默认保留 latest、含 master.mp4 的运行与最近 2 个完整运行',
   '  job-status <作品目录> [任务号]           查看后台任务、读取事件或等待结束',
   '  job-cancel <作品目录> <任务号>           请求取消后台任务',
   '  paint-plan <作品目录> <模型.glb> [选项]   绘制贴图先出计划：要出几张图、估多少钱（只读干跑）',

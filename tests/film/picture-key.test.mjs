@@ -47,6 +47,27 @@ test('只改给人看的字，画面缓存键不变；改片名、改作品里�
   assert.deepEqual(changed(), Object.keys(before).filter(k => k !== '换档位出片'), '素材目录里的 .md 可能进画面');
 });
 
+test('增量摘要（pageTrees 的 incremental）与 film 树同一份归一化：ctx.film.raw 里只改镜头说明、文档位置、流程标记时不失效', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'film-picture-key-'));
+  t.after(() => fsRetryRm(dir, { recursive: true, force: true }));
+  const film = {
+    id: 'x', title: '试片', output: { width: 64, height: 36, fps: 24, frameCount: 96 },
+    shots: [{ id: 'S1', in: 0, out: 48, purpose: '墨点落下' }, { id: 'S2', in: 48, out: 96, purpose: '慢慢晕开', dependencies: { priorState: true } }],
+  };
+  const ctx = { film: { dir, pageDir: dir, raw: film }, tools: {}, env: {}, rel, hashTree, hashJson, fileHash };
+  const incremental = () => pageTrees(ctx).incremental;
+  const before = incremental();
+  assert.deepEqual(before.map(s => s.id), ['S1', 'S2'], '有镜头表就该算增量摘要');
+  film.shots[0].purpose = '改了一句镜头说明';
+  film.docs = { brief: 'brief.md' };
+  film.flow = 1;
+  assert.deepEqual(incremental(), before, '只改给人看的字，增量摘要不变');
+  film.shots[0].note = '墨点改成朱砂';
+  const after = incremental();
+  assert.notEqual(after[0].composite, before[0].composite, '镜头的画面字段变了要失效');
+  assert.notEqual(after[1].composite, before[1].composite, 'S2 依赖前序镜头，S1 的画面变了它也失效');
+});
+
 test('不算画面的只有文档位置、流程标记、镜头说明三样：film.json 里别的字段改了都要重渲', () => {
   const { shots, ...top } = JSON.parse(fs.readFileSync(new URL('../../engine/production/film.schema.json', import.meta.url), 'utf8')).properties;
   const filled = fields => Object.fromEntries(Object.keys(fields).map(k => [k, `写了 ${k}`]));

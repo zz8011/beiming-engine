@@ -1,0 +1,1 @@
+- 修复 D 路线光追桥接 `core/backends/pathtrace-worker.mjs` 在 `stdout` 早于 `stderr` 到达（Windows IOCP 跨 tick 竞态）、分块输出或含 `\r\n` 换行时未拦截着色代码语法错而误交图的问题，并补齐确定性负测。

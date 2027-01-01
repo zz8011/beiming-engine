@@ -312,8 +312,8 @@
       "tokens": 1406
     },
     "core/backends/pathtrace-worker.mjs": {
-      "loc": 343,
-      "tokens": 4752
+      "loc": 415,
+      "tokens": 5453
     },
     "core/backends/pathtrace.mjs": {
       "loc": 110,
@@ -505,7 +505,7 @@
     },
     "core/foundation/config.mjs": {
       "loc": 315,
-      "tokens": 3566
+      "tokens": 3529
     },
     "core/foundation/ffmpeg.mjs": {
       "loc": 52,
@@ -600,8 +600,8 @@
       "tokens": 1806
     },
     "core/kernel/director-spec.mjs": {
-      "loc": 514,
-      "tokens": 6904
+      "loc": 530,
+      "tokens": 7142
     },
     "core/kernel/errors.mjs": {
       "loc": 199,
@@ -626,6 +626,10 @@
     "core/kernel/observe.js": {
       "loc": 114,
       "tokens": 1697
+    },
+    "core/kernel/optics-directives.mjs": {
+      "loc": 207,
+      "tokens": 1796
     },
     "core/kernel/otio-spine.mjs": {
       "loc": 566,

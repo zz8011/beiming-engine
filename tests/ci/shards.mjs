@@ -45,7 +45,7 @@ export const UNIT_LEGS = [
 export const UNIT24_LEGS = [
   leg('unit-node24-a', { only: ['ci'], shard: 'a', shard_domain: 'ci' }),
   leg('unit-node24-b', { only: ['ci'], shard: 'b', shard_domain: 'ci' }),
-  leg('unit-node24-c', { only: ['agent-layer', 'assets', 'beiming-bench', 'chaos', 'cli', 'dcc', 'evals', 'governance', 'invariants', 'lab', 'packages', 'pathtrace', 'routes', 'site'] }),
+  leg('unit-node24-c', { only: ['agent-layer', 'assets', 'beiming-bench', 'chaos', 'cli', 'dcc', 'evals', 'governance', 'invariants', 'lab', 'packages', 'pathtrace', 'routes', 'site', 'verify'] }),
 ];
 
 const HEAVY = { setup_browser: true, require_caps: 'browser,ffmpeg,python' };
@@ -404,7 +404,7 @@ export const ROUTABLE = {
     domains: [
       'agent-layer', 'assets', 'audio', 'beiming', 'c-style', 'chaos', 'ci', 'cli', 'comp', 'core', 'dcc',
       'engine', 'env', 'evals', 'film', 'golden', 'governance', 'invariants', 'native', 'offscreen', 'packages',
-      'paint', 'pathtrace', 'production', 'qa', 'render', 'routes', 'site', 'style', 'tools',
+      'paint', 'pathtrace', 'production', 'qa', 'render', 'routes', 'site', 'style', 'tools', 'verify',
     ],
     golden: true, smoke: true, fileTia: true,
   },
@@ -432,6 +432,8 @@ export const ROUTABLE = {
   'routes/d-pathtrace/': { domains: [...ROUTE_COMMON_DOMAINS, 'golden', 'pathtrace'].sort(), halves: ['b', 'c'], golden: false, smoke: true },
   '.claude/skills/': { domains: ['agent-layer'], fileRe: /\.md$/i, golden: false, smoke: true },
   'tools/repo-check/rules/agent/': { domains: ['agent-layer', 'c-style', 'env', 'golden', 'governance', 'native', 'production', 'style'], golden: false, smoke: false },
+  // 仅精确放行合规豁免白名单（不放行 tools/compliance/lib/reuse.mjs 或其他 .json）：全套 comp / check 与所有引用它的测试域照常运行，跳过无关 env-smoke / golden / smoke。
+  'tools/compliance/allowlist.json': { domains: ['agent-layer', 'ci', 'cli', 'comp', 'env', 'qa', 'tools'], fileRe: /^tools\/compliance\/allowlist\.json$/, golden: false, smoke: false },
 };
 
 // 测试域（domains）与 beiming 分片（halves：null = 两片都跑）→ 某个矩阵要跑的路：认领了这些域的每一片；有域没有任何一片认领、也不在兜底片的

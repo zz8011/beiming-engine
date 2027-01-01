@@ -3,13 +3,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { isBuiltin } from 'node:module';
+import { dirname, join, relative, resolve } from 'node:path';
 import { qaExpectations, retime, validateFilm } from '../../engine/production/film.js';
 import {
   TimelineError, beatAt, beatGrid, beatOf, cutList, eventsSignature, frameOfBeat, frameToSeconds, globalFrame, legacyEvents, legacyTimeline,
-  localFrame, offGrid, parseTimecode, retimeShot, secondsToFrame, sectionsFromTempo, shotAt, shotSignature, stageShots, tempoSecs, timecode,
+  localFrame, offGrid, parseTimecode, retimeShot, secondsToFrame, sectionsFromTempo, shotAt, stageShots, tempoSecs, timecode,
   timingOf, timingSignature, filmTempo, pageTiming,
 } from '../../engine/production/timeline.js';
+import { shotSignature } from '../../engine/production/incremental.js';
 import { createTempo, createTempoFromFrames } from '../../engine/core/tempo.js';
 import { REPO, minimalFilm } from './helpers.mjs';
 
@@ -77,9 +79,14 @@ test('只改镜头 B 的 out（120 → 132）：总长、切点、事件、QA �
   // 给旧消费者的导出也跟着变（声音表的 t）
   assert.equal(legacyTimeline(after).dur, 10.5);
   assert.equal(legacyEvents(after).ev.find(x => x.id === 'hud.scan').t, 143 / 24);
-  // 只平移不改内容的镜头 C：位置无关签名不变（ripple 不让它重渲）；镜头 B 变了
-  assert.equal(shotSignature(after, 'C'), shotSignature(before, 'C'));
+  // 保守失效（Fail-Closed）：未显式声明纯局部时钟的镜头 C 平移后签名必须变化；显式声明 clock=local + randomStream=local 时才允许平移复用
+  assert.notEqual(shotSignature(after, 'C'), shotSignature(before, 'C'));
   assert.notEqual(shotSignature(after, 'B'), shotSignature(before, 'B'));
+  const localRaw = structuredClone(raw);
+  localRaw.shots[2].dependencies = { clock: 'local', randomStream: 'local' };
+  const localBefore = validateFilm(localRaw, { checkFiles: false }).film;
+  const localAfter = retime(localRaw, 'B', { out: 132 }).normalized;
+  assert.equal(shotSignature(localAfter, 'C'), shotSignature(localBefore, 'C'));
   // 镜头 C 的鲲按镜头 C 的设计帧一拍三（films/beiming-10s/src/shotC.js 的 f = fg - FSHIFT）：时钟起点跟着镜头平移
   assert.equal(after.shots[2].actorClockOrigin.kun, 12);
   assert.equal(after.shots[1].actorClockOrigin.girl, 72);
@@ -130,8 +137,12 @@ test('刻意画面与豁免帧段（qa 段）也跟着镜头走：ripple 平移�
   assert.deepEqual(short.film.qa.intentional[1], { kind: 'black', from: 90, to: 92, reason: '片尾黑场' });
   assert.deepEqual(short.film.qa.waivers[0].frames, [84, 92]);
   assert.throws(() => retime(film, 'S2', { out: 88 }), err => err.code === 'retime-conflict' && /qa\.intentional\[1\]/.test(err.message) && !/qa\.waivers/.test(err.message));
-  // 位置无关签名：只平移的 S2 签名不变（刻意画面按镜头局部帧记）
-  assert.equal(shotSignature(r.normalized, 'S2'), shotSignature(validateFilm(film, { checkFiles: false }).film, 'S2'));
+  // 保守失效（Fail-Closed）：未显式声明 clock=local 的 S2 平移后签名必须变化；显式声明后才保持位置无关
+  assert.notEqual(shotSignature(r.normalized, 'S2'), shotSignature(validateFilm(film, { checkFiles: false }).film, 'S2'));
+  const localQaFilm = structuredClone(film);
+  localQaFilm.shots[1].dependencies = { clock: 'local', randomStream: 'local' };
+  const localQaAfter = retime(localQaFilm, 'S1', { out: 60 }).normalized;
+  assert.equal(shotSignature(localQaAfter, 'S2'), shotSignature(validateFilm(localQaFilm, { checkFiles: false }).film, 'S2'));
 });
 
 test('roll 换了归属的那几帧：贴切点的刻意画面与豁免跟着切点走，整段让给另一镜或被碰到的拒绝；校验器核对写了 shot 的刻意画面在那一镜里', () => {
@@ -249,7 +260,7 @@ test('pageTiming：页面从 film.json 读出 DUR、镜头起止秒、事件秒�
   assert.equal(p.DUR, 10);
   assert.equal(Math.round(p.DUR * p.fps), p.frameCount);   // 页面约定 v1（附录 C5）
   assert.deepEqual(p.shots.map(s => [s.id, s.t0, s.t1]), [['A', 0, 3], ['B', 3, 5], ['C', 5, 10]]);
-  assert.deepEqual(p.at(3), { shot: 'B', index: 1, local: 0, localFrame: 0, frame: 72 });
+  assert.deepEqual(p.at(3), { shot: 'B', index: 1, local: 0, localFrame: 0, frame: 72, clockT: 3 });
   assert.equal(p.at(2.999).shot, 'A');
   assert.equal(p.at(10).frame, 239);   // 末尾夹到最后一帧
   assert.equal(p.event('hud.scan').t, 131 / 24);
@@ -266,4 +277,68 @@ test('pageTiming：页面从 film.json 读出 DUR、镜头起止秒、事件秒�
   const v1 = pageTiming({ route: 'c', title: 'x', dur: 3, fps: 24, size: [1920, 1080] });
   assert.deepEqual([v1.version, v1.frameCount, v1.shots.length, v1.events.length], [1, 72, 1, 0]);
   assert.throws(() => pageTiming({ schemaVersion: 2, output: { fps: 24, frameCount: 96 }, shots: [{ id: 'S1', in: 0, out: 40 }] }), e => e.code === 'shots-coverage');
+});
+
+test('timeline.js 是页面直接 import 的模块：它和它静态 import 到的每个模块都不碰 Node 内置模块、不引入 acorn / shot-clock-audit / proveShotLocalClock', () => {
+  const seen = [];
+  const walk = file => {
+    if (seen.includes(file)) return;
+    seen.push(file);
+    const code = readFileSync(file, 'utf8');
+    const where = relative(REPO, file);
+    assert.doesNotMatch(code, /\b(?:import\s*\(|require\s*\(|createRequire\b)/, `${where} 用了动态加载，静态检查看不到它引进什么`);
+    assert.doesNotMatch(code, /\bproveShotLocalClock\b/, `${where} 不得引用 Node 侧证明器 proveShotLocalClock`);
+    for (const m of code.matchAll(/^\s*(?:import|export)\s+(?:[\s\S]*?\sfrom\s*)?['"]([^'"]+)['"]/gm)) {
+      assert.ok(!isBuiltin(m[1]), `${where} 引入了 Node 内置模块 ${m[1]}`);
+      assert.ok(m[1].startsWith('.'), `${where} 引入了非相对包 ${m[1]}（浏览器模块图禁止裸依赖）`);
+      walk(resolve(dirname(file), m[1]));
+    }
+  };
+  walk(join(REPO, 'engine', 'production', 'timeline.js'));
+  const rels = seen.map(f => relative(REPO, f).replace(/\\/g, '/'));
+  assert.ok(rels.includes('engine/core/tempo.js'), '闭包里应有 engine/core/tempo.js');
+  for (const forbidden of ['engine/production/shot-clock-audit.mjs', 'engine/production/incremental.js']) {
+    assert.ok(!rels.includes(forbidden), `浏览器模块图 timeline.js 不得静态依赖 ${forbidden}`);
+  }
+});
+
+test('镜头时钟 clockT：原点等于入点时与页面传入的 t 逐位相等；声明 clockOriginFrame 后与镜头位置无关；ripple 不动原点，roll 让贴切点的原点跟切点走', () => {
+  const raw = beiming();
+  const p = pageTiming(raw);
+  for (let f = 0; f < p.frameCount; f++) assert.equal(p.at(f / p.fps).clockT, f / p.fps, `第 ${f} 帧`);
+  assert.equal(pageTiming(raw).at(3).clockT, 3, '没有原点的镜头：clockT 就是 t');
+  // 声明原点：镜头 B 的时钟从第 1000 帧起算
+  const shifted = structuredClone(raw);
+  shifted.shots[1].clockOriginFrame = 1000;
+  const q = pageTiming(shifted);
+  assert.equal(q.at(3).clockT, 1000 / 24);
+  assert.equal(q.at(4.5).clockT, 1036 / 24);
+  assert.equal(q.at(3).localFrame, 0);
+  // ripple：A 延长 12 帧，B、C 整体后移，原点不动
+  const rip = retime(shifted, 'A', { out: 84 }).film;
+  assert.equal(rip.shots[1].in, 84);
+  assert.equal(rip.shots[1].clockOriginFrame, 1000);
+  assert.equal(rip.shots[2].clockOriginFrame, undefined);
+  assert.deepEqual(pageTiming(rip).at(4).clockT, 1012 / 24);
+  // roll：C 的原点正好是旧切点，跟着新切点走，并记进 moved.clockOrigins；原点不在切点上的不动
+  const onCut = structuredClone(raw);
+  onCut.shots[2].clockOriginFrame = 120;
+  const roll = retimeShot(onCut, 'B', { out: 123 }, { mode: 'roll' });
+  assert.equal(roll.film.shots[2].clockOriginFrame, 123);
+  assert.deepEqual(roll.moved.clockOrigins, [{ shot: 'C', from: 120, to: 123 }]);
+  const offCut = structuredClone(raw);
+  offCut.shots[2].clockOriginFrame = 100;
+  const kept = retimeShot(offCut, 'B', { out: 123 }, { mode: 'roll' });
+  assert.equal(kept.film.shots[2].clockOriginFrame, 100);
+  assert.deepEqual(kept.moved.clockOrigins, []);
+  // 负测：clockOriginFrame < 0 或 >= 2^53（非安全整数）在 timingOf 中被拒收、在 validateFilm 中报错
+  for (const badOrigin of [-1, -100, Number.MAX_SAFE_INTEGER + 1, 2 ** 53 + 2, 1.5]) {
+    const bad = structuredClone(raw);
+    bad.shots[1].clockOriginFrame = badOrigin;
+    const tm = timingOf(bad);
+    assert.equal(tm.shots[1].clockOriginFrame, undefined, `timingOf 不得接纳非法 clockOriginFrame=${badOrigin}`);
+    assert.equal(pageTiming(bad).at(3).clockT, 3, `非法 clockOriginFrame=${badOrigin} 应退回 in`);
+    const v = validateFilm(bad, { checkFiles: false });
+    assert.ok(v.diagnostics.some(d => d.code === 'shot-clock-origin-invalid'), `validateFilm 应拒绝 clockOriginFrame=${badOrigin}`);
+  }
 });

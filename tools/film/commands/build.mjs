@@ -27,6 +27,7 @@ import { resolveGpuPolicy } from '../../../engine/render/lib/gpu.mjs';
 import { gateStatus, assertFinalAllowed, assertFlow, assertPreviousFinalReviewed, flowOf, isoLocal, previousFinal as previousFinalOf, recordWaivers, GATES } from '../lib/gates.mjs';
 import { writeFinalSummary } from '../lib/finals.mjs';
 import { envelope } from '../lib/output.mjs';
+import { pruneHint } from './prune.mjs';
 
 const COMMON = {
   '--profile': { type: 'string', arg: '<档位>', help: '交付档位（默认 film.json 的 output.profile）' },
@@ -327,6 +328,13 @@ export function summarize(ctx, body) {
   return lines.join('\n');
 }
 
+// 只在 film build、给人看的输出、out/ 就是 <作品>/out 时提示：提示里给的 prune 命令清的正是它（--out-root、镜像作品的 out/ 在别处）。
+// mix / assemble / animatic 也走 buildCommand，靠 command 区分。--json 没有给人看的输出，不用统计
+export function pruneNotice(opts, command, ctx, deps = {}) {
+  if (command !== 'build' || opts.json || path.resolve(ctx.outRoot) !== path.join(ctx.film.dir, 'out')) return null;
+  return pruneHint(ctx.outRoot, ctx.film.relDir, deps);
+}
+
 export async function buildCommand(opts, positionals, kind = 'build', command = kind) {
   const { ctx, body } = await runBuild(kind, opts, positionals, command);
   ctx.flow = flowOf(ctx.film, { outRoot: ctx.outRoot });
@@ -337,7 +345,7 @@ export async function buildCommand(opts, positionals, kind = 'build', command = 
   }
   return {
     env: envelope({ command: `film ${command}`, exitCode: 0, outputs: withRunJson(ctx), runJson: rel(path.join(ctx.run.dir, 'run.json')), warnings: ctx.warnings, data: { runId: ctx.run.id, runDir: rel(ctx.run.dir), ...(ctx.flow ? { next: ctx.flow.next } : {}), status: body.status, deliverable: body.deliverable, technicalAcceptance: body.technicalAcceptance.status, filmEffective: body.filmEffective?.path || null, steps: ctx.steps.map(s => ({ id: s.id, status: s.status, seconds: s.seconds })), ...(usageData(ctx) || {}) } }),
-    human: summarize(ctx, body),
+    human: [summarize(ctx, body), pruneNotice(opts, command, ctx)].filter(Boolean).join('\n'),
   };
 }
 

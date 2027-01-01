@@ -1,0 +1,2 @@
+- 不兼容：镜头签名 `shotSignature(film, id, context)`（`engine/production/timeline.js`）改为依赖感知、默认保守失效。没写 `dependencies.clock: "local"` 的镜头，签名把镜头在片中的位置、全局事件帧、前序镜头的摘要都算进去：改前面镜头的长度（ripple）之后，后面的镜头一律重渲，不再静默复用位置已经变了的缓存（修前读全局时间 t 的片子会命中脏缓存）。升级后已有的画面缓存首次全部失效重算；对成片画面无影响。
+- 出片缓存键（`engine/render/build.mjs` 的 `pageTrees`）并入整片增量摘要，并与 `film.json` 的文件哈希用同一份归一化：只改镜头说明（`purpose`）、文档位置（`docs`）、流程标记（`flow`）不会让缓存失效。

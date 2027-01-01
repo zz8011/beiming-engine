@@ -42,7 +42,24 @@
           "evaluation": { "enum": ["absolute", "baked", "sequential"], "description": "docs/routes/contracts.md §5：absolute 任意帧可单独求值；baked 预烘；sequential 只能顺序求值" },
           "lookPreset": { "type": "string" },
           "transition": { "enum": ["cut", "continuous", "dissolve", "fade"], "description": "进入本镜的方式；第一镜只能 cut 或 fade" },
+          "dependencies": {
+            "type": "object",
+            "description": "增量缓存的依赖声明（engine/production/incremental.js）。没写的按保守算：时钟、随机流、音频、全局参数都算依赖，改了就重渲本镜；evaluation 为 sequential、或 transition 为 continuous / dissolve 的镜头一定依赖前序镜头",
+            "properties": {
+              "clock": { "enum": ["local", "global"], "description": "local：本镜只用自己的局部时钟，前面的镜头改了长度只是平移（源码的 update() 读了全局时间 t 仍按 global）" },
+              "priorState": { "oneOf": [{ "type": "boolean" }, { "type": "array", "items": { "type": "string", "minLength": 1 } }], "description": "依赖前面镜头的结束状态：true 或镜头 id 数组（id 必须存在，否则报错）；false 或空数组 = 不依赖" },
+              "sharedAssets": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "本镜用到的共享资产 id；不写 = 整片的 assets" },
+              "randomStream": { "oneOf": [{ "enum": ["local", "global"] }, { "type": "object", "required": ["seed"], "properties": { "seed": { "type": "integer" } }, "additionalProperties": false }], "description": "local：随机流只由本镜的 seed 决定；{ seed }：固定种子；global（不写）：随镜头位置与片级 seed 变" },
+              "audio": { "oneOf": [{ "type": "boolean" }, { "type": "array", "items": { "type": "string", "minLength": 1 } }], "description": "是否随音频包络 / 节拍失效；数组 = 依赖的声音 cue id；不写 = 片里有音频、节拍就失效" },
+              "globalParams": { "oneOf": [{ "type": "boolean" }, { "type": "array", "items": { "type": "string", "minLength": 1 } }], "description": "是否随片级 globalParams 失效；数组 = 依赖的参数名；不写 = 失效" },
+              "overlayIsolated": { "type": "boolean", "description": "字幕 / 价格 / 文案与画面分开合成时写 true：只改这些只重做叠加层；不写 = 并入画面一起重渲" }
+            },
+            "additionalProperties": false
+          },
+          "overlay": {}, "subtitles": {}, "prices": {},
+          "seed": { "type": "integer", "description": "本镜的随机种子（随机流声明 local 时进缓存签名）" },
           "tracks": { "type": "array", "items": { "type": "object", "required": ["id", "step"], "properties": { "id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$" }, "step": { "type": "integer", "minimum": 1, "maximum": 12, "description": "一拍几" }, "note": { "type": "string" } }, "additionalProperties": false } },
+          "clockOriginFrame": { "type": "integer", "minimum": 0, "maximum": 9007199254740991, "description": "镜头时钟原点（整数帧）：镜头内第 n 帧的时钟帧 = n + clockOriginFrame，页面经 timing.at(t).clockT 取秒。与 dependencies.clock: local 搭配；前面的镜头改长度或增删镜头时不动它，本镜画面与缓存键才不随位置漂移。不写 = 等于 in（时钟跟随全局位置）" },
           "actorClockOrigin": { "type": "object", "additionalProperties": { "type": "integer" }, "description": "{ 轨道 id: 角色时钟起点（全局帧，不晚于本镜入点） }" },
           "framing": { "type": "string" }, "angle": { "type": "string" }, "camera": {}, "sound": {}, "desc": { "type": "string" }, "note": { "type": "string" }
         },
@@ -188,6 +205,8 @@
     "mirror": { "type": "object", "description": "镜像作品（只描述冻结样片，如 films/beiming-10s）：路径相对仓库根", "required": ["of", "paths", "outDir", "check", "frozen"], "properties": { "of": { "type": "string" }, "paths": { "const": "repo" }, "outDir": { "type": "string" }, "check": { "type": "string" }, "frozen": { "const": true }, "note": { "type": "string" } }, "additionalProperties": false },
     "next": { "type": "array", "description": "模版专用：新建后的下一步命令（格式同 routes/routes.json 的 next，docs/CLI.md §10）；new-film 生成作品时去掉", "items": { "type": "object", "required": ["stage", "title", "run"], "properties": { "stage": { "enum": ["look", "animatic", "build", "check", "final"] }, "title": { "type": "string" }, "run": { "type": "array", "minItems": 1, "items": { "type": "string" } }, "env": { "type": "object" }, "requires": { "type": "array", "items": { "type": "string" } }, "output": { "type": "string" } } } },
     "notes": { "type": "string" },
+    "globalParams": { "type": "object", "description": "片级全局参数（曝光 / 配色 / 画风等，键名由作品页面自己约定）；镜头没写 dependencies.globalParams: false 时，改了它全片镜头的缓存都失效" },
+    "seed": { "type": "integer", "description": "片级随机种子：镜头没写 seed、随机流也没声明 local 时，全局随机流按它算" },
     "dur": { "type": "number", "description": "过渡期的 v1 兼容镜像：必须等于 frameCount / fps；旧版工具改读 film.js 后删除" },
     "fps": { "type": "integer", "description": "过渡期的 v1 兼容镜像：必须等于 output.fps" },
     "size": { "type": "array", "items": { "type": "integer" }, "minItems": 2, "maxItems": 2, "description": "过渡期的 v1 兼容镜像：必须等于 [output.width, output.height]" }

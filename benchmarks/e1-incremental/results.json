@@ -1,0 +1,1732 @@
+{
+  "ok": true,
+  "experiment": "E1-incremental-compilation-and-four-weight-benchmark",
+  "generatedAt": "2026-12-31T17:58:01.276Z",
+  "gitHead": "792da47a91555c14734ebb71f7ed9abd1bc8b730",
+  "gitDirty": false,
+  "host": {
+    "platform": "linux",
+    "arch": "x64",
+    "node": "v22.23.5",
+    "cpu": "Intel(R) Core(TM) i7-9700 CPU @ 3.00GHz",
+    "cpuCores": 8
+  },
+  "methodology": {
+    "roundsPerEdit": 5,
+    "filmsCount": 4,
+    "editsCount": 30,
+    "localTextBufferSpec": "64x36 RGBA 合成帧缓冲基准（CPU 叠加层像素重合成 + SHA-256 校验，不含 1080p 真实浏览器光栅与编码）",
+    "ci95Note": "两尾 95% 置信区间（t=2.776, df=4），时间下界按非负物理域截断于 0 ms。",
+    "measurementNote": "依赖分析、保守失效计划、局部文字叠加层首次可审延迟（64×36 RGBA 合成帧缓冲基准）与无损帧 SHA-256 逐位一致为本机 CPU 真实实测；GPU 秒与交付成本基于各片真实帧数与显式校准单帧算力系数计算（明示口径，不冒充 5090 真机渲染计时）。"
+  },
+  "correctness": {
+    "totalBitExactChecks": 240,
+    "totalBitExactMatches": 240,
+    "totalHardConstraintDiffs": 0,
+    "groupCSilentDirtyHits": 0,
+    "legacyUnsafeSilentDirtyHits": 66,
+    "localTextOverlayP95Ms": 78.4921,
+    "localTextSamples": 50,
+    "cacheMaintenanceOverheadPctOfSavedCompute": 0.018126
+  },
+  "fourWeights": {
+    "perFilmEqual": {
+      "denominator": "4 films",
+      "C_vs_A": 2.619,
+      "C_vs_B": 2.462,
+      "breakdown": [
+        {
+          "filmId": "wonderx",
+          "nEdits": 11,
+          "ratioA": 4.243,
+          "ratioB": 4.222
+        },
+        {
+          "filmId": "wonderx-m0",
+          "nEdits": 9,
+          "ratioA": 2.814,
+          "ratioB": 2.8
+        },
+        {
+          "filmId": "beiming-10s",
+          "nEdits": 6,
+          "ratioA": 1.682,
+          "ratioB": 1.517
+        },
+        {
+          "filmId": "calibration-ring",
+          "nEdits": 4,
+          "ratioA": 1.738,
+          "ratioB": 1.309
+        }
+      ]
+    },
+    "perEditEvent": {
+      "denominator": "30 edits",
+      "mean_C_vs_A": 162.873,
+      "mean_C_vs_B": 161.634,
+      "median_C_vs_A": 8.09,
+      "median_C_vs_B": 8.05
+    },
+    "perGpuSecond": {
+      "denominator": "7201.34s baseline GPU-sec",
+      "sumGpuA": 7201.34,
+      "sumGpuB": 7148.84,
+      "sumGpuC": 2123.6,
+      "C_vs_A": 3.391,
+      "C_vs_B": 3.366
+    },
+    "perDeliveryCost": {
+      "denominator": "$4.3208 baseline USD",
+      "sumCostA": 4.3208,
+      "sumCostB": 4.2893,
+      "sumCostC": 1.2742,
+      "C_vs_A": 3.391,
+      "C_vs_B": 3.366
+    }
+  },
+  "clockAudit": {
+    "wonderxClockMigrationBitExact": "10/10",
+    "baselines": {
+      "pr424InjectedDeclarations": {
+        "gitHead": "e6258a48b44fed5438dc699a8199e99b01c6cabe",
+        "equalFilm_C_vs_A": 2.702,
+        "gpuWeighted_C_vs_A": 3.394,
+        "dirtyCacheHits": 0,
+        "bitExact": "240/240"
+      },
+      "preMigrationRealAudit": {
+        "equalFilm_C_vs_A": 2.345,
+        "gpuWeighted_C_vs_A": 2.947,
+        "dirtyCacheHits": 0,
+        "bitExact": "240/240"
+      },
+      "postMigrationRealAudit": {
+        "equalFilm_C_vs_A": 2.619,
+        "gpuWeighted_C_vs_A": 3.391,
+        "dirtyCacheHits": 0,
+        "bitExact": "240/240"
+      }
+    },
+    "migrationEffects": [
+      {
+        "id": "E22",
+        "filmId": "wonderx",
+        "type": "ripple_12f",
+        "desc": "WonderX 首镜 A01 ripple +12f（10 镜已迁镜头时钟，下游 9 镜复用）",
+        "pre": {
+          "total": 10,
+          "fullRebuild": 10,
+          "overlayOnly": 0,
+          "reused": 0
+        },
+        "post": {
+          "total": 10,
+          "fullRebuild": 1,
+          "overlayOnly": 0,
+          "reused": 9
+        }
+      }
+    ]
+  },
+  "gates": {
+    "nonEmptySample": true,
+    "hardConstraintDiffsZero": true,
+    "bitExactLossless": true,
+    "zeroSilentDirtyHitsC": true,
+    "speedupVsA_ge_10x_eventMean": true,
+    "speedupVsA_ge_10x_gpuWeighted": false,
+    "speedupVsB_ge_3x_eventMean": true,
+    "speedupVsB_ge_3x_gpuWeighted": true,
+    "localTextP95_le_2s": true,
+    "stopLoss_emptySample": false,
+    "stopLoss_anyDirtyHit": false,
+    "stopLoss_vsB_lt_1_5x_gpuWeighted": false,
+    "stopLoss_maintOverhead_gt_30pct": false
+  },
+  "stopLossTriggered": false,
+  "stopLossReasons": [],
+  "overallVerdict": "PARTIAL_PASS_NEEDS_LOCAL_CLOCK_MIGRATION",
+  "edits": [
+    {
+      "id": "E01",
+      "filmId": "wonderx",
+      "filmCategory": "interactive-keynote",
+      "type": "overlay_text",
+      "desc": "WonderX A01 标题文案微调",
+      "totalFrames": 7776,
+      "frames": {
+        "full": 0,
+        "overlayOnly": 720,
+        "reused": 7056
+      },
+      "shots": {
+        "total": 10,
+        "fullRebuild": 0,
+        "overlayOnly": 1,
+        "reused": 9
+      },
+      "correctness": {
+        "groupCSilentDirtyHits": 0,
+        "legacyUnsafeSilentDirtyHits": 0,
+        "bitExact": true
+      },
+      "timing": {
+        "analysisMs": {
+          "median": 76.6763,
+          "p95": 124.3669,
+          "ci95": {
+            "mean": 85.9732,
+            "lo": 59.2828,
+            "hi": 112.6635
+          }
+        },
+        "overlayFirstReviewMs": {
+          "median": 77.1322,
+          "p95": 125.3577,
+          "ci95": {
+            "mean": 86.5275,
+            "lo": 59.5339,
+            "hi": 113.521
+          }
+        }
+      },
+      "gpuSec": {
+        "A": 355.0304,
+        "B": 353.2804,
+        "C": 0.6147
+      },
+      "costUsd": {
+        "A": 0.213018,
+        "B": 0.211968,
+        "C": 0.000369
+      },
+      "speedup": {
+        "C_vs_A": 577.589,
+        "C_vs_B": 574.742
+      }
+    },
+    {
+      "id": "E02",
+      "filmId": "wonderx",
+      "filmCategory": "interactive-keynote",
+      "type": "overlay_text",
+      "desc": "WonderX A03 爆炸图价格标注更新",
+      "totalFrames": 7776,
+      "frames": {
+        "full": 0,
+        "overlayOnly": 864,
+        "reused": 6912
+      },
+      "shots": {
+        "total": 10,
+        "fullRebuild": 0,
+        "overlayOnly": 1,
+        "reused": 9
+      },
+      "correctness": {
+        "groupCSilentDirtyHits": 0,
+        "legacyUnsafeSilentDirtyHits": 0,
+        "bitExact": true
+      },
+      "timing": {
+        "analysisMs": {
+          "median": 74.7767,
+          "p95": 79.4518,
+          "ci95": {
+            "mean": 75.478,
+            "lo": 72.4605,
+            "hi": 78.4956
+          }
+        },
+        "overlayFirstReviewMs": {
+          "median": 75.2484,
+          "p95": 79.6091,
+          "ci95": {
+            "mean": 75.8114,
+            "lo": 72.8511,
+            "hi": 78.7716
+          }
+        }
+      },
+      "gpuSec": {
+        "A": 355.0304,
+        "B": 353.2804,
+        "C": 0.6704
+      },
+      "costUsd": {
+        "A": 0.213018,
+        "B": 0.211968,
+        "C": 0.000402
+      },
+      "speedup": {
+        "C_vs_A": 529.598,
+        "C_vs_B": 526.988
+      }
+    },
+    {
+      "id": "E03",
+      "filmId": "wonderx",
+      "filmCategory": "interactive-keynote",
+      "type": "overlay_text",
+      "desc": "WonderX A05 算力指标字幕更新",
+      "totalFrames": 7776,
+      "frames": {
+        "full": 0,
+        "overlayOnly": 864,
+        "reused": 6912
+      },
+      "shots": {
+        "total": 10,
+        "fullRebuild": 0,
+        "overlayOnly": 1,
+        "reused": 9
+      },
+      "correctness": {
+        "groupCSilentDirtyHits": 0,
+        "legacyUnsafeSilentDirtyHits": 0,
+        "bitExact": true
+      },
+      "timing": {
+        "analysisMs": {
+          "median": 72.7094,
+          "p95": 75.2287,
+          "ci95": {
+            "mean": 73.3236,
+            "lo": 71.1577,
+            "hi": 75.4895
+          }
+        },
+        "overlayFirstReviewMs": {
+          "median": 72.9301,
+          "p95": 75.3845,
+          "ci95": {
+            "mean": 73.4894,
+            "lo": 71.3251,
+            "hi": 75.6537
+          }
+        }
+      },
+      "gpuSec": {
+        "A": 355.0304,
+        "B": 353.2804,
+        "C": 0.6683
+      },
+      "costUsd": {
+        "A": 0.213018,
+        "B": 0.211968,
+        "C": 0.000401
+      },
+      "speedup": {
+        "C_vs_A": 531.237,
+        "C_vs_B": 528.618
+      }
+    },
+    {
+      "id": "E04",
+      "filmId": "wonderx",
+      "filmCategory": "interactive-keynote",
+      "type": "overlay_text",
+      "desc": "WonderX A09 对比页数据文案微调",
+      "totalFrames": 7776,
+      "frames": {
+        "full": 0,
+        "overlayOnly": 720,
+        "reused": 7056
+      },
+      "shots": {
+        "total": 10,
+        "fullRebuild": 0,
+        "overlayOnly": 1,
+        "reused": 9
+      },
+      "correctness": {
+        "groupCSilentDirtyHits": 0,
+        "legacyUnsafeSilentDirtyHits": 0,
+        "bitExact": true
+      },
+      "timing": {
+        "analysisMs": {
+          "median": 73.8614,
+          "p95": 76.1015,
+          "ci95": {
+            "mean": 74.0565,
+            "lo": 71.8304,
+            "hi": 76.2825
+          }
+        },
+        "overlayFirstReviewMs": {
+          "median": 74.011,
+          "p95": 76.2703,
+          "ci95": {
+            "mean": 74.2112,
+            "lo": 71.9795,
+            "hi": 76.4429
+          }
+        }
+      },
+      "gpuSec": {
+        "A": 355.0304,
+        "B": 353.2804,
+        "C": 0.6119
+      },
+      "costUsd": {
+        "A": 0.213018,
+        "B": 0.211968,
+        "C": 0.000367
+      },
+      "speedup": {
+        "C_vs_A": 580.246,
+        "C_vs_B": 577.386
+      }
+    },
+    {
+      "id": "E05",
+      "filmId": "wonderx-m0",
+      "filmCategory": "product-stage",
+      "type": "overlay_text",
+      "desc": "WonderX M0 A01 开场字幕修改",
+      "totalFrames": 8640,
+      "frames": {
+        "full": 0,
+        "overlayOnly": 960,
+        "reused": 7680
+      },
+      "shots": {
+        "total": 12,
+        "fullRebuild": 0,
+        "overlayOnly": 1,
+        "reused": 11
+      },
+      "correctness": {
+        "groupCSilentDirtyHits": 0,
+        "legacyUnsafeSilentDirtyHits": 0,
+        "bitExact": true
+      },
+      "timing": {
+        "analysisMs": {
+          "median": 11.487,
+          "p95": 14.2623,
+          "ci95": {
+            "mean": 12.2735,
+            "lo": 10.3382,
+            "hi": 14.2087
+          }
+        },
+        "overlayFirstReviewMs": {
+          "median": 11.98,
+          "p95": 14.711,
+          "ci95": {
+            "mean": 12.7202,
+            "lo": 10.7871,
+            "hi": 14.6532
+          }
+        }
+      },
+      "gpuSec": {
+        "A": 351.056,
+        "B": 349.306,
+        "C": 0.6455
+      },
+      "costUsd": {
+        "A": 0.210634,
+        "B": 0.209584,
+        "C": 0.000387
+      },
+      "speedup": {
+        "C_vs_A": 543.862,
+        "C_vs_B": 541.151
+      }
+    },
+    {
+      "id": "E06",
+      "filmId": "wonderx-m0",
+      "filmCategory": "product-stage",
+      "type": "overlay_text",
+      "desc": "WonderX M0 A04 价格标牌修改",
+      "totalFrames": 8640,
+      "frames": {
+        "full": 0,
+        "overlayOnly": 576,
+        "reused": 8064
+      },
+      "shots": {
+        "total": 12,
+        "fullRebuild": 0,
+        "overlayOnly": 1,
+        "reused": 11
+      },
+      "correctness": {
+        "groupCSilentDirtyHits": 0,
+        "legacyUnsafeSilentDirtyHits": 0,
+        "bitExact": true
+      },
+      "timing": {
+        "analysisMs": {
+          "median": 10.8363,
+          "p95": 15.0626,
+          "ci95": {
+            "mean": 11.721,
+            "lo": 9.3977,
+            "hi": 14.0443
+          }
+        },
+        "overlayFirstReviewMs": {
+          "median": 10.9791,
+          "p95": 15.258,
+          "ci95": {
+            "mean": 11.8761,
+            "lo": 9.5248,
+            "hi": 14.2273
+          }
+        }
+      },
+      "gpuSec": {
+        "A": 351.056,
+        "B": 349.306,
+        "C": 0.4912
+      },
+      "costUsd": {
+        "A": 0.210634,
+        "B": 0.209584,
+        "C": 0.000295
+      },
+      "speedup": {
+        "C_vs_A": 714.638,
+        "C_vs_B": 711.075
+      }
+    },
+    {
+      "id": "E07",
+      "filmId": "wonderx-m0",
+      "filmCategory": "product-stage",
+      "type": "overlay_text",
+      "desc": "WonderX M0 A08 卖点文案修改",
+      "totalFrames": 8640,
+      "frames": {
+        "full": 0,
+        "overlayOnly": 672,
+        "reused": 7968
+      },
+      "shots": {
+        "total": 12,
+        "fullRebuild": 0,
+        "overlayOnly": 1,
+        "reused": 11
+      },
+      "correctness": {
+        "groupCSilentDirtyHits": 0,
+        "legacyUnsafeSilentDirtyHits": 0,
+        "bitExact": true
+      },
+      "timing": {
+        "analysisMs": {
+          "median": 11.0663,
+          "p95": 12.2044,
+          "ci95": {
+            "mean": 11.228,
+            "lo": 10.5323,
+            "hi": 11.9238
+          }
+        },
+        "overlayFirstReviewMs": {
+          "median": 11.2137,
+          "p95": 12.3581,
+          "ci95": {
+            "mean": 11.3875,
+            "lo": 10.6892,
+            "hi": 12.0858
+          }
+        }
+      },
+      "gpuSec": {
+        "A": 351.056,
+        "B": 349.306,
+        "C": 0.5299
+      },
+      "costUsd": {
+        "A": 0.210634,
+        "B": 0.209584,
+        "C": 0.000318
+      },
+      "speedup": {
+        "C_vs_A": 662.537,
+        "C_vs_B": 659.234
+      }
+    },
+    {
+      "id": "E08",
+      "filmId": "wonderx-m0",
+      "filmCategory": "product-stage",
+      "type": "overlay_text",
+      "desc": "WonderX M0 A10 终章指标更新",
+      "totalFrames": 8640,
+      "frames": {
+        "full": 0,
+        "overlayOnly": 864,
+        "reused": 7776
+      },
+      "shots": {
+        "total": 12,
+        "fullRebuild": 0,
+        "overlayOnly": 1,
+        "reused": 11
+      },
+      "correctness": {
+        "groupCSilentDirtyHits": 0,
+        "legacyUnsafeSilentDirtyHits": 0,
+        "bitExact": true
+      },
+      "timing": {
+        "analysisMs": {
+          "median": 10.8739,
+          "p95": 12.2661,
+          "ci95": {
+            "mean": 11.1762,
+            "lo": 10.414,
+            "hi": 11.9383
+          }
+        },
+        "overlayFirstReviewMs": {
+          "median": 11.0322,
+          "p95": 12.4225,
+          "ci95": {
+            "mean": 11.3309,
+            "lo": 10.5672,
+            "hi": 12.0947
+          }
+        }
+      },
+      "gpuSec": {
+        "A": 351.056,
+        "B": 349.306,
+        "C": 0.6065
+      },
+      "costUsd": {
+        "A": 0.210634,
+        "B": 0.209584,
+        "C": 0.000364
+      },
+      "speedup": {
+        "C_vs_A": 578.848,
+        "C_vs_B": 575.962
+      }
+    },
+    {
+      "id": "E09",
+      "filmId": "beiming-10s",
+      "filmCategory": "short-film",
+      "type": "overlay_text",
+      "desc": "北冥 10s 镜头 C 片名副标题修改",
+      "totalFrames": 240,
+      "frames": {
+        "full": 0,
+        "overlayOnly": 120,
+        "reused": 120
+      },
+      "shots": {
+        "total": 3,
+        "fullRebuild": 0,
+        "overlayOnly": 1,
+        "reused": 2
+      },
+      "correctness": {
+        "groupCSilentDirtyHits": 0,
+        "legacyUnsafeSilentDirtyHits": 0,
+        "bitExact": true
+      },
+      "timing": {
+        "analysisMs": {
+          "median": 1.9602,
+          "p95": 20.1741,
+          "ci95": {
+            "mean": 5.5988,
+            "lo": 0,
+            "hi": 15.7141
+          }
+        },
+        "overlayFirstReviewMs": {
+          "median": 2.3353,
+          "p95": 20.6651,
+          "ci95": {
+            "mean": 6.0034,
+            "lo": 0,
+            "hi": 16.1787
+          }
+        }
+      },
+      "gpuSec": {
+        "A": 17.72,
+        "B": 15.97,
+        "C": 0.312
+      },
+      "costUsd": {
+        "A": 0.010632,
+        "B": 0.009582,
+        "C": 0.000187
+      },
+      "speedup": {
+        "C_vs_A": 56.802,
+        "C_vs_B": 51.192
+      }
+    },
+    {
+      "id": "E10",
+      "filmId": "calibration-ring",
+      "filmCategory": "physical-product",
+      "type": "overlay_text",
+      "desc": "校准环 S1 字体/量测标尺文字更新",
+      "totalFrames": 168,
+      "frames": {
+        "full": 0,
+        "overlayOnly": 168,
+        "reused": 0
+      },
+      "shots": {
+        "total": 1,
+        "fullRebuild": 0,
+        "overlayOnly": 1,
+        "reused": 0
+      },
+      "correctness": {
+        "groupCSilentDirtyHits": 0,
+        "legacyUnsafeSilentDirtyHits": 0,
+        "bitExact": true
+      },
+      "timing": {
+        "analysisMs": {
+          "median": 0.3027,
+          "p95": 0.4336,
+          "ci95": {
+            "mean": 0.3296,
+            "lo": 0.2572,
+            "hi": 0.4021
+          }
+        },
+        "overlayFirstReviewMs": {
+          "median": 0.6739,
+          "p95": 0.8187,
+          "ci95": {
+            "mean": 0.7007,
+            "lo": 0.6177,
+            "hi": 0.7836
+          }
+        }
+      },
+      "gpuSec": {
+        "A": 7.0904,
+        "B": 5.3404,
+        "C": 0.3007
+      },
+      "costUsd": {
+        "A": 0.004254,
+        "B": 0.003204,
+        "C": 0.00018
+      },
+      "speedup": {
+        "C_vs_A": 23.579,
+        "C_vs_B": 17.76
+      }
+    },
+    {
+      "id": "E11",
+      "filmId": "wonderx",
+      "filmCategory": "interactive-keynote",
+      "type": "shot_camera",
+      "desc": "WonderX A02 仰视摇臂机位微调",
+      "totalFrames": 7776,
+      "frames": {
+        "full": 720,
+        "overlayOnly": 0,
+        "reused": 7056
+      },
+      "shots": {
+        "total": 10,
+        "fullRebuild": 1,
+        "overlayOnly": 0,
+        "reused": 9
+      },
+      "correctness": {
+        "groupCSilentDirtyHits": 0,
+        "legacyUnsafeSilentDirtyHits": 0,
+        "bitExact": true
+      },
+      "timing": {
+        "analysisMs": {
+          "median": 72.7457,
+          "p95": 75.2696,
+          "ci95": {
+            "mean": 73.3211,
+            "lo": 71.3095,
+            "hi": 75.3327
+          }
+        },
+        "overlayFirstReviewMs": null
+      },
+      "gpuSec": {
+        "A": 355.0304,
+        "B": 353.2804,
+        "C": 33.0107
+      },
+      "costUsd": {
+        "A": 0.213018,
+        "B": 0.211968,
+        "C": 0.019806
+      },
+      "speedup": {
+        "C_vs_A": 10.755,
+        "C_vs_B": 10.702
+      }
+    },
+    {
+      "id": "E12",
+      "filmId": "wonderx-m0",
+      "filmCategory": "product-stage",
+      "type": "shot_camera",
+      "desc": "WonderX M0 A06 推进焦段调整",
+      "totalFrames": 8640,
+      "frames": {
+        "full": 576,
+        "overlayOnly": 0,
+        "reused": 8064
+      },
+      "shots": {
+        "total": 12,
+        "fullRebuild": 1,
+        "overlayOnly": 0,
+        "reused": 11
+      },
+      "correctness": {
+        "groupCSilentDirtyHits": 0,
+        "legacyUnsafeSilentDirtyHits": 0,
+        "bitExact": true
+      },
+      "timing": {
+        "analysisMs": {
+          "median": 11.0112,
+          "p95": 13.7852,
+          "ci95": {
+            "mean": 11.5338,
+            "lo": 9.9674,
+            "hi": 13.1002
+          }
+        },
+        "overlayFirstReviewMs": null
+      },
+      "gpuSec": {
+        "A": 351.056,
+        "B": 349.306,
+        "C": 23.5314
+      },
+      "costUsd": {
+        "A": 0.210634,
+        "B": 0.209584,
+        "C": 0.014119
+      },
+      "speedup": {
+        "C_vs_A": 14.919,
+        "C_vs_B": 14.844
+      }
+    },
+    {
+      "id": "E13",
+      "filmId": "beiming-10s",
+      "filmCategory": "short-film",
+      "type": "shot_camera",
+      "desc": "北冥 10s 镜头 B 特写机位微调",
+      "totalFrames": 240,
+      "frames": {
+        "full": 48,
+        "overlayOnly": 0,
+        "reused": 192
+      },
+      "shots": {
+        "total": 3,
+        "fullRebuild": 1,
+        "overlayOnly": 0,
+        "reused": 2
+      },
+      "correctness": {
+        "groupCSilentDirtyHits": 0,
+        "legacyUnsafeSilentDirtyHits": 0,
+        "bitExact": true
+      },
+      "timing": {
+        "analysisMs": {
+          "median": 1.9214,
+          "p95": 2.0815,
+          "ci95": {
+            "mean": 1.98,
+            "lo": 1.8722,
+            "hi": 2.0879
+          }
+        },
+        "overlayFirstReviewMs": null
+      },
+      "gpuSec": {
+        "A": 17.72,
+        "B": 15.97,
+        "C": 3.3959
+      },
+      "costUsd": {
+        "A": 0.010632,
+        "B": 0.009582,
+        "C": 0.002038
+      },
+      "speedup": {
+        "C_vs_A": 5.218,
+        "C_vs_B": 4.703
+      }
+    },
+    {
+      "id": "E14",
+      "filmId": "calibration-ring",
+      "filmCategory": "physical-product",
+      "type": "shot_camera",
+      "desc": "校准环 S1 俯角调整",
+      "totalFrames": 168,
+      "frames": {
+        "full": 168,
+        "overlayOnly": 0,
+        "reused": 0
+      },
+      "shots": {
+        "total": 1,
+        "fullRebuild": 1,
+        "overlayOnly": 0,
+        "reused": 0
+      },
+      "correctness": {
+        "groupCSilentDirtyHits": 0,
+        "legacyUnsafeSilentDirtyHits": 0,
+        "bitExact": true
+      },
+      "timing": {
+        "analysisMs": {
+          "median": 0.2899,
+          "p95": 0.3808,
+          "ci95": {
+            "mean": 0.3023,
+            "lo": 0.2461,
+            "hi": 0.3584
+          }
+        },
+        "overlayFirstReviewMs": null
+      },
+      "gpuSec": {
+        "A": 7.0904,
+        "B": 5.3404,
+        "C": 5.3407
+      },
+      "costUsd": {
+        "A": 0.004254,
+        "B": 0.003204,
+        "C": 0.003204
+      },
+      "speedup": {
+        "C_vs_A": 1.328,
+        "C_vs_B": 1
+      }
+    },
+    {
+      "id": "E15",
+      "filmId": "wonderx",
+      "filmCategory": "interactive-keynote",
+      "type": "shot_material",
+      "desc": "WonderX A03 阳极氧化钛金属粗糙度调整",
+      "totalFrames": 7776,
+      "frames": {
+        "full": 864,
+        "overlayOnly": 0,
+        "reused": 6912
+      },
+      "shots": {
+        "total": 10,
+        "fullRebuild": 1,
+        "overlayOnly": 0,
+        "reused": 9
+      },
+      "correctness": {
+        "groupCSilentDirtyHits": 0,
+        "legacyUnsafeSilentDirtyHits": 0,
+        "bitExact": true
+      },
+      "timing": {
+        "analysisMs": {
+          "median": 71.5081,
+          "p95": 74.5303,
+          "ci95": {
+            "mean": 72.5675,
+            "lo": 70.4439,
+            "hi": 74.6912
+          }
+        },
+        "overlayFirstReviewMs": null
+      },
+      "gpuSec": {
+        "A": 355.0304,
+        "B": 353.2804,
+        "C": 39.5471
+      },
+      "costUsd": {
+        "A": 0.213018,
+        "B": 0.211968,
+        "C": 0.023728
+      },
+      "speedup": {
+        "C_vs_A": 8.977,
+        "C_vs_B": 8.933
+      }
+    },
+    {
+      "id": "E16",
+      "filmId": "wonderx",
+      "filmCategory": "interactive-keynote",
+      "type": "shot_material",
+      "desc": "WonderX A04 水晶棱镜折射外观调整",
+      "totalFrames": 7776,
+      "frames": {
+        "full": 720,
+        "overlayOnly": 0,
+        "reused": 7056
+      },
+      "shots": {
+        "total": 10,
+        "fullRebuild": 1,
+        "overlayOnly": 0,
+        "reused": 9
+      },
+      "correctness": {
+        "groupCSilentDirtyHits": 0,
+        "legacyUnsafeSilentDirtyHits": 0,
+        "bitExact": true
+      },
+      "timing": {
+        "analysisMs": {
+          "median": 73.1928,
+          "p95": 74.7612,
+          "ci95": {
+            "mean": 73.1785,
+            "lo": 71.4639,
+            "hi": 74.8931
+          }
+        },
+        "overlayFirstReviewMs": null
+      },
+      "gpuSec": {
+        "A": 355.0304,
+        "B": 353.2804,
+        "C": 33.0112
+      },
+      "costUsd": {
+        "A": 0.213018,
+        "B": 0.211968,
+        "C": 0.019807
+      },
+      "speedup": {
+        "C_vs_A": 10.755,
+        "C_vs_B": 10.702
+      }
+    },
+    {
+      "id": "E17",
+      "filmId": "wonderx-m0",
+      "filmCategory": "product-stage",
+      "type": "shot_material",
+      "desc": "WonderX M0 A03 表面材质高光调整",
+      "totalFrames": 8640,
+      "frames": {
+        "full": 1200,
+        "overlayOnly": 0,
+        "reused": 7440
+      },
+      "shots": {
+        "total": 12,
+        "fullRebuild": 1,
+        "overlayOnly": 0,
+        "reused": 11
+      },
+      "correctness": {
+        "groupCSilentDirtyHits": 0,
+        "legacyUnsafeSilentDirtyHits": 0,
+        "bitExact": true
+      },
+      "timing": {
+        "analysisMs": {
+          "median": 10.9119,
+          "p95": 12.2149,
+          "ci95": {
+            "mean": 11.1892,
+            "lo": 10.468,
+            "hi": 11.9104
+          }
+        },
+        "overlayFirstReviewMs": null
+      },
+      "gpuSec": {
+        "A": 351.056,
+        "B": 349.306,
+        "C": 48.7409
+      },
+      "costUsd": {
+        "A": 0.210634,
+        "B": 0.209584,
+        "C": 0.029245
+      },
+      "speedup": {
+        "C_vs_A": 7.202,
+        "C_vs_B": 7.167
+      }
+    },
+    {
+      "id": "E18",
+      "filmId": "calibration-ring",
+      "filmCategory": "physical-product",
+      "type": "shot_material",
+      "desc": "校准环 S1 暖金阳极材质调整",
+      "totalFrames": 168,
+      "frames": {
+        "full": 168,
+        "overlayOnly": 0,
+        "reused": 0
+      },
+      "shots": {
+        "total": 1,
+        "fullRebuild": 1,
+        "overlayOnly": 0,
+        "reused": 0
+      },
+      "correctness": {
+        "groupCSilentDirtyHits": 0,
+        "legacyUnsafeSilentDirtyHits": 0,
+        "bitExact": true
+      },
+      "timing": {
+        "analysisMs": {
+          "median": 0.2967,
+          "p95": 0.4331,
+          "ci95": {
+            "mean": 0.3162,
+            "lo": 0.2332,
+            "hi": 0.3992
+          }
+        },
+        "overlayFirstReviewMs": null
+      },
+      "gpuSec": {
+        "A": 7.0904,
+        "B": 5.3404,
+        "C": 5.3407
+      },
+      "costUsd": {
+        "A": 0.004254,
+        "B": 0.003204,
+        "C": 0.003204
+      },
+      "speedup": {
+        "C_vs_A": 1.328,
+        "C_vs_B": 1
+      }
+    },
+    {
+      "id": "E19",
+      "filmId": "wonderx",
+      "filmCategory": "interactive-keynote",
+      "type": "global_exposure",
+      "desc": "WonderX 全局曝光 +0.25 EV",
+      "totalFrames": 7776,
+      "frames": {
+        "full": 7776,
+        "overlayOnly": 0,
+        "reused": 0
+      },
+      "shots": {
+        "total": 10,
+        "fullRebuild": 10,
+        "overlayOnly": 0,
+        "reused": 0
+      },
+      "correctness": {
+        "groupCSilentDirtyHits": 0,
+        "legacyUnsafeSilentDirtyHits": 10,
+        "bitExact": true
+      },
+      "timing": {
+        "analysisMs": {
+          "median": 74.2072,
+          "p95": 78.9451,
+          "ci95": {
+            "mean": 74.2048,
+            "lo": 70.591,
+            "hi": 77.8185
+          }
+        },
+        "overlayFirstReviewMs": null
+      },
+      "gpuSec": {
+        "A": 355.0304,
+        "B": 353.2804,
+        "C": 353.3546
+      },
+      "costUsd": {
+        "A": 0.213018,
+        "B": 0.211968,
+        "C": 0.212013
+      },
+      "speedup": {
+        "C_vs_A": 1.005,
+        "C_vs_B": 1
+      }
+    },
+    {
+      "id": "E20",
+      "filmId": "wonderx-m0",
+      "filmCategory": "product-stage",
+      "type": "global_exposure",
+      "desc": "WonderX M0 全局暗场配色调整",
+      "totalFrames": 8640,
+      "frames": {
+        "full": 8640,
+        "overlayOnly": 0,
+        "reused": 0
+      },
+      "shots": {
+        "total": 12,
+        "fullRebuild": 12,
+        "overlayOnly": 0,
+        "reused": 0
+      },
+      "correctness": {
+        "groupCSilentDirtyHits": 0,
+        "legacyUnsafeSilentDirtyHits": 12,
+        "bitExact": true
+      },
+      "timing": {
+        "analysisMs": {
+          "median": 10.8828,
+          "p95": 13.5601,
+          "ci95": {
+            "mean": 11.4348,
+            "lo": 9.9546,
+            "hi": 12.915
+          }
+        },
+        "overlayFirstReviewMs": null
+      },
+      "gpuSec": {
+        "A": 351.056,
+        "B": 349.306,
+        "C": 349.3169
+      },
+      "costUsd": {
+        "A": 0.210634,
+        "B": 0.209584,
+        "C": 0.20959
+      },
+      "speedup": {
+        "C_vs_A": 1.005,
+        "C_vs_B": 1
+      }
+    },
+    {
+      "id": "E21",
+      "filmId": "beiming-10s",
+      "filmCategory": "short-film",
+      "type": "global_exposure",
+      "desc": "北冥 10s 全局曝光微调",
+      "totalFrames": 240,
+      "frames": {
+        "full": 240,
+        "overlayOnly": 0,
+        "reused": 0
+      },
+      "shots": {
+        "total": 3,
+        "fullRebuild": 3,
+        "overlayOnly": 0,
+        "reused": 0
+      },
+      "correctness": {
+        "groupCSilentDirtyHits": 0,
+        "legacyUnsafeSilentDirtyHits": 3,
+        "bitExact": true
+      },
+      "timing": {
+        "analysisMs": {
+          "median": 1.8845,
+          "p95": 2.0533,
+          "ci95": {
+            "mean": 1.9162,
+            "lo": 1.8209,
+            "hi": 2.0116
+          }
+        },
+        "overlayFirstReviewMs": null
+      },
+      "gpuSec": {
+        "A": 17.72,
+        "B": 15.97,
+        "C": 15.9719
+      },
+      "costUsd": {
+        "A": 0.010632,
+        "B": 0.009582,
+        "C": 0.009583
+      },
+      "speedup": {
+        "C_vs_A": 1.109,
+        "C_vs_B": 1
+      }
+    },
+    {
+      "id": "E22",
+      "filmId": "wonderx",
+      "filmCategory": "interactive-keynote",
+      "type": "ripple_12f",
+      "desc": "WonderX 首镜 A01 ripple +12f（10 镜已迁镜头时钟，下游 9 镜复用）",
+      "totalFrames": 7788,
+      "frames": {
+        "full": 732,
+        "overlayOnly": 0,
+        "reused": 7056
+      },
+      "shots": {
+        "total": 10,
+        "fullRebuild": 1,
+        "overlayOnly": 0,
+        "reused": 9
+      },
+      "correctness": {
+        "groupCSilentDirtyHits": 0,
+        "legacyUnsafeSilentDirtyHits": 0,
+        "bitExact": true
+      },
+      "timing": {
+        "analysisMs": {
+          "median": 72.8822,
+          "p95": 75.6824,
+          "ci95": {
+            "mean": 73.1313,
+            "lo": 70.8424,
+            "hi": 75.4201
+          }
+        },
+        "overlayFirstReviewMs": null
+      },
+      "gpuSec": {
+        "A": 355.5752,
+        "B": 353.8252,
+        "C": 33.5557
+      },
+      "costUsd": {
+        "A": 0.213345,
+        "B": 0.212295,
+        "C": 0.020133
+      },
+      "speedup": {
+        "C_vs_A": 10.597,
+        "C_vs_B": 10.544
+      }
+    },
+    {
+      "id": "E23",
+      "filmId": "wonderx-m0",
+      "filmCategory": "product-stage",
+      "type": "ripple_12f",
+      "desc": "WonderX M0 首镜 A01 ripple +12f（update 第 2 位是局部 progress，审计器按 Fail-Closed 当全局时间，全片重渲）",
+      "totalFrames": 8652,
+      "frames": {
+        "full": 8652,
+        "overlayOnly": 0,
+        "reused": 0
+      },
+      "shots": {
+        "total": 12,
+        "fullRebuild": 12,
+        "overlayOnly": 0,
+        "reused": 0
+      },
+      "correctness": {
+        "groupCSilentDirtyHits": 0,
+        "legacyUnsafeSilentDirtyHits": 11,
+        "bitExact": true
+      },
+      "timing": {
+        "analysisMs": {
+          "median": 11.2897,
+          "p95": 12.48,
+          "ci95": {
+            "mean": 11.4475,
+            "lo": 10.6929,
+            "hi": 12.2021
+          }
+        },
+        "overlayFirstReviewMs": null
+      },
+      "gpuSec": {
+        "A": 351.5408,
+        "B": 349.7908,
+        "C": 349.8021
+      },
+      "costUsd": {
+        "A": 0.210924,
+        "B": 0.209874,
+        "C": 0.209881
+      },
+      "speedup": {
+        "C_vs_A": 1.005,
+        "C_vs_B": 1
+      }
+    },
+    {
+      "id": "E24",
+      "filmId": "beiming-10s",
+      "filmCategory": "short-film",
+      "type": "ripple_12f",
+      "desc": "北冥 10s 首镜 A ripple +12f（源码只读且读全局时间，全片重渲）",
+      "totalFrames": 252,
+      "frames": {
+        "full": 252,
+        "overlayOnly": 0,
+        "reused": 0
+      },
+      "shots": {
+        "total": 3,
+        "fullRebuild": 3,
+        "overlayOnly": 0,
+        "reused": 0
+      },
+      "correctness": {
+        "groupCSilentDirtyHits": 0,
+        "legacyUnsafeSilentDirtyHits": 2,
+        "bitExact": true
+      },
+      "timing": {
+        "analysisMs": {
+          "median": 1.9302,
+          "p95": 2.2814,
+          "ci95": {
+            "mean": 2.0032,
+            "lo": 1.8081,
+            "hi": 2.1983
+          }
+        },
+        "overlayFirstReviewMs": null
+      },
+      "gpuSec": {
+        "A": 18.506,
+        "B": 16.756,
+        "C": 16.7579
+      },
+      "costUsd": {
+        "A": 0.011104,
+        "B": 0.010054,
+        "C": 0.010055
+      },
+      "speedup": {
+        "C_vs_A": 1.104,
+        "C_vs_B": 1
+      }
+    },
+    {
+      "id": "E25",
+      "filmId": "wonderx",
+      "filmCategory": "interactive-keynote",
+      "type": "prior_state",
+      "desc": "WonderX A04→A05 连续状态传递与粒子初态变更",
+      "totalFrames": 7776,
+      "frames": {
+        "full": 1584,
+        "overlayOnly": 0,
+        "reused": 6192
+      },
+      "shots": {
+        "total": 10,
+        "fullRebuild": 2,
+        "overlayOnly": 0,
+        "reused": 8
+      },
+      "correctness": {
+        "groupCSilentDirtyHits": 0,
+        "legacyUnsafeSilentDirtyHits": 1,
+        "bitExact": true
+      },
+      "timing": {
+        "analysisMs": {
+          "median": 71.6054,
+          "p95": 74.5995,
+          "ci95": {
+            "mean": 72.5583,
+            "lo": 70.7106,
+            "hi": 74.4059
+          }
+        },
+        "overlayFirstReviewMs": null
+      },
+      "gpuSec": {
+        "A": 355.0304,
+        "B": 353.2804,
+        "C": 72.2352
+      },
+      "costUsd": {
+        "A": 0.213018,
+        "B": 0.211968,
+        "C": 0.043341
+      },
+      "speedup": {
+        "C_vs_A": 4.915,
+        "C_vs_B": 4.891
+      }
+    },
+    {
+      "id": "E26",
+      "filmId": "beiming-10s",
+      "filmCategory": "short-film",
+      "type": "prior_state",
+      "desc": "北冥 10s 镜头 B→C 连续状态变更（sequential）",
+      "totalFrames": 240,
+      "frames": {
+        "full": 168,
+        "overlayOnly": 0,
+        "reused": 72
+      },
+      "shots": {
+        "total": 3,
+        "fullRebuild": 2,
+        "overlayOnly": 0,
+        "reused": 1
+      },
+      "correctness": {
+        "groupCSilentDirtyHits": 0,
+        "legacyUnsafeSilentDirtyHits": 1,
+        "bitExact": true
+      },
+      "timing": {
+        "analysisMs": {
+          "median": 1.9743,
+          "p95": 2.1541,
+          "ci95": {
+            "mean": 2.0118,
+            "lo": 1.9112,
+            "hi": 2.1125
+          }
+        },
+        "overlayFirstReviewMs": null
+      },
+      "gpuSec": {
+        "A": 17.72,
+        "B": 15.97,
+        "C": 11.256
+      },
+      "costUsd": {
+        "A": 0.010632,
+        "B": 0.009582,
+        "C": 0.006754
+      },
+      "speedup": {
+        "C_vs_A": 1.574,
+        "C_vs_B": 1.419
+      }
+    },
+    {
+      "id": "E27",
+      "filmId": "wonderx",
+      "filmCategory": "interactive-keynote",
+      "type": "shared_asset",
+      "desc": "WonderX 共享核心模型 model:compute-core@v1 更新",
+      "totalFrames": 7776,
+      "frames": {
+        "full": 7776,
+        "overlayOnly": 0,
+        "reused": 0
+      },
+      "shots": {
+        "total": 10,
+        "fullRebuild": 10,
+        "overlayOnly": 0,
+        "reused": 0
+      },
+      "correctness": {
+        "groupCSilentDirtyHits": 0,
+        "legacyUnsafeSilentDirtyHits": 10,
+        "bitExact": true
+      },
+      "timing": {
+        "analysisMs": {
+          "median": 73.9846,
+          "p95": 74.0778,
+          "ci95": {
+            "mean": 72.9366,
+            "lo": 71.0636,
+            "hi": 74.8096
+          }
+        },
+        "overlayFirstReviewMs": null
+      },
+      "gpuSec": {
+        "A": 355.0304,
+        "B": 353.2804,
+        "C": 353.3544
+      },
+      "costUsd": {
+        "A": 0.213018,
+        "B": 0.211968,
+        "C": 0.212013
+      },
+      "speedup": {
+        "C_vs_A": 1.005,
+        "C_vs_B": 1
+      }
+    },
+    {
+      "id": "E28",
+      "filmId": "beiming-10s",
+      "filmCategory": "short-film",
+      "type": "shared_asset",
+      "desc": "北冥 10s 共享鲲模型 model:kun@v1 更新",
+      "totalFrames": 240,
+      "frames": {
+        "full": 240,
+        "overlayOnly": 0,
+        "reused": 0
+      },
+      "shots": {
+        "total": 3,
+        "fullRebuild": 3,
+        "overlayOnly": 0,
+        "reused": 0
+      },
+      "correctness": {
+        "groupCSilentDirtyHits": 0,
+        "legacyUnsafeSilentDirtyHits": 3,
+        "bitExact": true
+      },
+      "timing": {
+        "analysisMs": {
+          "median": 1.9143,
+          "p95": 2.0708,
+          "ci95": {
+            "mean": 1.9467,
+            "lo": 1.8599,
+            "hi": 2.0335
+          }
+        },
+        "overlayFirstReviewMs": null
+      },
+      "gpuSec": {
+        "A": 17.72,
+        "B": 15.97,
+        "C": 15.9719
+      },
+      "costUsd": {
+        "A": 0.010632,
+        "B": 0.009582,
+        "C": 0.009583
+      },
+      "speedup": {
+        "C_vs_A": 1.109,
+        "C_vs_B": 1
+      }
+    },
+    {
+      "id": "E29",
+      "filmId": "wonderx-m0",
+      "filmCategory": "product-stage",
+      "type": "audio_beat",
+      "desc": "WonderX M0 音频包络与节拍轨更新",
+      "totalFrames": 8640,
+      "frames": {
+        "full": 8640,
+        "overlayOnly": 0,
+        "reused": 0
+      },
+      "shots": {
+        "total": 12,
+        "fullRebuild": 12,
+        "overlayOnly": 0,
+        "reused": 0
+      },
+      "correctness": {
+        "groupCSilentDirtyHits": 0,
+        "legacyUnsafeSilentDirtyHits": 12,
+        "bitExact": true
+      },
+      "timing": {
+        "analysisMs": {
+          "median": 11.1189,
+          "p95": 13.3527,
+          "ci95": {
+            "mean": 11.5456,
+            "lo": 10.2803,
+            "hi": 12.8109
+          }
+        },
+        "overlayFirstReviewMs": null
+      },
+      "gpuSec": {
+        "A": 351.056,
+        "B": 349.306,
+        "C": 349.3171
+      },
+      "costUsd": {
+        "A": 0.210634,
+        "B": 0.209584,
+        "C": 0.20959
+      },
+      "speedup": {
+        "C_vs_A": 1.005,
+        "C_vs_B": 1
+      }
+    },
+    {
+      "id": "E30",
+      "filmId": "calibration-ring",
+      "filmCategory": "physical-product",
+      "type": "audio_beat",
+      "desc": "校准环音频节拍 cue 包络更新",
+      "totalFrames": 168,
+      "frames": {
+        "full": 168,
+        "overlayOnly": 0,
+        "reused": 0
+      },
+      "shots": {
+        "total": 1,
+        "fullRebuild": 1,
+        "overlayOnly": 0,
+        "reused": 0
+      },
+      "correctness": {
+        "groupCSilentDirtyHits": 0,
+        "legacyUnsafeSilentDirtyHits": 1,
+        "bitExact": true
+      },
+      "timing": {
+        "analysisMs": {
+          "median": 0.2859,
+          "p95": 0.3755,
+          "ci95": {
+            "mean": 0.3051,
+            "lo": 0.2558,
+            "hi": 0.3545
+          }
+        },
+        "overlayFirstReviewMs": null
+      },
+      "gpuSec": {
+        "A": 7.0904,
+        "B": 5.3404,
+        "C": 5.3407
+      },
+      "costUsd": {
+        "A": 0.004254,
+        "B": 0.003204,
+        "C": 0.003204
+      },
+      "speedup": {
+        "C_vs_A": 1.328,
+        "C_vs_B": 1
+      }
+    }
+  ]
+}

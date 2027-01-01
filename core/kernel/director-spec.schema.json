@@ -305,6 +305,28 @@
         "depth_of_field_target": { "type": "string", "minLength": 1, "maxLength": 120 },
         "camera_rig": { "type": "string", "enum": ["dolly", "handheld", "crane", "static", "orbit"] },
         "camera_move": { "type": "string", "enum": ["static", "pan", "tilt", "dolly", "track", "crane", "orbit", "handheld", "zoom"] },
+        "camera_move_id": {
+          "type": "string",
+          "enum": [
+            "CM01_STEADICAM_FOLLOW", "CM02_LAOWA_PROBE", "CM03_WORMS_EYE_SKIM", "CM04_SMALL_TO_GRAND",
+            "CM05_CRANE_DESCENT", "CM06_LUXURY_ORBIT_180", "CM07_WHIP_WIPE_OCCLUSION", "CM08_RACK_FOCUS_MACRO",
+            "CM09_AERIAL_ORBIT_60", "CM10_FPV_THROUGH_FLY", "CM11_DOLLY_ZOOM_VERTIGO", "CM12_OTS_CONVERSATION",
+            "CM13_SUBJECTIVE_POV", "CM14_LOCKED_TIMELAPSE", "CM15_HIGH_SPEED_SLOMO", "CM16_TOP_DOWN_GODVIEW",
+            "T01_BOLT_SNAP_STOP", "T02_PERIPROBE_SLIT", "T03_KINETIC_MATCH", "T04_SPEED_RAMP",
+            "T05_ZOOM_THROUGH", "T06_BLUEPRINT_CUTAWAY", "T07_MULTI_SKU_STACK", "T08_POV_HANDS_IN",
+            "T09_RIGID_SNORRICAM", "T10_FPV_UNDERPASS", "T11_WHIP_OCCLUSION_V2", "T12_SPLASH_POWDER_RIG",
+            "T13_SPLIT_SCREEN_PROOF", "T14_CONTROLLED_MORPH", "T15_LIGHT_TRAIL_STREAK", "T16_HYBRID_AI_WORLD"
+          ]
+        },
+        "anti_glitch_profile": {
+          "type": "string",
+          "enum": ["cleanroom_robotics", "macro_still", "living_bloom", "human_expert", "outdoor_nature", "architecture_wide"]
+        },
+        "is_still_macro": { "type": "boolean" },
+        "cut_style": {
+          "type": "string",
+          "enum": ["hard_beat", "blitz_cut", "match_cut", "peak_fog_cut", "pov_cut", "j_cut", "silent_boom", "breath_dip"]
+        },
         "framing": { "type": "string", "enum": ["ecu", "cu", "mcu", "ms", "mls", "ls", "els", "ots", "pov", "two_shot"] },
         "shutter_angle_deg": { "type": "number", "minimum": 0, "maximum": 360 }
       }

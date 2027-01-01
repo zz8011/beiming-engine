@@ -45,6 +45,7 @@
 | `route` / `backend` | 注册表 id：`a`（`three` / `webgpu`）、`b`（`native`）、`c`（`canvas` / `svg` / `dom` / `three` / `webgl` / `webgpu`）、`d`（`pathtrace`）。别名 beiming、r3d、a-webgl、d-pathtrace、pathtrace… 能读，但提示改成规范值 |
 | `output` | `profile` 必填，宽、高、帧率必须等于档位；`frameCount` 是时长的唯一来源。新作品默认 `web-1080p24`；`beiming-1040p24` 只给《北冥》样片 |
 | `shots` | 半开区间 `[in, out)`，首尾相接，正好覆盖 `[0, frameCount)`；切点要落在本镜各轨道一拍 n 的公倍数帧（`tracks[].step`、`actorClockOrigin`），否则提示 `cut-off-step`。作品必填；模版可以不写（`new-film` 生成作品时补整片一个镜头 `S1`，`check --template` 按同一口径读） |
+| `dependencies` / `seed` / `globalParams` | 增量缓存的输入（[第 2 节](#2-时间)）：镜头的 `dependencies` 七项（`clock`、`priorState`、`sharedAssets`、`randomStream`、`audio`、`globalParams`、`overlayIsolated`），写错类型、`priorState` 引用不存在的镜头判错（`shot-dependencies-invalid`）；镜头的 `overlay` / `subtitles` / `prices` 是叠加层内容（声明 `overlayIsolated: true` 后只改它们只重做叠加层）；镜头与片级的 `seed` 必须是整数；片级 `globalParams` 是对象。不写这些字段也能出片，只是改稿时按保守口径重渲 |
 | `events` | `frame` 是结果帧（看见或听见的那一帧），必须落在 `shot` 里；`end` 不含；写了 `beat` 就必须与 `frame` 同源（第 b 拍所在帧取 floor）；声音写 `audio`（声音表的 cue id：英文字母、数字和 `. _ : -`，如 `bell.glass`；中文说明写进 `visual` / `desc`）。`sync` 与机器 QA 同口径：不写 = 起音对结果帧的硬门，`lip` 口型类可晚 2 帧，`soft` 缓起类超出只记注意，`none` 不查（铺底、渐入） |
 | `qa` | 机器 QA 段（`tools/qa` 读它，[QA-GATE.md](../../docs/quality/QA-GATE.md)）：`intentional` 是刻意的静帧、黑场、闪白（`{ kind, from, to, reason }`，半开区间、写理由；是设计声明，不是豁免）；`safeArea` / `texts` / `visual` / `sync` / `plates` / `projection` 按键覆盖档位阈值（键名必须是档位里有的）；`clearColor`；`waivers` 是用户批准的 QA 豁免（`approvedBy`、`quote`、`source` 必填，不能是 agent）。改切点时 `intentional` 与豁免帧段跟着镜头走；`intentional[].shot` 写了就必须落在那一镜里（`qa-intentional-outside-shot`），跨切点的不写 `shot` |
 | `timeline` | 节拍三种写法只能用一种：`sections`（按 BPM 分段，`start` 为整数帧）、`beats`（逐拍帧表）、`bars`（小节数组，每小节逐拍帧数）。`drive: "beat"` 时必填（C 路线写 `tempo`） |
@@ -73,7 +74,9 @@
   - `roll`：只挪本镜与下一镜之间的切点，总帧数不变。
   - 贴着切点的事件跟着切点走：本镜里 `end` 等于旧出点的（整镜铺底）改到新出点；roll 时下一镜落在旧切点上的事件与从切点起算的角色时钟改到新切点。会让事件落到镜头外的改动一律拒绝（exit 4），不替你删改。
   - 刻意画面与豁免帧段（`qa`）同一规则：roll 时新旧切点之间那几帧换了镜头，贴着切点的区间那一端跟着切点走；整段让给另一镜的、不贴切点却碰到这几帧的一律拒绝（不让「S2 的刻意黑场」静默落进 S1）；跨过新旧两个切点的不动。
-- 签名：`timingSignature`（切点）、`eventsSignature`（事件）给闸门判断「认可之后改没改」；`shotSignature(film, id)` 与镜头在片中的位置无关（只平移不改内容的镜头不重渲），给镜头级缓存键。
+- 签名：`timingSignature`（切点）、`eventsSignature`（事件）给闸门判断「认可之后改没改」；`shotSignature(film, id, context)` 是镜头的依赖感知签名，给镜头级缓存键，默认保守（Fail-Closed）：镜头在片中的位置、全局事件帧、前序镜头的摘要都算进去，只有 `dependencies.clock: "local"` 的镜头才与位置无关（只平移不改内容的镜头不重渲）。
+- 镜头时钟：镜头写 `clockOriginFrame`（非负整数帧）声明固定的时钟原点，页面经 `pageTiming(json).at(t).clockT` 取镜头时钟秒 =（镜头内帧 + 原点）/ fps，只交给场景的 `update`。配合 `dependencies.clock: "local"` 与源码审计（`proveShotLocalClock`）：`update` 读了时钟形参的镜头，只有声明了原点、且整份源码证明页面传的是 `clockT` 才算局部时钟。`retime` 的 ripple 不动原点，所以前面的镜头改长度、增删镜头，本镜的画面与缓存键都不变。
+- 增量缓存（`engine/production/incremental.js`）：`resolveShotDependencies`（镜头的有效依赖）、`shotLayerSignatures`（画面层 / 叠加层 / 合并三个 SHA-256）、`filmIncrementalDigest`（整片摘要，`engine/render/build.mjs` 的 `pageTrees` 把它并进缓存键）、`planIncrementalInvalidation(before, after)`（改稿前后的失效计划：整镜重渲 / 只重做叠加层 / 复用）。没声明依赖的镜头一律按「依赖全局」算：宁可重算，不静默复用脏缓存。顺序镜头链只带前序的定长摘要，镜头再多签名也不会翻倍膨胀。
 - 节拍：`beatGrid(timeline, { fps, frameCount })` 把三种写法统一成拍点帧表；`frameOfBeat`、`beatAt`、`beatOf`、`offGrid`（不落整帧的拍点）。与 `engine/core/tempo.js` 同一公式：页面读 film.json 的 `timeline.sections` 时用 `createTempoFromFrames`，事件帧用 `tempo.frame(段, 小节, 拍, 拍内分数)`。
 
 ## 3. 交付档位与 QA 期望值

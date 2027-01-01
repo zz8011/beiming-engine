@@ -19,9 +19,8 @@
 //   retimeShot(film, id, { out | length }, { mode: 'ripple' | 'roll' })
 //                                             改一个镜头的出点：ripple 后续镜头、事件、刻意画面（qa.intentional）、豁免帧段、海报帧、角色起点整体顺延，总帧数随之变；
 //                                             roll 只挪本镜与下一镜之间的切点，总帧数不变。返回新对象，不改入参
-//   timingSignature / eventsSignature / shotSignature(film, id)
-//                                             稳定的 JSON 文本：前两个给闸门判断"认可之后切点 / 事件改没改"，
-//                                             shotSignature 与镜头在片中的位置无关（只含长度、本镜字段、局部帧事件），给镜头级缓存键
+//   timingSignature / eventsSignature    稳定的 JSON 文本：给闸门判断"认可之后切点 / 事件改没改"
+//                                         镜头依赖感知签名（shotSignature / shotLayerSignatures 等）在 Node 侧 incremental.js，不进浏览器模块图
 // 节拍（与 engine/core/tempo.js 同一公式，存储一律用帧）
 //   beatGrid(timeline, { fps, frameCount })   三种写法统一成拍点帧表：
 //                                               { sections: [{ id, start, bpm, meter }] }  按 BPM 分段（start 为整数帧）
@@ -117,7 +116,7 @@ export function timingOf(json) {
     const o = json.output ?? {};
     assertFps(o.fps);
     if (!posInt(o.frameCount)) throw new TimelineError('framecount-invalid', `output.frameCount 必须是正整数，收到 ${JSON.stringify(o.frameCount)}`);
-    const shots = Array.isArray(json.shots) ? json.shots.map(s => ({ id: s.id, in: s.in, out: s.out })) : [];
+    const shots = Array.isArray(json.shots) ? json.shots.map(s => ({ id: s.id, in: s.in, out: s.out, ...(Number.isSafeInteger(s.clockOriginFrame) && s.clockOriginFrame >= 0 ? { clockOriginFrame: s.clockOriginFrame } : {}) })) : [];
     return { version: 2, fps: o.fps, frameCount: o.frameCount, seconds: o.frameCount / o.fps, width: o.width, height: o.height, shots };
   }
   assertFps(json.fps);
@@ -229,6 +228,7 @@ export function stageShots(film, byId) {
  *   const { shot, local } = timing.at(t);            // t 所在的镜头与镜头内秒数（帧取 floor：画面先到）
  *   const T = timing.event('title.bei').t;           // 事件的结果帧换成秒
  * 镜头与事件都从 film.json 来：改一个镜头的 out（film.js retime），页面的切点与事件时刻跟着变，不改页面代码。
+ * at(t) 另带 clockT（镜头时钟秒）= (镜头内帧 + clockOriginFrame) / fps：原点固定在镜头上、与它在片中的位置无关，前面的镜头改长度、增删镜头都不动它；没声明原点时等于 in，clockT 与 t 逐位相等。页面只准把它交给场景的 update（由 Node 侧时钟证明器核验）。
  * @returns {{ version, fps, frameCount, DUR, width, height, shots: Array<{id, in, out, t0, t1, dur}>, events: Array<{id, frame, t, shot, end?, t1?, audio?, visual?, sync?}>,
  *             at(t: number), frameOf(t: number), shot(id: string), event(id: string) }}
  */
@@ -253,7 +253,7 @@ export function pageTiming(json) {
     at(t) {
       if (!Number.isFinite(t)) throw new TimelineError('seconds-invalid', `秒数必须是有限数字，收到 ${JSON.stringify(t)}`);
       const frame = frameOf(t), s = shotAt(film, frame);
-      return { shot: s.id, index: s.index, local: t - s.in / fps, localFrame: frame - s.in, frame };
+      return { shot: s.id, index: s.index, local: t - s.in / fps, localFrame: frame - s.in, frame, clockT: (frame - s.in + (s.clockOriginFrame ?? s.in)) / fps };
     },
     shot(id) {
       const s = byId.get(id);
@@ -314,7 +314,7 @@ export function retimeShot(film, shotId, change = {}, { mode = 'ripple' } = {}) 
   if (!Number.isInteger(newOut) || newOut <= shot.in) throw new TimelineError('retime-args', `新的出点必须是大于入点 ${shot.in} 的整数帧，收到 ${JSON.stringify(newOut)}`);
   const delta = newOut - oldOut;
   const next = clone(film);
-  const result = { film: next, delta, mode, frameCount: { from: film.output.frameCount, to: film.output.frameCount }, moved: { shots: [], events: [], ranges: [], origins: [] } };
+  const result = { film: next, delta, mode, frameCount: { from: film.output.frameCount, to: film.output.frameCount }, moved: { shots: [], events: [], ranges: [], origins: [], clockOrigins: [] } };
   if (delta === 0) return result;
 
   const events = Array.isArray(next.events) ? next.events : [];
@@ -368,6 +368,8 @@ export function retimeShot(film, shotId, change = {}, { mode = 'ripple' } = {}) 
         if (f === oldOut) { after.actorClockOrigin[track] = newOut; result.moved.origins.push({ shot: after.id, track, from: f, to: newOut }); }
       }
     }
+    // 下一镜的时钟原点正是旧切点的，同样跟着切点走；ripple 时下游镜头的原点一律不动（画面不随位置滑动）
+    if (after.clockOriginFrame === oldOut) { after.clockOriginFrame = newOut; result.moved.clockOrigins.push({ shot: after.id, from: oldOut, to: newOut }); }
     next.shots[i].out = newOut;
     after.in = newOut;
     result.moved.shots.push({ id: shot.id, out: [oldOut, newOut] }, { id: after.id, in: [oldOut, newOut] });
@@ -449,21 +451,6 @@ export function timingSignature(film) {
 export function eventsSignature(film) {
   const ev = [...(film?.events ?? [])].sort((a, b) => String(a.id).localeCompare(String(b.id)));
   return stableStringify(ev.map(e => [e.id, e.frame, e.shot, e.end ?? null, e.audio ?? null, e.beat ?? null]));
-}
-
-/** 与镜头位置无关的签名：只平移不改内容的镜头签名不变（ripple 前面的镜头不会让它重渲）。 */
-export function shotSignature(film, shotId) {
-  requireShots(film);
-  const i = shotIndex(film, shotId);
-  if (i < 0) throw new TimelineError('shot-unknown', `没有镜头 ${shotId}`);
-  const s = film.shots[i], o = film.output;
-  const { in: _in, out: _out, actorClockOrigin, ...fields } = s;
-  const origins = isObj(actorClockOrigin) ? Object.fromEntries(Object.entries(actorClockOrigin).map(([k, f]) => [k, f - s.in])) : undefined;
-  const events = (film.events ?? []).filter(e => e.shot === s.id).map(e => ({ ...e, frame: e.frame - s.in, end: e.end === undefined ? undefined : e.end - s.in }))
-    .sort((a, b) => a.frame - b.frame || String(a.id).localeCompare(String(b.id)));
-  const ranges = qaRanges(film).map(r => [r.label.replace(/\[\d+\].*$/, ''), ...r.get()]).filter(([, a, b]) => a < s.out && b > s.in)
-    .map(([list, a, b]) => [list, Math.max(a, s.in) - s.in, Math.min(b, s.out) - s.in]).sort((x, y) => x[1] - y[1] || x[2] - y[2] || x[0].localeCompare(y[0]));
-  return stableStringify({ fps: o.fps, width: o.width, height: o.height, length: s.out - s.in, shot: fields, originsLocal: origins, events, ranges });
 }
 
 // ───────────────────────── 节拍 ─────────────────────────

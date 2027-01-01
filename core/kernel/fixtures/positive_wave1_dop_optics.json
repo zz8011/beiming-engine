@@ -1,0 +1,76 @@
+{
+  "$schema": "https://beiming.engine/schemas/director-spec.v2.schema.json",
+  "schema_version": "beiming.directorspec.v2",
+  "film_id": "wave1-dop-optics-golden",
+  "spec_revision": 1,
+  "project_title": "Wave 1 DOP Optics Golden Fixture",
+  "aspect_ratio": "16:9",
+  "resolution": [1920, 1080],
+  "fps": 24,
+  "frame_count": 144,
+  "total_duration_sec": 6,
+  "story_digest_sha256": "5f60890d56c8e0f10d3d2f81b3e7f3a6d4822e5877b5f3d1c2f7b1a9e04d7c22",
+  "shots": [
+    {
+      "shot_id": "S001",
+      "scene_number": 1,
+      "beat_id": "B001",
+      "beat_title": "Wide Architectural Establish",
+      "duration_sec": 2,
+      "in_frame": 0,
+      "out_frame": 48,
+      "duration_frames": 48,
+      "render_tier": "webgpu_final",
+      "optics": {
+        "focal_length_mm": 14,
+        "aperture_f": 5.6,
+        "camera_rig": "crane",
+        "camera_move": "crane",
+        "camera_move_id": "CM05_CRANE_DESCENT",
+        "anti_glitch_profile": "architecture_wide",
+        "is_still_macro": false,
+        "cut_style": "hard_beat",
+        "framing": "els",
+        "shutter_angle_deg": 180
+      }
+    },
+    {
+      "shot_id": "S002",
+      "scene_number": 1,
+      "beat_id": "B002",
+      "beat_title": "Macro Ceramic Surface Study",
+      "duration_sec": 2,
+      "in_frame": 48,
+      "out_frame": 96,
+      "duration_frames": 48,
+      "render_tier": "cycles_final",
+      "optics": {
+        "focal_length_mm": 100,
+        "aperture_f": 2.8,
+        "camera_move_id": "CM08_RACK_FOCUS_MACRO",
+        "anti_glitch_profile": "macro_still",
+        "is_still_macro": true,
+        "cut_style": "match_cut",
+        "framing": "ecu"
+      }
+    },
+    {
+      "shot_id": "S003",
+      "scene_number": 2,
+      "beat_id": "B003",
+      "beat_title": "Precision Robotics Sweep",
+      "duration_sec": 2,
+      "in_frame": 96,
+      "out_frame": 144,
+      "duration_frames": 48,
+      "render_tier": "proxy_l1_animatic",
+      "optics": {
+        "focal_length_mm": 200,
+        "camera_move_id": "T01_BOLT_SNAP_STOP",
+        "anti_glitch_profile": "cleanroom_robotics",
+        "cut_style": "silent_boom",
+        "framing": "mcu"
+      }
+    }
+  ]
+}
