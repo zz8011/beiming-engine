@@ -202,6 +202,8 @@ function pickContrastFrames(textsPath) {
 
 // 自写的着色代码有语法错时，渲染程序把它们全部去掉、照样画、照样应答成功，只在错误输出里说这一句
 const DROPPED = /functions do not compile, so it is drawn without them: (?:.*?\berror: )?(?:chars [\d.]+: )?(.+?)(?:, expected .*)?$/;
+const STDERR_SETTLE_MS = 30;
+const DROPPED_DRAIN_MS = 60;
 
 /** 一帧里算太久怎么办：渲染时的报错和 film check 的提醒说同一句 */
 export const FRAME_TIME = '每帧只给 50 毫秒，它跑场景代码又常比 film check 量到的慢几倍。逐点算的大网格先在外面算好，存成带骨骼动画的 GLB，渲染时只播放；不随时间变的放到开头算一次';
@@ -222,7 +224,7 @@ export function pathtraceReason(text) {
 // 渲染程序的报错里取真正的那一行：着色代码编译错误取 parsing / validation error 那几行，脚本错误去掉调用栈。
 // 崩掉时最后一行永远是「run with RUST_BACKTRACE=1」，原因在前面
 function rawReason(text) {
-  const lines = String(text || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  const lines = String(text || '').split(/\r\n?|\n/).map(l => l.trim()).filter(Boolean);
   const syntax = lines.map(l => DROPPED.exec(l)?.[1]).find(Boolean);
   const shader = syntax ? `自写的着色代码有语法错：${syntax}` : lines.find(l => /(parsing|validation) error:/i.test(l) && !/^wgpu error/i.test(l));
   if (shader) {
@@ -267,8 +269,41 @@ async function runServeJobs(ctx, rt, presetsDir, jobs, label, { usageFile = null
   const meterIds = meteredIds ? new Set(meteredIds) : new Set(jobs.map(j => j.id));
   const seenMeterIds = new Set();
   const results = new Map();
+  const pendingReplies = new Map();
   let adapter = null, traceMs = 0, completedGpuMs = 0, completedFrames = 0;
   let readySeen = false, timingInvalid = false, overflowed = false, frozen = false, finalized = false, firstJobError = null, dropped = null;
+  let droppedTimer = null, droppedStopFn = null, droppedCaretSeen = false;
+  const clearDroppedTimer = () => { if (droppedTimer !== null) { clearTimeout(droppedTimer); droppedTimer = null; } };
+  const clearPendingReplies = () => {
+    for (const e of pendingReplies.values()) { if (e.timer !== null) clearTimeout(e.timer); if (e.imm !== null) clearImmediate(e.imm); }
+    pendingReplies.clear();
+  };
+  const commitReply = msg => {
+    if (dropped) return;
+    results.set(msg.id, msg);
+    if (msg.ok) onFrame?.(msg.id);
+    readySeen = true;
+    if (meterIds.has(msg.id) && !seenMeterIds.has(msg.id)) {
+      seenMeterIds.add(msg.id);
+      const ms = pathtraceFrameMs(msg);
+      if (ms === null) timingInvalid = true;
+      else {
+        const nextMs = completedGpuMs + ms, nextFrames = completedFrames + 1;
+        if (!Number.isFinite(nextMs) || !Number.isSafeInteger(nextFrames)) overflowed = true;
+        else { completedGpuMs = nextMs; completedFrames = nextFrames; traceMs += Number(msg.stats?.timings_ms?.trace_ms || 0); }
+      }
+    }
+  };
+  const flushPendingReplies = () => {
+    const entries = [...pendingReplies.values()];
+    clearPendingReplies();
+    for (const e of entries) commitReply(e.msg);
+  };
+  const settleReplies = () => {
+    clearDroppedTimer();
+    if (!dropped) flushPendingReplies();
+    else clearPendingReplies();
+  };
   const writeUsage = usage => {
     if (!usageFile) return;
     try { writeUsageFile(usageFile, { schemaVersion: 1, command: 'pathtrace serve', usage }); } catch { /* 写不了按不完整处理 */ }
@@ -299,7 +334,7 @@ async function runServeJobs(ctx, rt, presetsDir, jobs, label, { usageFile = null
   const finalize = exited => {
     if (finalized) return;
     freeze();
-    if (!exited) return;   // 子进程未确认退出：留 final:false 快照，由 session 标 exit-unconfirmed
+    if (!exited) { writeUsage(buildUsage(false)); return; }   // 子进程未确认退出：留 final:false 快照，由 session 标 exit-unconfirmed
     finalized = true;
     writeUsage(buildUsage(true));
   };
@@ -307,16 +342,22 @@ async function runServeJobs(ctx, rt, presetsDir, jobs, label, { usageFile = null
     writeUsage({ gpuSeconds: 0, renderedFrames: 0, final: false });
     addUsageRecord(ctx, usageFile);
   }
-  // 去掉自写着色代码照样画出来的图是错的：当场停，一张也不收
+  // 去掉自写着色代码照样画出来的图是错的：当场停，一张也不收。
+  // 因渲染器 stderr 无任务号，30ms 窗口内优先保证同批着色器编译错早到/晚到/IOCP 乱序归因到最早尚未最终入账的任务
   const onStderrLine = (line, stopNow) => {
     if (!dropped) {
       if (!DROPPED.test(line)) return;
+      clearPendingReplies();
       dropped = { job: jobs.find(j => !results.has(j.id)) ?? jobs.at(-1), lines: [] };
       onDropped?.();
+      droppedStopFn = stopNow ?? null;
+      droppedTimer = setTimeout(() => { droppedTimer = null; droppedStopFn?.(); }, DROPPED_DRAIN_MS);
+      droppedTimer.unref?.();
     }
     dropped.lines.push(line);
     freeze();
-    if (/^\s*\d+\s*\|/.test(line)) stopNow?.();   // 写着源码的那一行到了再停，报错里要用
+    if (/^\s*\d+\s*[│|]/.test(line)) droppedCaretSeen = true;
+    if (droppedCaretSeen && line.includes('^') && !line.includes('╰')) { clearDroppedTimer(); stopNow?.(); }   // 等 ^ 指示行收齐再停，源码片段才不被截断
   };
   const onStdoutLine = (raw, stopNow) => {
     const line = String(raw || '').trim();
@@ -325,33 +366,30 @@ async function runServeJobs(ctx, rt, presetsDir, jobs, label, { usageFile = null
     try { msg = JSON.parse(line); } catch { return; }
     if (msg.ready && msg.adapter) adapter = msg.adapter;
     if (msg.ready && !frozen && !readySeen) readySeen = true;
-    if (msg.id === undefined) return;
-    results.set(msg.id, msg);
-    if (dropped) stopNow?.();
-    if (frozen) return;   // 停止/失败后清理期间晚到的应答一律不记，那几帧也不进缓存：下次重渲，用量才对得上
-    if (msg.ok) setImmediate(() => { if (!dropped) onFrame?.(msg.id); });   // 渲染程序写完图才应答；晚一步收，等同一时刻的错误输出先读到
+    if (msg.id === undefined || dropped || frozen) return;   // 停止/失败后清理期间晚到的应答一律不记，那几帧也不进缓存：下次重渲，用量才对得上
     if (msg.ok === false) {
+      flushPendingReplies();
+      results.set(msg.id, msg);
       firstJobError ??= { msg, line };
       freeze();
       stopNow?.();
       return;
     }
-    readySeen = true;
-    if (meterIds.has(msg.id) && !seenMeterIds.has(msg.id)) {
-      seenMeterIds.add(msg.id);
-      const ms = pathtraceFrameMs(msg);
-      if (ms === null) timingInvalid = true;
-      else {
-        const nextMs = completedGpuMs + ms;
-        const nextFrames = completedFrames + 1;
-        if (!Number.isFinite(nextMs) || !Number.isSafeInteger(nextFrames)) overflowed = true;
-        else {
-          completedGpuMs = nextMs;
-          completedFrames = nextFrames;
-          traceMs += Number(msg.stats?.timings_ms?.trace_ms || 0);
-        }
-      }
+    // Windows IOCP 下 stdout 与 stderr 分属两条独立管道，同一帧的错误输出可能晚几个 tick 才读到：
+    // 先在 settle 窗口内暂存应答再入账，避免把当前出错帧提前标为已完成而错归因到下一帧
+    if (pendingReplies.has(msg.id)) {
+      const prev = pendingReplies.get(msg.id);
+      if (prev.timer !== null) clearTimeout(prev.timer);
+      if (prev.imm !== null) clearImmediate(prev.imm);
     }
+    const entry = { msg, timer: null, imm: null };
+    pendingReplies.set(msg.id, entry);
+    entry.timer = setTimeout(() => {
+      entry.timer = null;
+      if (dropped) { pendingReplies.delete(msg.id); return; }
+      entry.imm = setImmediate(() => { entry.imm = null; pendingReplies.delete(msg.id); commitReply(msg); });
+    }, STDERR_SETTLE_MS);
+    entry.timer.unref?.();
   };
 
   // 任务号对到帧号；崩掉时没有应答，出事的是第一个还没应答的任务
@@ -371,15 +409,20 @@ async function runServeJobs(ctx, rt, presetsDir, jobs, label, { usageFile = null
       ...(ctx.signal ? { signal: ctx.signal } : {}),
       onStdoutLine, onStderrLine,
       onStop: () => freeze(),
-      onStopped: res => { finalize(Boolean(res?.exited)); onStopped?.(); },
+      onStopped: res => { settleReplies(); finalize(Boolean(res?.exited)); onStopped?.(); },
     });
+    settleReplies();
   } catch (e) {
+    settleReplies();
     finalize(e?.details?.exited !== false);
     if (dropped) failDropped();
     if (firstJobError) failReply();
     const crash = e?.short === 'step-failed' && e.details?.stderr?.includes('panicked at ') ? pathtraceReason(e.details.stderr) : null;
     if (crash) failJob(jobs.find(j => !results.has(j.id)), crash);
     throw e;
+  } finally {
+    clearDroppedTimer();
+    clearPendingReplies();
   }
   if (ctx.signal?.aborted) {
     finalize(r?.exited !== false);
@@ -388,6 +431,7 @@ async function runServeJobs(ctx, rt, presetsDir, jobs, label, { usageFile = null
   // 兜底：测试若注入不转发 onStdoutLine 的自定义 ctx.exec，按 r.stdout 逐行补解析
   if (!readySeen && seenMeterIds.size === 0 && r?.stdout) {
     for (const line of String(r.stdout).split(/\r?\n/)) onStdoutLine(line);
+    settleReplies();
   }
   if (dropped || firstJobError) {
     finalize(r?.exited !== false);

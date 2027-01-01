@@ -1,0 +1,1 @@
+- D 路线（`tools/film/lib/pathtrace-steps.mjs`）：增加 30ms `pendingReplies` 结算窗口与 `DROPPED_DRAIN_MS` 多行收集，修复 Windows IOCP 下 stdout 与 stderr 管道竞态及分块 CRLF 导致的着色器语法错帧号归因偏移与源码截断，对作品画面无影响。
