@@ -198,6 +198,6 @@ Node HTTP 回退接收器可选用 `bufferutil` 4.2.0，在写入目标缓冲时
 
 | 依赖 | 锁定版本 | 实际许可与版权 | 用途与义务 |
 |---|---|---|---|
-| [acorn](https://github.com/acornjs/acorn) | `8.19.0`（锁在 `package.json` 与 `package-lock.json`） | MIT，Copyright (C) 2012-2022 by various contributors (see AUTHORS) | 纯 Node 侧镜头时钟 L1 AST 静态证明器（`engine/production/shot-clock-audit.mjs`）；保留包内 `LICENSE` 与仓库 `LICENSES/MIT.txt` |
+| [acorn](https://github.com/acornjs/acorn) | `8.19.0`（锁在 `package.json` 与 `package-lock.json`） | MIT，Copyright (C) 2012-2022 by various contributors (see AUTHORS) | 纯 Node 侧镜头时钟 L1 AST 静态证明器（`engine/production/shot-clock-audit.mjs`），以及仓库静态检查与独立打包工具（`tools/check-file-cycles.mjs`、`tools/standalone/build.mjs`、`tools/repo-check/rules/nanolize/*`）；保留包内 `LICENSE` 与仓库 `LICENSES/MIT.txt` |
 
 <!-- REUSE-IgnoreEnd -->

@@ -1,1 +1,1 @@
-- 收口镜头时钟证明器 `engine/production/shot-clock-audit.mjs` 的两条正交不变量：受污全局键全树读禁令（含非可证容器上的动态计算属性读与反射取值）以及 `PURE_ENGINE_SINKS` 第 0 参静态对象字面量形状约束，清理注释偏差与死变量 `fnToBinding`，并在 `THIRD-PARTY.md` 补录 `acorn@8.19.0` MIT 许可条目；对作品画面无影响。
+- 收口镜头时钟证明器 `engine/production/shot-clock-audit.mjs` 的正交 Fail-Closed 不变量：受污全局对象与 `document` 零值逃逸、受污全局键全树读禁令与动态读/反射枚举单源正向白名单、`PURE_ENGINE_SINKS` 第 0 参静态形状与 `shots`/`events`/非空约束、以及全局原型篡改统一拒证，并在 `THIRD-PARTY.md` 补录 `acorn@8.19.0` MIT 许可条目；对作品画面无影响。
