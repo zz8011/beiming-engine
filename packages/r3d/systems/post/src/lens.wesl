@@ -53,13 +53,16 @@ fn source_radius(rho: f32, edge: f32) -> f32 {
 }
 
 fn sample_at(uv: vec2<f32>) -> vec4<f32> {
-    // the picture is the view's own pixels: a render's target has one more row under it (its tag), black
+    // the picture is the view's own pixels: a render's target has one more row under it (its tag), black.
+    // lens_pass sets the render pass viewport to camera.viewport, so `uv` is viewport-normalized [0, 1] (no 0.5px tag-row shift).
     let size = vec2<f32>(textureDimensions(screen));
-    let at = uv * size - view.viewport.xy;
+    let at = uv * view.viewport.zw;
     if lens.b.w > 0.5 && (any(at < vec2<f32>(0.0)) || any(at > view.viewport.zw)) {
         return vec4<f32>(0.0, 0.0, 0.0, 1.0);
     }
-    return textureSampleLevel(screen, samp, (view.viewport.xy + clamp(at, vec2<f32>(0.5), view.viewport.zw - 0.5)) / size, 0.0);
+    let lo = vec2<f32>(0.5);
+    let hi = max(view.viewport.zw - 0.5, lo);
+    return textureSampleLevel(screen, samp, (view.viewport.xy + clamp(at, lo, hi)) / size, 0.0);
 }
 
 @fragment

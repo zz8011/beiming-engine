@@ -195,7 +195,15 @@ impl LiveScene {
             let Some(V::S(mut id)) = row.get("id").cloned() else { continue };
             if let Some(V::S(t)) = row.get("target").cloned() {
                 let Some(to) = (if t.starts_with("ent") || t == "cam" || kept.contains(&t) { Some(t.clone()) } else { live_id.get(&t).cloned() }) else { continue };
-                id = id.replacen(&t, &to, 1);
+                // key component rows by (target, type) so unmounting one sibling never shifts another's row id
+                id = if kind == "component" {
+                    match row.get("type") {
+                        Some(V::S(ty)) => format!("{to}-c:{ty}"),
+                        _ => id.replacen(&t, &to, 1),
+                    }
+                } else {
+                    id.replacen(&t, &to, 1)
+                };
                 row.insert("id".into(), V::S(id.clone()));
                 row.insert("target".into(), V::S(to));
             }
@@ -370,8 +378,21 @@ impl LiveScene {
             }
             let off: Vec<(&str, V)> = match r.kind.as_str() {
                 "light" => vec![(if r.first.contains_key("lux") { "lux" } else { "lumens" }, V::N(0.0))],
-                // a component or resource row stays as last set (its part's own visibility hides it)
-                "component" | "resource" => vec![],
+                // an unmounted <BevyComponent> on a still-live host emits $gone (matching program mode's components());
+                // material/uniform patches and components whose host went away stay as last set
+                "component" => {
+                    let is_patch = matches!(
+                        r.first.get("type"),
+                        Some(V::S(ty)) if ty.starts_with("material:") || ty == "three:uniforms" || ty == "own:uniforms"
+                    );
+                    let host_alive = matches!(r.first.get("target"), Some(V::S(t)) if t == "cam" || seen.contains(t));
+                    if !is_patch && host_alive {
+                        vec![("value", V::S("{\"$gone\":true}".into()))]
+                    } else {
+                        vec![]
+                    }
+                }
+                "resource" => vec![],
                 _ => vec![("visible", V::N(0.0))],
             };
             let mut vals = BTreeMap::new();

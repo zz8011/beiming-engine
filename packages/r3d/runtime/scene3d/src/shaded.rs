@@ -235,8 +235,12 @@ fn follow_scene(world: &mut World, scene: &mut SceneShader) -> Result<(), String
         }
         scene.made.clear();
     }
-    if let Some((i, uniforms)) = now.as_ref().filter(|n| !n.1.is_empty()) {
-        let given: serde_json::Map<String, serde_json::Value> = serde_json::from_str(uniforms).map_err(|e| format!("its uniforms: {e}"))?;
+    if let Some((i, uniforms)) = now.as_ref() {
+        let given: serde_json::Map<String, serde_json::Value> = if uniforms.is_empty() {
+            serde_json::Map::new()
+        } else {
+            serde_json::from_str(uniforms).map_err(|e| format!("its uniforms: {e}"))?
+        };
         let ext = &mut scene.tracks[*i].1;
         if ext.follow(&given)? {
             let mut mats = world.resource_mut::<Assets<ShadedMaterial>>();
@@ -274,5 +278,95 @@ fn shade_parts(world: &mut World, scene: &mut SceneShader) {
         if shader_ext::shade(world, e, &ext, &mut scene.made) {
             world.entity_mut(e).insert(ByScene);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use beiming_r3d_core_program::eval::Cols;
+
+    fn frame_rows_with_uniforms(id: &str, uniforms: &str) -> FrameRows {
+        let mut fr = FrameRows::default();
+        let mut vals = BTreeMap::new();
+        if !uniforms.is_empty() {
+            vals.insert("uniforms".into(), V::S(uniforms.to_string()));
+        }
+        fr.set_cols(Cols::from_tups(&[Tup {
+            kind: "surface_shader".into(),
+            id: id.to_string(),
+            vals,
+        }]));
+        fr
+    }
+
+    fn map_k(val: f64) -> serde_json::Map<String, serde_json::Value> {
+        serde_json::json!({ "k": val }).as_object().unwrap().clone()
+    }
+
+    /// Hardening BE-PR422-P2-4: omitting `uniforms` (`""`) on a subsequent frame must call `ext.follow(&Map::new())`
+    /// and reset animated uniform slots back to their initial values instead of leaving stale previous-frame values.
+    #[test]
+    fn surface_shader_omitted_uniforms_resets_slots_to_initial() {
+        let mut world = World::new();
+        world.init_resource::<Assets<Shader>>();
+        world.init_resource::<Assets<StandardMaterial>>();
+        world.init_resource::<Assets<ShadedMaterial>>();
+
+        let spec = serde_json::json!({
+            "wgsl": "fn lit(in: VertexOutput, pbr: PbrInput, color: vec4<f32>) -> vec4<f32> { return color * u_k(); }",
+            "uniforms": { "k": 1.0 }
+        });
+        let ext = shader_ext::build(&mut world, &spec, plugins::image).expect("build surface shader");
+        let std_handle = world.resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial::default());
+        let shaded_handle = world.resource_mut::<Assets<ShadedMaterial>>().add(ShadedMaterial {
+            base: StandardMaterial::default(),
+            extension: ext.clone(),
+        });
+        let mut scene = SceneShader {
+            tracks: vec![("surface_shader0".into(), ext)],
+            now: None,
+            made: Made::new(),
+        };
+
+        // Frame 0: initial uniform k = 1.0 (then shade_parts populates scene.made)
+        world.insert_resource(frame_rows_with_uniforms("surface_shader0", r#"{"k":1.0}"#));
+        follow_scene(&mut world, &mut scene).unwrap();
+        scene.made.insert((std_handle.id(), 0), shaded_handle.clone());
+        assert!(scene.tracks[0].1.slots_for(&map_k(1.0)).unwrap().is_none());
+
+        // Frame 1: animated uniform k = 5.0
+        world.insert_resource(frame_rows_with_uniforms("surface_shader0", r#"{"k":5.0}"#));
+        follow_scene(&mut world, &mut scene).unwrap();
+        assert!(scene.tracks[0].1.slots_for(&map_k(5.0)).unwrap().is_none());
+        assert!(
+            world
+                .resource::<Assets<ShadedMaterial>>()
+                .get(&shaded_handle)
+                .unwrap()
+                .extension
+                .slots_for(&map_k(5.0))
+                .unwrap()
+                .is_none()
+        );
+
+        // Frame 2: uniforms omitted ("") -> must reset back to initial k = 1.0
+        world.insert_resource(frame_rows_with_uniforms("surface_shader0", ""));
+        follow_scene(&mut world, &mut scene).unwrap();
+        assert!(
+            scene.tracks[0].1.slots_for(&map_k(1.0)).unwrap().is_none(),
+            "omitted uniforms must reset ShaderExt slot to initial value"
+        );
+        assert!(
+            world
+                .resource::<Assets<ShadedMaterial>>()
+                .get(&shaded_handle)
+                .unwrap()
+                .extension
+                .slots_for(&map_k(1.0))
+                .unwrap()
+                .is_none(),
+            "omitted uniforms must propagate reset to Assets<ShadedMaterial>"
+        );
     }
 }

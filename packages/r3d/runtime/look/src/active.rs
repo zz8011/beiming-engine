@@ -31,12 +31,35 @@ pub fn active_cameras(out: &mut Vec<Item>) {
     out.retain(|i| k.next().is_some_and(|k| i.kind != "camera" || seen.contains(&k)));
 }
 
+/// The render target a camera draws into (`None` for the primary output): explicit `target` prop, or a `RenderTarget`
+/// `<BevyComponent>` on the camera.
+fn render_target_of(i: &Item) -> Option<&Value> {
+    if let Some(t) = i.props.get("target").filter(|v| !v.is_null()) {
+        return Some(t);
+    }
+    i.props
+        .get("components")
+        .and_then(Value::as_array)?
+        .iter()
+        .find(|c| {
+            c.get("type")
+                .and_then(Value::as_str)
+                .is_some_and(|ty| ty == "RenderTarget" || ty.ends_with("::RenderTarget"))
+        })
+        .map(|c| c.get("value").unwrap_or(c))
+}
+
 /// Whether camera `b` draws the whole picture over camera `a` (each with its place in the frame): later in order, on
-/// the same layers, with no viewport, and cleared to a colour nothing shows through.
+/// the same render target and layers, with no viewport, and cleared to a colour nothing shows through.
 fn hides((at_b, b): (usize, &Item), (at_a, a): (usize, &Item)) -> bool {
     let order = |i: &Item| n(&i.props, "order", 0.0);
     let through = |c: String| c.len() == 9 && !c.to_ascii_lowercase().ends_with("ff");
-    (order(b), at_b) > (order(a), at_a) && layers_of(&b.props) == layers_of(&a.props) && !b.props.contains_key("viewport") && !b.props.contains_key("clear") && !bg_of(b).is_some_and(through)
+    render_target_of(b) == render_target_of(a)
+        && (order(b), at_b) > (order(a), at_a)
+        && layers_of(&b.props) == layers_of(&a.props)
+        && !b.props.contains_key("viewport")
+        && !b.props.contains_key("clear")
+        && !bg_of(b).is_some_and(through)
 }
 
 /// A camera drawing nothing this frame (<Camera3d is_active={false}>).
@@ -126,5 +149,53 @@ mod tests {
         let (mut p, mut row) = (Program::default(), BTreeMap::new());
         shot_column(&mut p, &mut row, "cam", &frames[..3]);
         assert!(row.get("shot").is_none() && p.keys.is_empty());
+    }
+
+    #[test]
+    fn offscreen_target_cameras_never_hide_main_camera_and_same_target_still_occludes() {
+        let with = |x: f64, extra: &[(&str, Value)]| {
+            let mut c = cam(x, None);
+            let p = std::sync::Arc::make_mut(&mut c.props);
+            for (k, v) in extra {
+                p.insert((*k).into(), v.clone());
+            }
+            c
+        };
+        let xs = |mut v: Vec<Item>| {
+            active_cameras(&mut v);
+            v.iter().map(|c| vec3(&c.props, "position", [0.0; 3])[0]).collect::<Vec<_>>()
+        };
+        // 1) main camera + offscreen string target camera (not reclassified as rendercam)
+        assert_eq!(xs(vec![cam(0.0, None), with(1.0, &[("target", Value::from("render:fbo:64x64")), ("order", Value::from(10))])]), [0.0, 1.0], "string target must not hide main");
+        // 2) main camera + offscreen non-string target camera (object/handle target)
+        assert_eq!(xs(vec![cam(0.0, None), with(2.0, &[("target", serde_json::json!({"Image": "tex0"})), ("order", Value::from(10))])]), [0.0, 2.0], "non-string target must not hide main");
+        // 3) offscreen camera before higher-order main camera: main must not hide offscreen
+        assert_eq!(xs(vec![with(3.0, &[("target", serde_json::json!({"Image": "tex0"})), ("order", Value::from(-1))]), with(4.0, &[("order", Value::from(1))])]), [3.0, 4.0], "main must not hide offscreen");
+        // 4) camera with RenderTarget BevyComponent must not hide main camera
+        assert_eq!(
+            xs(vec![
+                cam(0.0, None),
+                with(5.0, &[("components", serde_json::json!([{"type": "bevy_camera::camera::RenderTarget", "value": {"Image": "tex1"}}]))]),
+            ]),
+            [0.0, 5.0],
+            "RenderTarget component must isolate camera"
+        );
+        // 5) different offscreen targets both survive; same offscreen target still occludes earlier one
+        assert_eq!(
+            xs(vec![
+                with(6.0, &[("target", Value::from("render:a:64x64"))]),
+                with(7.0, &[("target", Value::from("render:b:64x64"))]),
+            ]),
+            [6.0, 7.0],
+            "distinct offscreen targets both survive"
+        );
+        assert_eq!(
+            xs(vec![
+                with(8.0, &[("target", Value::from("render:a:64x64"))]),
+                with(9.0, &[("target", Value::from("render:a:64x64"))]),
+            ]),
+            [9.0],
+            "same offscreen target still occludes earlier camera"
+        );
     }
 }

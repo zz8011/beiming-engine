@@ -9,8 +9,9 @@
 //   extractGlyphStrokes(ch, opts)                   浏览器端：把单字 ch 按 font/size 栅格化并提取 { strokes, dry }
 //   buildAutoBrushGlyph(ch, opts)                   浏览器端一步到位：自动提取骨架并调用 buildBrushGlyph(ch, …) 返回可绘制 glyph
 //   上面两个函数的 order                             猜错时手工改先后、掉头、拆开（见下面 orderStrokes）
+//   splitParts（默认 false）                         默认保持 2.5.0 笔画数与 order 序号兼容；设为 true 时按部件缝切分后再各自排序
 //
-// 笔画先后是猜的：先按部件（墨里最干净的缝，左右的先左后右、上下的先上后下），部件里面再按“上到下、先横后竖、左到右”。
+// 开启 splitParts 后笔画先后按部件（墨里最干净的缝，左右的先左后右、上下的先上后下），部件里面再按“上到下、先横后竖、左到右”。
 // 走之、国字框、门字框这类包围结构猜不对，要看一遍，用 order 改。
 import { clamp } from '../core/math.js';
 import { chamfer, buildBrushGlyph } from './brush.js';
@@ -426,6 +427,7 @@ export function traceMaskSkeleton(inside, W, H, {
   minSpurPx = Math.max(3, Math.round(emSize * 0.045)),
   simplifyTolPx = Math.max(0.8, emSize * 0.008),
   mergeAngleDeg = 38,
+  splitParts = false,
 } = {}) {
   const skel = thinMask(inside, W, H);
   const deg = new Uint8Array(W * H);
@@ -601,12 +603,26 @@ export function traceMaskSkeleton(inside, W, H, {
     }
   }
 
-  // 5) 在部件之间的缝上断开、简化折线、换算为 em 坐标、定书写方向，按部件再按笔顺排序
+  // 5) 默认保留 2.5.0 兼容模式（直接简化、换算 em、按传统笔顺排序）；仅 splitParts=true 时按部件缝切分后再各自排序
   const halfW = W / 2, halfH = H / 2;
   const toEm = ([x, y]) => [
     +((x + 0.5 - halfW) / emSize).toFixed(4),
     +((y + 0.5 - halfH) / emSize).toFixed(4),
   ];
+
+  if (!splitParts) {
+    const rawStrokes = [];
+    for (const c of chains) {
+      if (!c.active || c.pts.length < 2) continue;
+      const simp = simplifyPolyline(c.pts, simplifyTolPx);
+      if (simp.length < 2) continue;
+      const emPts = orientStrokeEm(simp.map(toEm));
+      if (polylineLength(emPts) < 0.015 && chains.length > 1) continue;
+      rawStrokes.push(emPts);
+    }
+    const strokes = sortStrokesTraditional(rawStrokes);
+    return { strokes, dry: estimateDryWeights(strokes) };
+  }
 
   const label = labelParts(inside, W, H, emSize), dist = chamfer(inside, W, H);
   const rawStrokes = [];   // rawStrokes[部件号] = 这个部件里的笔画

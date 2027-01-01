@@ -94,14 +94,14 @@ const twoParts = put => {
 };
 const midX = s => (s[0][0] + s.at(-1)[0]) / 2;
 
-test('traceMaskSkeleton：左右结构先写完左边再写右边，横穿两个部件的骨架在缝上断开', () => {
-  const { strokes } = traceMaskSkeleton(makeMask(112, 112, twoParts), 112, 112, { emSize: 100 });
+test('traceMaskSkeleton：splitParts=true 时左右结构先写完左边再写右边，横穿两个部件的骨架在缝上断开', () => {
+  const { strokes } = traceMaskSkeleton(makeMask(112, 112, twoParts), 112, 112, { emSize: 100, splitParts: true });
   const sides = strokes.filter(s => Math.abs(s.at(-1)[0] - s[0][0]) > 0.2).map(s => (midX(s) < 0 ? '左' : '右')).join('');
   assert.match(sides, /^左+右+$/, JSON.stringify(strokes));
   assert.ok(strokes.every(s => Math.min(...s.map(p => p[0])) > -0.12 || Math.max(...s.map(p => p[0])) < 0.12), '没有横跨两个部件的笔画');
 });
 
-test('traceMaskSkeleton：「人」的长撇长捺是一整笔，不会被缝劈成两截', () => {
+test('traceMaskSkeleton：splitParts=true 时「人」的长撇长捺是一整笔，不会被缝劈成两截', () => {
   // 沿折线铺圆点，粗细从 r0 收到 r1
   const stroke = (put, pts, r0, r1) => pts.slice(1).forEach((b, s) => {
     const a = pts[s];
@@ -113,8 +113,34 @@ test('traceMaskSkeleton：「人」的长撇长捺是一整笔，不会被缝劈
   const { strokes } = traceMaskSkeleton(makeMask(112, 112, put => {
     stroke(put, [[54, 14], [50, 48], [38, 74], [14, 98]], 2, 1.2);
     stroke(put, [[54, 34], [64, 62], [80, 84], [100, 98]], 1.6, 2);
-  }), 112, 112, { emSize: 100 });
+  }), 112, 112, { emSize: 100, splitParts: true });
   assert.equal(strokes.length, 2, JSON.stringify(strokes));
+});
+
+test('traceMaskSkeleton & extractGlyphStrokes：默认保持 2.5.0 笔画数与 order 索引兼容，仅在 splitParts=true 时按部件分拆', t => {
+  const mask = makeMask(112, 112, twoParts);
+  const compat = traceMaskSkeleton(mask, 112, 112, { emSize: 100 });
+  const split = traceMaskSkeleton(mask, 112, 112, { emSize: 100, splitParts: true });
+  assert.equal(compat.strokes.length, 7, `2.5.0 默认模式中横不跨缝切断，应为 7 笔，实际 ${compat.strokes.length}`);
+  assert.equal(split.strokes.length, 8, `splitParts=true 应切分中横为 8 笔，实际 ${split.strokes.length}`);
+  assert.ok(compat.strokes.some(s => Math.min(...s.map(p => p[0])) < -0.3 && Math.max(...s.map(p => p[0])) > 0.3), '默认 2.5.0 模式保留跨左右连接横的完整笔画');
+
+  const mask113 = makeMask(113, 113, twoParts);
+  const rgba = new Uint8ClampedArray(mask113.length * 4);
+  mask113.forEach((v, i) => { rgba[i * 4 + 3] = v * 255; });
+  globalThis.document = { createElement: () => ({ getContext: () => ({ fillText() {}, getImageData: () => ({ data: rgba }) }) }) };
+  t.after(() => delete globalThis.document);
+
+  const defGlyph = extractGlyphStrokes('双', { font: 'x', size: 100 });
+  assert.equal(defGlyph.strokes.length, 7, 'extractGlyphStrokes 默认应保持 2.5.0 的 7 笔');
+  const bridgedIdx = defGlyph.strokes.findIndex(s => Math.min(...s.map(p => p[0])) < -0.3 && Math.max(...s.map(p => p[0])) > 0.3);
+  assert.ok(bridgedIdx >= 0 && bridgedIdx < 7, '2.5.0 order 索引应能命中完整连横');
+  const reordered = extractGlyphStrokes('双', { font: 'x', size: 100, order: [bridgedIdx, 6] });
+  assert.equal(reordered.strokes.length, 2);
+  assert.deepEqual(reordered.strokes[0], defGlyph.strokes[bridgedIdx]);
+
+  const splitGlyph = extractGlyphStrokes('双', { font: 'x', size: 100, splitParts: true });
+  assert.equal(splitGlyph.strokes.length, 8, 'extractGlyphStrokes({ splitParts: true }) 应激活按部件分拆');
 });
 
 test('extractGlyphStrokes：order 改先后、掉头、只取一段，写错就报错', t => {

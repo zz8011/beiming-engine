@@ -82,7 +82,7 @@ fn blur(p: vec2<i32>, horizontal: bool) -> vec4<f32> {
 }
 
 fn tap(at: vec2<i32>, horizontal: bool) -> vec4<f32> {
-    let p = vec2<i32>(at.x, min(at.y, i32(c.hold.y)));
+    let p = vec2<i32>(at.x, clamp(at.y, i32(c.hold.z), i32(c.hold.y)));
     if horizontal {
         return pass_at(p);
     }

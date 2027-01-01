@@ -40,7 +40,8 @@ fn to_rgb(c: vec3<f32>) -> vec3<f32> { return vec3(c.x + c.y - c.z, c.x + c.z, c
 // small and left out), so it doesn't blur a little more every frame
 fn past_at(pos: vec2<f32>) -> vec3<f32> {
     let size = vec2<f32>(textureDimensions(past_tex));
-    let last = view.viewport.xy + view.viewport.zw - 0.5;
+    let first = view.viewport.xy + 0.5;
+    let last = max(view.viewport.xy + view.viewport.zw - 0.5, first);
     let c = floor(pos - 0.5) + 0.5;
     let f = pos - c;
     let w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
@@ -48,9 +49,9 @@ fn past_at(pos: vec2<f32>) -> vec3<f32> {
     let w2 = f * (0.5 + f * (2.0 - 1.5 * f));
     let w3 = f * f * (-0.5 + 0.5 * f);
     let w12 = w1 + w2;
-    let t0 = (c - 1.0) / size;
-    let t3 = min(c + 2.0, last) / size;
-    let t12 = min(c + w2 / w12, last) / size;
+    let t0 = clamp(c - 1.0, first, last) / size;
+    let t3 = clamp(c + 2.0, first, last) / size;
+    let t12 = clamp(c + w2 / w12, first, last) / size;
     var s = textureSampleLevel(past_tex, lin, vec2(t12.x, t0.y), 0.0).rgb * (w12.x * w0.y);
     s += textureSampleLevel(past_tex, lin, vec2(t0.x, t12.y), 0.0).rgb * (w0.x * w12.y);
     s += textureSampleLevel(past_tex, lin, t12, 0.0).rgb * (w12.x * w12.y);

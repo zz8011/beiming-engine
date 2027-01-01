@@ -80,20 +80,66 @@ pub fn insert_reflect(world: &mut World, e: Entity, path: &str, json: &Value) ->
     let rc = r.data::<ReflectComponent>().ok_or_else(|| format!("{path} isn't a component"))?;
     // gone from this frame's scene (runtime/look `components`): the entity as it was before it was put on
     if json.get("$gone").is_some() {
-        let Some((added, was)) = world.get_resource_mut::<Before>().and_then(|mut b| b.0.remove(&(e, path.to_string()))) else { return Ok(()) };
-        let mut em = world.entity_mut(e);
-        match was {
-            Some(was) => rc.apply(&mut em, was.as_ref()),
-            None => rc.remove(&mut em),
+        let Some((added, prior)) = world.get_resource_mut::<Before>().and_then(|mut b| b.entries.remove(&(e, path.to_string()))) else { return Ok(()) };
+        let own_id = world.components().get_id(r.type_id());
+        let mut candidates: Vec<bevy::ecs::component::ComponentId> = added;
+        if let Some(req_ids) = own_id
+            .and_then(|id| world.components().get_info(id))
+            .map(|info| info.required_components().iter_ids().collect::<Vec<_>>())
+            && let Some(brought) = world.get_resource::<Before>().and_then(|b| b.brought.get(&e))
+        {
+            for id in req_ids {
+                if brought.contains(&id) && !candidates.contains(&id) {
+                    candidates.push(id);
+                }
+            }
         }
-        for id in added {
-            em.remove_by_id(id);
+        {
+            let mut em = world.entity_mut(e);
+            match prior {
+                Prior::Present(Some(was)) => rc.apply(&mut em, was.as_ref()),
+                Prior::Present(None) => {} // pre-existing component could not be cloned; never delete it
+                Prior::Absent => rc.remove(&mut em),
+            }
+        }
+        // remove brought required components only when no remaining component (or <Grade>) on `e` still needs them
+        loop {
+            let mut removed_any = false;
+            let mut kept = Vec::with_capacity(candidates.len());
+            for id in candidates {
+                if !world.entity(e).contains_id(id) {
+                    continue;
+                }
+                if still_needed(world, e, id) {
+                    kept.push(id);
+                } else {
+                    world.entity_mut(e).remove_by_id(id);
+                    if let Some(mut b) = world.get_resource_mut::<Before>()
+                        && let Some(set) = b.brought.get_mut(&e)
+                    {
+                        set.remove(&id);
+                    }
+                    removed_any = true;
+                }
+            }
+            candidates = kept;
+            if !removed_any {
+                break;
+            }
         }
         return Ok(());
     }
     let v = value_of(world, &reg, r, path, json)?;
     let had: Vec<bevy::ecs::component::ComponentId> = world.entity(e).archetype().components().to_vec();
-    let was = rc.reflect(world.entity(e)).and_then(|c| c.reflect_clone().ok()).map(|c| c.into_partial_reflect());
+    let prior = if rc.contains(world.entity(e)) {
+        Prior::Present(
+            rc.reflect(world.entity(e))
+                .and_then(|c| c.reflect_clone().ok())
+                .map(|c| c.into_partial_reflect()),
+        )
+    } else {
+        Prior::Absent
+    };
     // a component the entity already has (the engine's Camera on a <PerspectiveCamera>) takes the fields given over
     // its own; a new one is the type's default with them
     let mut em = world.entity_mut(e);
@@ -102,15 +148,65 @@ pub fn insert_reflect(world: &mut World, e: Entity, path: &str, json: &Value) ->
     } else {
         rc.insert(&mut em, v.as_partial_reflect(), &reg);
     }
-    // what it brought with it (required components), for when it's gone
-    let added = world.entity(e).archetype().components().iter().copied().filter(|c| !had.contains(c)).collect();
-    world.get_resource_or_init::<Before>().0.entry((e, path.to_string())).or_insert((added, was));
+    // what it brought with it (required components, excluding the component itself), for when it's gone
+    let own_id = world.components().get_id(r.type_id());
+    let added: Vec<bevy::ecs::component::ComponentId> = world
+        .entity(e)
+        .archetype()
+        .components()
+        .iter()
+        .copied()
+        .filter(|c| !had.contains(c) && Some(*c) != own_id)
+        .collect();
+    let mut before = world.get_resource_or_init::<Before>();
+    if !added.is_empty() {
+        before.brought.entry(e).or_default().extend(added.iter().copied());
+    }
+    before.entries.entry((e, path.to_string())).or_insert((added, prior));
     Ok(())
 }
 
-/// Each component put on by a row, as its entity was before it: what it added, and the value it wrote over.
+/// Whether `id` (a required component brought by `insert_reflect`) is still required by any other component on `e`
+/// (either via Bevy's `#[require(...)]` metadata or implicit core dependencies like `<Grade>`'s `ColorGrading` needing `Hdr`).
+fn still_needed(world: &World, e: Entity, id: bevy::ecs::component::ComponentId) -> bool {
+    let required_by_other = world
+        .entity(e)
+        .archetype()
+        .components()
+        .iter()
+        .copied()
+        .filter(|&other| other != id)
+        .any(|other| {
+            world
+                .components()
+                .get_info(other)
+                .is_some_and(|info| info.required_components().iter_ids().any(|req| req == id))
+        });
+    if required_by_other {
+        return true;
+    }
+    if world.components().component_id::<bevy::camera::Hdr>() == Some(id)
+        && world
+            .get::<bevy::render::view::ColorGrading>(e)
+            .is_some_and(|cg| *cg != bevy::render::view::ColorGrading::default())
+    {
+        return true;
+    }
+    false
+}
+
+/// State of a reflected component on an entity before `insert_reflect` first wrote it.
+enum Prior {
+    Absent,
+    Present(Option<Box<dyn bevy::reflect::PartialReflect>>),
+}
+
+/// Each component put on by a row, as its entity was before it: what required components it added, and the prior state.
 #[derive(Resource, Default)]
-struct Before(std::collections::HashMap<(Entity, String), (Vec<bevy::ecs::component::ComponentId>, Option<Box<dyn bevy::reflect::PartialReflect>>)>);
+struct Before {
+    entries: std::collections::HashMap<(Entity, String), (Vec<bevy::ecs::component::ComponentId>, Prior)>,
+    brought: std::collections::HashMap<Entity, std::collections::HashSet<bevy::ecs::component::ComponentId>>,
+}
 
 /// One resource from JSON, the same way.
 pub fn insert_reflect_resource(world: &mut World, path: &str, json: &Value) -> Result<(), String> {

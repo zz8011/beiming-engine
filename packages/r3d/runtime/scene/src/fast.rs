@@ -20,9 +20,18 @@ impl LiveScene {
         if self.rows.values().any(|r| !LIVE_GROUPS.contains(&r.kind.as_str()) && r.kind != "component") {
             return None;
         }
-        // a lens, motion blur, a toon surface's keyed values, a model's joints, glitch or look: the full path, which keys
-        // them (camera_of, rows_into_of)
-        if self.cam.keys().any(|k| k.starts_with("lens_") || k.starts_with("mb_")) || self.rows.values().any(|r| ["sh_r", "rim_k", "spec_k", "outline_w", "node0", "glitch_seed", "look"].iter().any(|k| r.first.contains_key(*k))) {
+        // a lens, motion blur, a toon surface's keyed values, a model's joints, glitch or look (including ones that
+        // appeared mid-film after frame 0), or a component row missing without $gone yet: the full path, which keys them
+        if self.cam.keys().any(|k| k.starts_with("lens_") || k.starts_with("mb_"))
+            || self.rows.values().any(|r| {
+                ["sh_r", "rim_k", "spec_k", "outline_w", "node0", "glitch_seed", "look"]
+                    .iter()
+                    .any(|k| r.first.contains_key(*k) || r.sent.contains_key(*k))
+                    || (r.kind == "component"
+                        && r.missing > 0
+                        && r.sent.get("value") != Some(&V::S("{\"$gone\":true}".into())))
+            })
+        {
             return None;
         }
         let its = items_of(f.scene);
@@ -67,7 +76,7 @@ impl LiveScene {
                 // an <Instances> placed elsewhere (`current` sent its list): the full path, which sends the new one (#85)
                 if let Some(at) = &it.at && self.panel_srcs.get(key.as_str()).is_none_or(|s| !std::sync::Arc::ptr_eq(s, at) && s != at) { return None }
                 // a mesh glowing in another colour than sent (none is black): the full path, which keys it (#106)
-                if it.kind == "mesh" && it.material.as_ref().and_then(|m| m.props.get("emissive")).and_then(Value::as_str).and_then(hex_cow).filter(|e| e != "#000000").as_deref() != self.rows[id].sent.get("emissive").and_then(|v| if let V::S(s) = v { Some(s.as_str()) } else { None }) { return None }
+                if it.kind == "mesh" && it.material.as_ref().and_then(|m| m.props.get("emissive")).and_then(Value::as_str).and_then(hex_cow).filter(|e| e != "#000000").as_deref() != self.rows[id].sent.get("emissive").and_then(|v| if let V::S(s) = v { Some(s.as_str()) } else { None }).filter(|e| *e != "#000000") { return None }
                 parts.push((i, id));
             }
         }

@@ -23,15 +23,17 @@
 //
 // 限制：图集最长边不超过 8192 像素（常见 GPU 纹理上限），超了就报错让你缩小 cell 或减少帧数；整张图集一次进显存，
 // 所以它适合几秒的小窗口 / 屏幕 / 贴图动画；更长或全画幅的叠层用 output: "frames"。
-import { copyFile, mkdtemp, mkdir, open, readdir, rm, writeFile, readFile, rename } from 'node:fs/promises';
+import { copyFile, mkdtemp, mkdir, open, readdir, rm, stat, writeFile, readFile, rename } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { availableParallelism, tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import zlib from 'node:zlib';
 import { EXIT, bind, exitWith, fail, log, onCleanup, offCleanup, runQuick, spawnStream } from './cli.mjs';
 import { defineCommand, isMain, runCli } from '../../core/foundation/cli.mjs';
 import { ffmpegBins } from '../../core/foundation/config.mjs';
+import { readPngInfo } from '../../core/foundation/png.mjs';
 
 const MAX = 8192;
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -42,23 +44,106 @@ function run(args, timeoutMs = 600000) {
   const p = runQuick(ffmpeg(), ['-hide_banner', '-loglevel', 'error', '-nostdin', '-y', ...args], { timeoutMs, label: 'FFmpeg' });
   if (p.status !== 0) throw fail(EXIT.FAIL, 'ffmpeg', `FFmpeg 失败：${p.stderr.trim().slice(0, 400)}`);
 }
-// 逐张转图要各起一次 FFmpeg，几百张时几张同时转
+const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const PNG_IEND = Buffer.from([0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82]);
+const PNG_NON_RAW_CHUNKS = new Set(['PLTE', 'tRNS', 'iCCP', 'sRGB', 'cHRM', 'gAMA', 'sBIT', 'acTL', 'fcTL', 'fdAT', 'eXIf']);
+
+async function sniffImageKind(file) {
+  const h = await open(file);
+  try {
+    const buf = Buffer.alloc(12);
+    const { bytesRead } = await h.read(buf, 0, 12, 0);
+    if (bytesRead >= 8 && buf.subarray(0, 8).equals(PNG_SIG)) return 'png';
+    if (bytesRead >= 2 && buf[0] === 0xff && buf[1] === 0xd8) return 'jpeg';
+    return 'other';
+  } finally { await h.close(); }
+}
+
+/** 校验主 JPEG 码流结构完整：SOI(FF D8) → 合法段长/SOF/SOS → 主图 EOI(FF D9)，允许 EOI 之后带 MPF / HDR gain map 等尾随段。 */
+function verifyJpegEoi(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < 4 || buf[0] !== 0xff || buf[1] !== 0xd8) {
+    return { ok: false, reason: '不是合法 JPEG（缺少 SOI FF D8）' };
+  }
+  let pos = 2, sawSof = false, sawSos = false;
+  while (pos < buf.length) {
+    if (buf[pos] !== 0xff) return { ok: false, reason: 'JPEG 标记对齐损坏' };
+    while (pos < buf.length && buf[pos] === 0xff) pos++;
+    if (pos >= buf.length) return { ok: false, reason: 'JPEG 缺少结束标记 EOI (FF D9)' };
+    const marker = buf[pos++];
+    if (marker === 0x00) return { ok: false, reason: 'JPEG 段外出现非法填充字节' };
+    if (marker === 0xd9) {
+      return sawSof && sawSos ? { ok: true } : { ok: false, reason: 'JPEG 缺少图像帧数据即遇到 EOI' };
+    }
+    if (marker === 0xd8) return { ok: false, reason: 'JPEG 主图未结束即出现嵌套 SOI' };
+    if ((marker >= 0xd0 && marker <= 0xd7) || marker === 0x01) continue;
+    if (pos + 2 > buf.length) return { ok: false, reason: 'JPEG 段头被截断' };
+    const segLen = buf.readUInt16BE(pos);
+    if (segLen < 2 || pos + segLen > buf.length) return { ok: false, reason: 'JPEG 段长度越界或被截断' };
+    if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) sawSof = true;
+    pos += segLen;
+    if (marker === 0xda) {
+      sawSos = true;
+      while (pos < buf.length) {
+        if (buf[pos] !== 0xff) { pos++; continue; }
+        let next = pos + 1;
+        while (next < buf.length && buf[next] === 0xff) next++;
+        if (next >= buf.length) return { ok: false, reason: 'JPEG 扫描数据截断，缺少 EOI (FF D9)' };
+        const b = buf[next];
+        if (b === 0x00 || (b >= 0xd0 && b <= 0xd7)) { pos = next + 1; continue; }
+        pos = next - 1;
+        break;
+      }
+      if (pos >= buf.length) return { ok: false, reason: 'JPEG 缺少结束标记 EOI (FF D9)' };
+    }
+  }
+  return { ok: false, reason: 'JPEG 缺少结束标记 EOI (FF D9)' };
+}
+
+// 逐张转图要各起一次 FFmpeg，几百张时几张同时转；JPEG 按文件头走 jpeg_pipe + EOI 校验，避免 -err_detect explode 误杀 HDR 增益图 / MPF
 async function convert(pairs, filters = []) {
   const n = Math.min(8, availableParallelism());
   for (let i = 0; i < pairs.length; i += n) {
     await Promise.all(pairs.slice(i, i + n).map(async ([from, to]) => {
+      const kind = await sniffImageKind(from);
+      if (kind === 'jpeg') {
+        const jpgCheck = verifyJpegEoi(await readFile(from));
+        if (!jpgCheck.ok) throw fail(EXIT.FAIL, 'ffmpeg', `FFmpeg 读不了 ${basename(from)}：${jpgCheck.reason}`, '多半是这张图没写完或坏了：重新导出它再来');
+        const p = await spawnStream(ffmpeg(), ['-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-f', 'jpeg_pipe', '-i', from, '-frames:v', '1', ...filters, to], { timeoutMs: 600000, quiet: true, label: 'FFmpeg' });
+        const hasOut = to === '-' || (existsSync(to) && (await stat(to)).size > 0);
+        if (p.code === 0 && hasOut && !p.stderr.trim()) return;
+        const strict = await spawnStream(ffmpeg(), ['-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-f', 'jpeg_pipe', '-err_detect', 'explode', '-i', from, '-frames:v', '1', '-f', 'null', '-'], { timeoutMs: 600000, quiet: true, label: 'FFmpeg' });
+        const errText = (strict.code !== 0 ? strict.stderr : p.stderr).trim() || `退出码 ${p.code}`;
+        throw fail(EXIT.FAIL, 'ffmpeg', `FFmpeg 读不了 ${basename(from)}：${errText.slice(0, 400)}`, '多半是这张图没写完或坏了：重新导出它再来');
+      }
       const p = await spawnStream(ffmpeg(), ['-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-err_detect', 'explode', '-i', from, ...filters, to], { timeoutMs: 600000, quiet: true, label: 'FFmpeg' });
       if (p.code !== 0) throw fail(EXIT.FAIL, 'ffmpeg', `FFmpeg 读不了 ${basename(from)}：${p.stderr.trim().slice(0, 400)}`, '多半是这张图没写完或坏了：重新导出它再来');
     }));
   }
 }
-/** 头是 PNG、尾是 IEND 块：写到一半断掉的图不算，交给 FFmpeg，它会报错停下（渲染程序遇到读不出的图不报错，拿上一张顶） */
+/** 标准非隔行 8-bit RGB/RGBA PNG（无 PLTE/tRNS/iCCP/sRGB/cHRM/gAMA 等需归一化块，全块 CRC 与 IDAT zlib 完整）才允许直通复制；其余回退 FFmpeg 归一化或报错 */
 async function wholePng(file) {
-  const h = await open(file), at = async (n, pos) => (await h.read(Buffer.alloc(n), 0, n, pos)).buffer.toString('hex');
   try {
-    const { size } = await h.stat();
-    return size > 20 && await at(8, 0) === '89504e470d0a1a0a' && await at(12, size - 12) === '0000000049454e44ae426082';
-  } finally { await h.close(); }
+    if (await sniffImageKind(file) !== 'png') return false;
+    const buf = await readFile(file);
+    if (buf.length <= 20 || !buf.subarray(buf.length - 12).equals(PNG_IEND)) return false;
+    const info = readPngInfo(buf);
+    if (info.bitDepth !== 8 || (info.colorType !== 2 && info.colorType !== 6) || info.interlace !== 0) return false;
+    if (info.chunks.some(t => PNG_NON_RAW_CHUNKS.has(t))) return false;
+    const idat = [];
+    let p = 8;
+    while (p + 8 <= buf.length) {
+      const len = buf.readUInt32BE(p), type = buf.toString('latin1', p + 4, p + 8);
+      if (type === 'IDAT') idat.push(buf.subarray(p + 8, p + 8 + len));
+      p += 12 + len;
+      if (type === 'IEND') break;
+    }
+    if (!idat.length) return false;
+    const ch = info.colorType === 6 ? 4 : 3;
+    const raw = zlib.inflateSync(Buffer.concat(idat));
+    return raw.length >= info.height * (info.width * ch + 1);
+  } catch {
+    return false;
+  }
 }
 /** 现成的一张图原样拿来用之前：没写完、坏了的停下来说是哪一张 */
 export async function checkImage(file) {
@@ -144,7 +229,7 @@ async function dirFrames(src, tmp) {
     if (await wholePng(from)) await copyFile(from, to);
     else rest.push([from, to]);
   }
-  await convert(rest);
+  await convert(rest, ['-vf', 'format=rgba']);
 }
 
 export async function makeSequence({ kind, src, from = 0, until, fps = 12, size = [1920, 1080], cell, out, query = '', output = 'atlas', alpha = false, crop, frameTimeoutMs = 30000 }) {

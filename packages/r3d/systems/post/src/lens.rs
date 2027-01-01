@@ -14,6 +14,7 @@
 use super::*;
 use bevy::core_pipeline::{schedule::Core3d, tonemapping::tonemapping, Core3dSystems, FullscreenShader};
 use bevy::render::{
+    camera::ExtractedCamera,
     extract_component::{ComponentUniforms, DynamicUniformIndex, ExtractComponent, ExtractComponentPlugin, UniformComponentPlugin},
     render_resource::{
         binding_types::{sampler, texture_2d, uniform_buffer},
@@ -136,7 +137,7 @@ fn init_pipeline(mut commands: Commands, device: Res<RenderDevice>, fullscreen: 
 }
 
 fn lens_pass(
-    view: ViewQuery<(&ViewTarget, &Lens, &DynamicUniformIndex<Lens>, &ViewUniformOffset)>,
+    view: ViewQuery<(&ExtractedCamera, &ViewTarget, &Lens, &DynamicUniformIndex<Lens>, &ViewUniformOffset)>,
     pipeline: Option<Res<LensPipeline>>,
     cache: Res<PipelineCache>,
     uniforms: Res<ComponentUniforms<Lens>>,
@@ -144,8 +145,8 @@ fn lens_pass(
     mut ctx: RenderContext,
 ) {
     let Some(pipeline) = pipeline else { return };
-    let (target, lens, index, offset) = view.into_inner();
-    if lens.identity() {
+    let (camera, target, lens, index, offset) = view.into_inner();
+    if lens.identity() || camera.viewport.as_ref().is_some_and(|v| v.physical_size.x == 0 || v.physical_size.y == 0) {
         return;
     }
     let format = target.main_texture_format();
@@ -173,6 +174,9 @@ fn lens_pass(
     });
     pass.set_pipeline(render_pipeline);
     pass.set_bind_group(0, &bind, &[index.index(), offset.offset]);
+    if let Some(v) = camera.viewport.as_ref() {
+        pass.set_viewport(v.physical_position.x as f32, v.physical_position.y as f32, v.physical_size.x as f32, v.physical_size.y as f32, v.depth.start, v.depth.end);
+    }
     pass.draw(0..3, 0..1);
 }
 

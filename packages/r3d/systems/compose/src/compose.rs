@@ -255,16 +255,22 @@ fn mask(view: ViewQuery<(&ComposeView, &ExtractedView, &ViewPrepassTextures, &Ke
     }
     let (Some(out), Some(depth), Some(normal)) = (images.get(&cv.mask), prepass.depth_only_view(), prepass.normal_view()) else { return };
     let (Some(h), Some(v)) = (p.get(&cache, "mask_h", TextureFormat::Rgba8Unorm), p.get(&cache, "mask_v", TextureFormat::Rgba8Unorm)) else { return };
-    if out.texture.size() != kept.half.texture.size() {
+    if seen.viewport.z == 0 || seen.viewport.w == 0 || out.texture.size() != kept.half.texture.size() {
         return;
     }
+    let (min_y, max_y) = mask_y_bounds(seen.viewport);
     let device = ctx.render_device().clone();
     let layout = cache.get_bind_group_layout(&p.mask_layout);
     for (dir, pipeline, from, to) in [(Vec2::X, h, normal, &kept.half.default_view), (Vec2::Y, v, &kept.half.default_view, &out.texture_view)] {
-        let u = params(&device, &queue, Params { hold: Vec4::new(cv.bokeh as u8 as f32, (seen.viewport.y + seen.viewport.w - 1) as f32, 0.0, 0.0), coc: cv.coc, z: Vec4::new(cv.near, cv.far, dir.x, dir.y) });
+        let u = params(&device, &queue, Params { hold: Vec4::new(cv.bokeh as u8 as f32, max_y as f32, min_y as f32, 0.0), coc: cv.coc, z: Vec4::new(cv.near, cv.far, dir.x, dir.y) });
         let group = device.create_bind_group("beiming_r3d_compose_mask", &layout, &BindGroupEntries::with_indices(((0, u.binding().unwrap()), (1, from), (3, depth))));
         draw(&mut ctx, "beiming_r3d_compose_mask", pipeline, &group, to);
     }
+}
+
+/// Inclusive vertical pixel bounds `(min_y, max_y)` for `mask` taps inside `viewport` (never underflowing on 0 height).
+fn mask_y_bounds(viewport: UVec4) -> (u32, u32) {
+    (viewport.y, viewport.y + viewport.w.saturating_sub(1))
 }
 
 /// The colour as it is now, kept for a give.
@@ -355,5 +361,12 @@ mod tests {
         assert_eq!(id_of(&names(&v), "fx"), Some(2));
         assert_eq!(bits(&v, "look_skip"), 1 << 1);
         assert_eq!(held(&v, "bloom_passes"), Vec4::new(0.0, 1.0, 0.75, 0.0));
+    }
+
+    #[test]
+    fn mask_y_bounds_handles_offset_and_zero_height_viewports() {
+        assert_eq!(mask_y_bounds(UVec4::new(0, 0, 1280, 720)), (0, 719));
+        assert_eq!(mask_y_bounds(UVec4::new(0, 120, 640, 360)), (120, 479));
+        assert_eq!(mask_y_bounds(UVec4::new(0, 120, 640, 0)), (120, 120));
     }
 }
