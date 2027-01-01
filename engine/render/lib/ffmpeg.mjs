@@ -62,6 +62,36 @@ export function preflight() {
   return r;
 }
 
+/**
+ * 接管 FFmpeg 子进程 stderr：始终通过 pipe 持续 drain（防缓冲区写满阻塞与 Windows 继承泄漏），
+ * --progress ndjson 下绝不直写原始文本到 process.stderr；非中止失败时把 stderr 路由到 log.error 并提炼摘要。
+ */
+export function attachFfmpegStderr(proc, { log = null, signal = null, maxBytes = 8192 } = {}) {
+  let buf = '', reported = false;
+  const forward = Boolean(log && !log.ndjson);
+  const stream = proc?.stderr;
+  if (stream) {
+    stream.setEncoding('utf8');
+    stream.on('error', () => {});
+    stream.on('data', chunk => {
+      buf = (buf + chunk).slice(-maxBytes);
+      if (forward && !signal?.aborted) {
+        try { process.stderr.write(chunk); } catch { /* stderr 已关闭 */ }
+      }
+    });
+  }
+  const reportFailure = () => {
+    if (reported || signal?.aborted) return '';
+    reported = true;
+    const text = buf.trim();
+    if (!text) return '';
+    const lines = text.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+    if (!forward && log) for (const line of lines) log.error(line);
+    return lines.slice(-2).join('；').slice(0, 300);
+  };
+  return { reportFailure };
+}
+
 /** 跑一个子进程；signal 中止时 SIGKILL；exit 后若 close 迟迟不触发（Windows 句柄被兄弟进程继承）则宽限后销毁管道结算。stdout 只在 capture 时收集；stderr 留最后 8 KB 做报错 */
 export function run(bin, args, { cwd, signal, capture = false, live, timeoutMs = 0, closeGraceMs = 5000 } = {}) {
   return new Promise((resolve, reject) => {
