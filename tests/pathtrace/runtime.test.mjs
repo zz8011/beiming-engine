@@ -344,6 +344,36 @@ test('placeInCameraFrustum、projectBoxToPixels、createWaferHudMaterial 与 fra
   assert.equal(probed.summary[0].frameCount, 4);
 });
 
+test('definePathtraceFilm 的 set 钩子：载荷带出片编排的作业标记时写一行就删键，游戏状态只留 frame 与 hideTexts；没带的不写，格式不对的只删不写', () => {
+  const def = definePathtraceFilm(() => ({ scene: {}, camera: {}, renderFrame() {} }));
+  const logged = [];
+  const info = console.info;
+  console.info = (...a) => logged.push(a.map(String).join(' '));
+  // 照宿主的走法：set 钩子靠 tx.set 往游戏状态里写，载荷里别的键不进状态
+  const set = payload => { const state = {}; def.handlers.set({ set(k, v) { state[k] = v; } }, payload); return state; };
+  const tag = nonce => `${nonce}:23`;
+  try {
+    const payload = { frame: 22, hideTexts: true, __beimingServeJob: tag('a'.repeat(32)) };
+    assert.deepEqual(set(payload), { frame: 22, hideTexts: true });
+    assert.deepEqual(logged, [`[beiming-job:${tag('a'.repeat(32))}]`], '标记原样交给 console.info，由渲染程序冠 [game] 写错误输出');
+    assert.deepEqual(payload, { frame: 22, hideTexts: true }, '跑完 set 载荷里就不剩标记键');
+    // 打包探测、MCP 后端发的作业不带标记：一个字都不写
+    assert.deepEqual(set({ frame: 3 }), { frame: 3 });
+    assert.deepEqual(set({ frame: 4, hideTexts: false, __beimingServeJob: undefined }), { frame: 4, hideTexts: false });
+    assert.equal(logged.length, 1);
+    // 格式不对的（带换行往错误输出塞行、位数不对、大写、作业号不是整数、不是字符串）：键照样删，错误输出一个字不写
+    for (const bad of ['abc', `${tag('a'.repeat(32))}\n[game error] 伪造的一行`, tag('a'.repeat(31)), tag('A'.repeat(32)), `${'a'.repeat(32)}:1e7`, 23, null, { id: 23 }]) {
+      const p = { frame: 5, __beimingServeJob: bad };
+      assert.deepEqual(set(p), { frame: 5 });
+      assert.deepEqual(Object.keys(p), ['frame'], `格式不对的标记 ${JSON.stringify(bad)} 也要删掉`);
+    }
+    assert.equal(logged.length, 1);
+    // 旧运行时没有 __host_log：写不出标记只影响报错定位，作业不能因此失败
+    console.info = () => { throw new Error('__host_log is not defined'); };
+    assert.deepEqual(set({ frame: 6, __beimingServeJob: tag('b'.repeat(32)) }), { frame: 6 });
+  } finally { console.info = info; }
+});
+
 test('打包时给了片名字体，作品工厂函数就拿到当前片名的字形；没给的旧作品拿到 null，启动数据不变', { skip: noCanvas }, async () => {
   await withTempDir('bm-pt-title-', async dir => {
     const sdkDir = path.join(dir, 'sdk'), filmDir = path.join(dir, 'film');
