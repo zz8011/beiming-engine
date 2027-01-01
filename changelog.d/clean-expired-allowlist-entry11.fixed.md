@@ -1,1 +1,0 @@
-- 清理 `tools/compliance/allowlist.json` 中已于 `2026-12-31` 过期且随 `site/index.html` 重构失效的 `comp.aigc` 豁免条目（第 11 条），解除 `comp:scan` 与 `check:pre-push` 阻断；对作品画面与混音无影响。

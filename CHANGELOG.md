@@ -9,6 +9,51 @@
 
 ## [Unreleased]
 
+## [2.6.0] - 2027-01-01
+
+### Added
+
+- `film.json` 新增增量缓存的依赖声明：镜头的 `dependencies`（`clock`、`priorState`、`sharedAssets`、`randomStream`、`audio`、`globalParams`、`overlayIsolated`，写错类型或 `priorState` 引用不存在的镜头判错 `shot-dependencies-invalid`）、镜头的 `overlay` / `subtitles` / `prices`（叠加层内容）、镜头与片级的 `seed`、片级的 `globalParams`；`engine/production/film.schema.json` 同步登记这些字段。都不写也能出片，只是改稿时按保守口径重渲。
+- 新增 `engine/production/incremental.js`（镜头依赖解析、分层签名 `shotLayerSignatures`、整片摘要 `filmIncrementalDigest`、失效计划 `planIncrementalInvalidation`）与 `engine/core/hash.js`（页面可用的纯 JS SHA-256，与 `node:crypto` 逐位相同）。`engine/production/timeline.js` 和它静态 import 到的模块都不含 Node 内置模块，页面照常加载；顺序镜头链只带前序的定长摘要，镜头再多签名也不会翻倍膨胀。
+- 镜头时钟：镜头可写 `clockOriginFrame`（非负整数帧）声明固定的时钟原点，页面经 `pageTiming(json).at(t).clockT` 取镜头时钟秒交给场景的 `update`。配合 `dependencies.clock: "local"` 与源码审计（`proveShotLocalClock`），`update` 读了时钟形参的镜头只有声明了原点、且证明成立才算局部时钟：页面入口把 `clockT` 交给 `update`，时钟实参以外的实参不含页面时间名，页面时间名（`timing.at(…)` 的入参，必须是一个纯标识符）在页面入口里只能交给 `timing.at` 或当函数形参；前面的镜头改长度、增删镜头，本镜的画面与缓存键都不再跟着变（`retime` 的 ripple 不动原点，roll 让贴切点的原点跟切点走）。
+- `films/wonderx` 十个镜头迁到镜头时钟：`main.js` 把 `clockT` 交给场景、后处理与 HUD，`film.json` 声明 `clock: "local"`、`randomStream: "local"`（各镜是固定种子的 `createRng`）与等于入点的 `clockOriginFrame`。当前时间轴下画面逐位不变；首镜 ripple 后下游九镜的增量摘要不变。
+- E1 基准改按真实源码审计口径（`collectShotSources` 读真实源码，交给 `resolveShotDependencies` 判时钟域），`REPORT.md` 并列 PR #424 的注入声明口径、迁移前与迁移后的实测。
+- 新增 `engine/production/asymmetric-assembler.mjs`：E2 音画非对称媒体装配编译器（Closed-GOP 无重编拼接与逐包 SHA-256 校验、Float32 PCM 精确帧界对齐与 2–5 ms 升余弦交叉淡化、切点突变检测、单遍 AAC/Opus 封装与 EBU R128 后验门禁），附真实 FFmpeg 正负测 `tests/production/asymmetric-assembler.test.mjs`，对既有作品与主流程无侵入。
+- Replaced legacy Python `tools/build-showcase.py` with zero-dependency Node ESM static site builder (`tools/build-pages.mjs`) and SSOT documentation aggregator (`tools/lib/pages-docs.mjs`), wired to `pages-showcase-assets` Release metadata (`site/data/showcase-manifest.json`) with fail-closed L2 compliance and broken-link gates (`tests/site/build-pages.test.mjs`).
+- Upgraded GitHub Pages Studio UI (`site/index.html`, `site/css/app.css`, `site/js/app.js`) to an Editorial Darkroom bilingual interface with inline video preview, copyable CLI commands, SSOT docs filtering/search/drawer, pre-bound language toggle with visible error state, and `:focus-visible` accessibility rings.
+- Upgraded `tools/site-qa.mjs` with `1440x900` / `390x844` dual-viewport overflow checks, SSOT drawer & bilingual toggle assertions, and 6 verification screenshots; tightened `tools/build-pages.mjs` to enforce boolean `item.aigc`.
+- Added GitHub Pages deployment workflow (`.github/workflows/pages.yml`) with minimal permissions, 40-char SHA-pinned Actions, non-cancelling concurrency, and deterministic contract tests in `tests/ci/workflows.test.mjs`.
+- Closed PR #418 P2-1..5 in `site/`: safe DOM link resolution (`https:`/`http:` and repo-relative GitHub blob links, blocking `javascript:`/`data:`/`..` escapes), `h4-h6` & GFM pipe tables in the docs drawer, drawer `scrollTop = 0` reset on doc switch, MIT vs Route B (`packages/r3d`) license boundary disclosure, showcase `item.note` rendering & D12 wording calibration, and automated bilingual `data-site-error` banner coverage.
+- `beiming film prune <作品目录> [--apply] [--runs <run-id,…>]`（`tools/film/commands/prune.mjs`）：清一个作品 `out/` 里的历史运行与多余的步骤缓存。默认只预演，不删任何文件、不写任何文件；加 `--apply` 才删，删的时候拿着作品锁。默认保留：`out/latest` 指向的运行（点名也删不了）、目录里有 `master.mp4` 的运行（`run.json` 记成什么、缺不缺都一样）、最近 2 个完整运行；`latest-<kind>` 指向的运行与缺 `run.json` 的运行目录默认也留，要删用 `--runs` 逐个点名。缓存每个步骤按修改时间留最近 2 份，`frames` 逐帧缓存留 3 份，`.partial` 不碰。只认 run-id 运行目录与 `out/cache/`，其它目录、散落文件、符号链接一概不碰，条目里有链接或读不了的东西时整个条目留着并说明。预计释放量按物理占用算：硬链接共用的数据只算一次，还有别的链接留着的算 0；读不到有效的 inode / 硬链接数时退回按文件大小相加，并标注「估算未做硬链接去重」。`beiming film build` 结束时作品的 `out/` 物理占用超过 10 GiB 会多打一行带 `prune` 命令的提示（`--json` 时不打），不自动删任何东西。
+- 扩展 `core/kernel/director-spec.schema.json` 的 `$defs.optics` 可选字段，新增 `camera_move_id`（32 项枚举）、`anti_glitch_profile`（6 项枚举）、`is_still_macro`（boolean）与 `cut_style`（8 项枚举）并保持 `focal_length_mm` 超集兼容 9 档电影定焦；补充跨仓黄金夹具 `core/kernel/fixtures/positive_wave1_dop_optics.json` 与正负向契约单测，对既有 DirectorSpec v2 夹具与作品画面无影响。
+- 新增 `core/kernel/optics-directives.mjs`，承接 DirectorSpec v2 的 `shots[].optics.is_still_macro` 与 `shots[].optics.cut_style` 两项 DOP 指令，并把结果写进 FilmIR 镜头扩展的 `directives`（OTIO 侧车的视频 clip 与 `audio_cues` 轨同步带出）。两个可选字段缺省、或 `is_still_macro: false` 且 `cut_style` 不是 `silent_boom` / `j_cut` 时不写 `directives`，既有 DirectorSpec 作品的画面与混音零变化。
+- `optics.is_still_macro: true` 的镜头产出微距防微抖调色档 `directives.grade = ['hqdn3d=1.2:1.0:3.0:2.5']`：调色管线里原有的 `unsharp` 家族锐化（含 `unsharp_opencl` / `unsharp_vaapi`）一律摘掉，链尾挂时域加空域降噪，二次调用幂等不重复追加；锐化项是多段链或带 pad 标签时摘不干净，直接拒收（`DIRECTORSPEC_SHARPEN_NOT_REMOVABLE`），不静默放行也不连带删丢邻项。
+- `optics.cut_style: 'silent_boom'` 的镜头产出 `directives.audio.bgm_duck = { ta, tb, gain: 0.1, ramp_sec: 0.12 }`（镜头时间窗上 BGM 挖 -20 dB 槽）；配套纯 DSP：`silentBoomEnvelope` / `silentBoomGainAt` / `applySilentBoom` 做采样级线性斜坡，短于 240 ms 的窗口斜坡对称夹到半窗。
+- `optics.cut_style: 'j_cut'` 的镜头，切点之后最早的对白或旁白起点（`tts_anchors` / `symbolic_tts_anchors`，与 FilmIR 事件同一套帧量化）满足 `|t0 - jt| <= 0.65s` 且 `t0 >= 0.45s` 时产出 `directives.audio.j_cut = { cut_at, dialogue_at, audio_in }`，音频入点提前 0.35 s（`leadSec` 可改）并夹到不低于 0.05 s；画面切点与 OTIO 音频片段区间不动，不满足条件的对白保持原位。
+- 负数、NaN、非有限、逆序或零长的时间窗、非法采样率、非普通对象或带 getter 的选项与包络一律 fail-closed 拒收（`DIRECTORSPEC_INVALID_CUT_TIME` / `DIRECTORSPEC_INVALID_CUT_WINDOW` / `DIRECTORSPEC_INVALID_SAMPLE_RATE` / `DIRECTORSPEC_INVALID_OPTIONS`）。
+
+### Changed
+
+- CI `env-smoke` 提速：`tools/smoke-packed-packages.mjs` 新增无损分片参数 `--part c-final|c-previs|cli-abd-mcp`（不传参数仍默认跑全量，非法值立即 fail-closed 退出码 2），`.github/workflows/ci.yml` 的 `env-smoke-matrix` 在 Linux / Windows 各并行扇出 3 路（Windows 增加托管机 Defender 实时扫描排除），`env-smoke` 汇总门保持检查名不变并经 `gate-legs.mjs` 逐路核验全部 6 路结果。
+- CI P1 提速：并行拆分 `rust (core-render)` 为 `default` / `script-runtime` 两档并引入锁定 SHA-256 的 `cargo-nextest`（零重试）；基于基线实测对 `unit-shard`（8 片）与 `windows-paths`（15 路，含 `tests-offscreen-a/b` LPT 二分及 `env` 归并 `tests-bench`）无损重平衡；`render` hybrid 模式满载 5 槽 `ci-isolated-cpu` 池吃下 `tests-rest-a` 与 `tests-render-env`；补齐 `env-smoke-matrix` Windows Defender 排除静态与负向变异断言（BE-PR420-P2-3）。
+- 不兼容：镜头签名 `shotSignature(film, id, context)`（`engine/production/timeline.js`）改为依赖感知、默认保守失效。没写 `dependencies.clock: "local"` 的镜头，签名把镜头在片中的位置、全局事件帧、前序镜头的摘要都算进去：改前面镜头的长度（ripple）之后，后面的镜头一律重渲，不再静默复用位置已经变了的缓存（修前读全局时间 t 的片子会命中脏缓存）。升级后已有的画面缓存首次全部失效重算；对成片画面无影响。
+- 出片缓存键（`engine/render/build.mjs` 的 `pageTrees`）并入整片增量摘要，并与 `film.json` 的文件哈希用同一份归一化：只改镜头说明（`purpose`）、文档位置（`docs`）、流程标记（`flow`）不会让缓存失效。
+- 优化 `engine/render/lib/page-qa.mjs` 页面 QA 文字背景采样为惰性镜像：未接触文字的离屏画布不再提前分配与 1:1 双倍重放，遇写字、含字源合成或 `clip()` 时 fail-closed 物化快照并同步状态栈与路径，逐帧像素与文字对比度采样 100% 一致，C 路线 1080p 软渲耗时显著下降。
+- B 路线 `packages/r3d` 新增统一编译目录解析 `engine/native/r3d-target.mjs`、统一测试入口 `tools/r3d-test.mjs` 与必红防污染门禁 `tools/verify/r3d-target-guard.mjs`：默认在 Linux 自动探测可写的 `/mnt/data2` 单一共享 target 目录（否则跨平台回退 `<缓存>/beiming/r3d-target`），构建与 `cargo test` 共用同一目录，并在 Linux 本地默认关闭 release debuginfo / 仅 strip debuginfo（不触碰 macOS JIT entitlement）。
+
+### Fixed
+
+- 清理 `tools/compliance/allowlist.json` 中已于 `2026-12-31` 过期且随 `site/index.html` 重构失效的 `comp.aigc` 豁免条目（第 11 条），解除 `comp:scan` 与 `check:pre-push` 阻断；对作品画面与混音无影响。
+- `auditShotSourceClock`：`update` 读时钟形参的判定漏掉 `1 < t`、`; t && …`、换行、typeof / await / in / of 与三元分支这些写法，现在只有属性访问、对象键与赋值目标不算读取。
+- `auditShotSourceClock`：带括号的非 async 箭头 `update: (t) => …` 的签名一直匹配不上，只靠「无法解析」兜底，现在能识别并如实报原因。
+- 叠加层隔离的镜头，文本事件上挂的音频 / 节拍 cue 改动原先被当成只重做叠加层，现在整镜重渲。
+- E1 基准的综合判定原先漏掉局部文字延迟与事件均值两道门禁，现在必过门禁全到才标 PASS。
+- 修复 `tests/production/incremental-cache.test.mjs` 在 Node 22 `node --test` 子进程 V8 序列化通道下因测试内直接 `console.log` 写 `stdout` 及 `spawnSync` 继承 `NODE_TEST_CONTEXT` / `NODE_TEST_IPC` 触发 `#processRawBuffer` 反序列化崩溃的问题：全部 11 处测试日志改走 `t.diagnostic(...)` 并为子进程显式剥离 `NODE_TEST_CONTEXT` 与 `NODE_TEST_IPC`，对作品画面无影响。
+- 修复 D 路线光追桥接 `core/backends/pathtrace-worker.mjs` 在 `stdout` 早于 `stderr` 到达（Windows IOCP 跨 tick 竞态）、分块输出或含 `\r\n` 换行时未拦截着色代码语法错而误交图的问题，并补齐确定性负测。
+- 修复 `tools/site-qa.mjs` 启动/停止 `--server python` 时未等待完整子进程树退出及 Windows `venv`/`py` 启动器派生孙进程残留导致端口 `EADDRINUSE` 的问题（新增 `stdin` EOF 优雅关闭监听 socket、等待 stdio `close` 与跨平台进程树清理），对作品画面无影响。
+- 镜头时钟静态证明器升级为标准 `acorn` AST（`engine/production/shot-clock-audit.mjs`），拆除手写词法器与黑名单补丁，改为正向 `film.*` 安全白名单、全作用域污点传播（含属性/数组/集合写、逆序声明、形参默认值与 class 静态 getter）及调用图可达性判定，并将证明器彻底抽离浏览器模块图 `engine/production/timeline.js`。
+- `clockOriginFrame` 校验升级为非负安全整数（`Number.isSafeInteger(v) && v >= 0`），覆盖 `film-core.js`、`timeline.js` 与 `incremental.js`；补齐 E1 基准 `corePassAll` 独立降级回归负测。
+
 ## [2.5.0] - 2026-12-29
 
 ### Added
@@ -418,7 +463,8 @@
 - 声音 `audio/`：程序化音效、采样配乐、混音与自检。
 - 支持任意分辨率的原生渲染，RTX 工作站走 Vulkan 后端。Release 附 1920×1040 成片 `beiming.mp4` 和原生 3840×2080 成片 `beiming_4k.mp4`。
 
-[Unreleased]: https://github.com/zz8011/beiming-engine/compare/v2.5.0...HEAD
+[Unreleased]: https://github.com/zz8011/beiming-engine/compare/v2.6.0...HEAD
+[2.6.0]: https://github.com/zz8011/beiming-engine/compare/v2.5.0...v2.6.0
 [2.5.0]: https://github.com/zz8011/beiming-engine/compare/v2.4.0...v2.5.0
 [2.4.0]: https://github.com/zz8011/beiming-engine/compare/v2.3.2...v2.4.0
 [2.3.2]: https://github.com/zz8011/beiming-engine/compare/v2.3.1...v2.3.2

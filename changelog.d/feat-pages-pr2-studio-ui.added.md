@@ -1,2 +1,0 @@
-- Upgraded GitHub Pages Studio UI (`site/index.html`, `site/css/app.css`, `site/js/app.js`) to an Editorial Darkroom bilingual interface with inline video preview, copyable CLI commands, SSOT docs filtering/search/drawer, pre-bound language toggle with visible error state, and `:focus-visible` accessibility rings.
-- Upgraded `tools/site-qa.mjs` with `1440x900` / `390x844` dual-viewport overflow checks, SSOT drawer & bilingual toggle assertions, and 6 verification screenshots; tightened `tools/build-pages.mjs` to enforce boolean `item.aigc`.

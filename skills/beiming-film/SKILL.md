@@ -3,7 +3,7 @@ name: beiming-film
 description: 用北冥引擎（beiming 命令或 beiming mcp connect 的八个 MCP 工具）把一句话需求做成一部代码渲染的短片时用它：动画短片、样片、宣传片、片头、MV、讲解片，三渲二、水墨、水彩、浮世绘、白板讲解等风格，或物理光追的产品片。流程是选路线 → beiming new → 写需求和内容 → 样张给用户看 → 出小样、另找一个 agent 看片 → 毛病条条有着落 → 正式出片、看机器质检 → 用户看成片。只改 Three.js TSL 离屏着色模块走 beiming-tsl；只建三维模型走 beiming-model；纯剪辑现成素材、写剧本、做音乐不触发。
 metadata:
   internal: false
-  packageVersion: "2.5.0"
+  packageVersion: "2.6.0"
   contractVersion: "contract/4.0"
   capabilitiesFormat: "capabilities/1.0"
 ---
