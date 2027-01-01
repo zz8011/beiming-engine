@@ -1,1 +1,0 @@
-- B 路线 `packages/r3d` 新增统一编译目录解析 `engine/native/r3d-target.mjs`、统一测试入口 `tools/r3d-test.mjs` 与必红防污染门禁 `tools/verify/r3d-target-guard.mjs`：默认在 Linux 自动探测可写的 `/mnt/data2` 单一共享 target 目录（否则跨平台回退 `<缓存>/beiming/r3d-target`），构建与 `cargo test` 共用同一目录，并在 Linux 本地默认关闭 release debuginfo / 仅 strip debuginfo（不触碰 macOS JIT entitlement）。

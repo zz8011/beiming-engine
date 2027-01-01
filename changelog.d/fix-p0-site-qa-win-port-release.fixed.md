@@ -1,1 +1,0 @@
-- 修复 `tools/site-qa.mjs` 启动/停止 `--server python` 时未等待完整子进程树退出及 Windows `venv`/`py` 启动器派生孙进程残留导致端口 `EADDRINUSE` 的问题（新增 `stdin` EOF 优雅关闭监听 socket、等待 stdio `close` 与跨平台进程树清理），对作品画面无影响。

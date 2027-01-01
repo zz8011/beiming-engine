@@ -1,1 +1,0 @@
-- Replaced legacy Python `tools/build-showcase.py` with zero-dependency Node ESM static site builder (`tools/build-pages.mjs`) and SSOT documentation aggregator (`tools/lib/pages-docs.mjs`), wired to `pages-showcase-assets` Release metadata (`site/data/showcase-manifest.json`) with fail-closed L2 compliance and broken-link gates (`tests/site/build-pages.test.mjs`).
