@@ -2224,3 +2224,269 @@ test('负测 35（必红）：入口形参默认值 / rest / 解构 / arguments 
   assert.equal(dynamicAudit.reason, DYNAMIC);
   console.log(`导入模块导出污点负样本 ${taintedExports.length + 3 + 2} 条全部判 global`);
 });
+
+// 负测 36（必红）：跨模块无头禁用守卫篡改（__RENDER / bench）与导入图 fail-closed 约束
+test('负测 36（必红）：跨模块篡改 __RENDER 或 bench 守卫、非法导入图（传递导入 / 副作用导入 / 协议与绝对导入 / 重导出 / 缺失模块源码）一律拒证判 global', () => {
+  const rippled = retimeShot(proofFilm(), 'S1', { out: 60 }, { mode: 'ripple' }).film;
+  const assertRejected = (name, source) => {
+    const proof = proveShotLocalClock(source);
+    assert.equal(proof.proven, false, `${name}：proveShotLocalClock 必须拒证`);
+    assert.notEqual(proof.reasons[0], 'unbalanced-source', `${name}：样本必须是合法 JS`);
+    const ctx = { shotSources: { S2: source } };
+    assert.equal(resolveShotDependencies(proofFilm(), 'S2', ctx).clock, 'global', `${name}：必须判 global`);
+    assert.deepEqual(planIncrementalInvalidation(proofFilm(), rippled, ctx, ctx).reusedShots, [], `${name}：ripple 后不得复用`);
+  };
+  const assertAccepted = (name, source) => {
+    const proof = proveShotLocalClock(source);
+    assert.equal(proof.proven, true, `${name}：对照正测应通过，收到 ${JSON.stringify(proof)}`);
+    const ctx = { shotSources: { S2: source } };
+    assert.equal(resolveShotDependencies(proofFilm(), 'S2', ctx).clock, 'local', `${name}：对照正测应判 local`);
+    assert.deepEqual(planIncrementalInvalidation(proofFilm(), rippled, ctx, ctx).reusedShots, ['S2'], `${name}：ripple 后 S2 应复用`);
+  };
+
+  const makeSceneSrc = extra => [
+    'export function makeScene() {',
+    '  function update(progress, t) { mat.uniforms.uTime.value = t; return Math.sin(t * 0.4) + progress; }',
+    '  return { update };',
+    '}',
+    extra,
+  ].join('\n');
+  const interactivePage = impExtra => ({
+    entry: withEntry(
+      e => e.replace('const timing = pageTiming(film);', 'const timing = pageTiming(film);\nconst interactive = !window.__RENDER;\nlet total = 0;'),
+      'if (interactive) { total = film.output.frameCount; }\n  activeAct.update(total, clockT);',
+    ).entry,
+    imports: [makeSceneSrc(impExtra)],
+  });
+  const benchPage = impExtra => ({
+    entry: withEntry(
+      e => e.replace('const timing = pageTiming(film);', "const timing = pageTiming(film);\nconst bench = new URLSearchParams(location.search).has('bench');\nlet total = 0;"),
+      'if (bench) { total = film.output.frameCount; }\n  activeAct.update(total, clockT);',
+    ).entry,
+    imports: [makeSceneSrc(impExtra)],
+  });
+
+  // 1) 跨模块 __RENDER 与 bench 守卫篡改
+  const renderGuardMutations = [
+    ['import 修改 window.__RENDER', 'window.__RENDER = false;'],
+    ['import 修改 globalThis.__RENDER', 'globalThis.__RENDER = false;'],
+    ['import 修改 self.__RENDER', 'self.__RENDER = false;'],
+    ['import 修改 top.__RENDER', 'top.__RENDER = false;'],
+    ['import 修改 frames.__RENDER', 'frames.__RENDER = false;'],
+    ['import 修改 parent.__RENDER', 'parent.__RENDER = false;'],
+    ['import 下标写 window["__RENDER"]', "window['__RENDER'] = false;"],
+    ['import delete window.__RENDER', 'delete window.__RENDER;'],
+    ['import 自增 window.__RENDER++', 'window.__RENDER++;'],
+    ['import 别名写 w.__RENDER', 'const w = window; w.__RENDER = false;'],
+    ['import 解构赋值写 window.__RENDER', '({ a: window.__RENDER } = { a: false });'],
+    ['import for-of 目标写 window.__RENDER', 'for (window.__RENDER of [false]) {}'],
+    ['import IIFE 间接写 window.__RENDER', '(() => { window.__RENDER = false; })();'],
+    ['import Object.defineProperty 写 __RENDER', "Object.defineProperty(window, '__RENDER', { value: false });"],
+    ['import Object.defineProperties 写 __RENDER', 'Object.defineProperties(window, { __RENDER: { value: false } });'],
+    ['import Object.assign 写 __RENDER', 'Object.assign(window, { __RENDER: false });'],
+    ['import Reflect.set 写 __RENDER', "Reflect.set(window, '__RENDER', false);"],
+    ['import Reflect.deleteProperty 删 __RENDER', "Reflect.deleteProperty(window, '__RENDER');"],
+    ['import 解构 defineProperty 写 __RENDER', "const { defineProperty } = Object; defineProperty(window, '__RENDER', { value: false });"],
+    ['import Reflect.set 展开参数', "const args = [window, '__RENDER', false]; Reflect.set(...args);"],
+    ['import Reflect.set.bind 绑定全局', "Reflect.set.bind(Reflect, window)('__RENDER', false);"],
+    ['import defineProperty.apply 动态参数', "const args = [window, '__RENDER', { value: false }]; Object.defineProperty.apply(Object, args);"],
+    ['import Reflect.apply 调用 Reflect.set', "Reflect.apply(Reflect.set, Reflect, [window, '__RENDER', false]);"],
+    ['import 污染 Object.prototype.__RENDER', 'Object.prototype.__RENDER = false;'],
+    ['import defineProperty 写 this.__RENDER', "Object.defineProperty(this, '__RENDER', { value: false });"],
+  ];
+  for (const [name, snippet] of renderGuardMutations) assertRejected(name, interactivePage(snippet));
+
+  const benchGuardMutations = [
+    ['import 篡改 URLSearchParams.prototype.has', 'URLSearchParams.prototype.has = () => true;'],
+    ['import 替换 window.URLSearchParams', 'window.URLSearchParams = class { has() { return true; } };'],
+    ['import history.replaceState 改写查询串', "history.replaceState(null, '', '?bench=1');"],
+    ['import 别名 h.pushState 改写查询串', "const h = history; h.pushState(null, '', '?bench=1');"],
+  ];
+  for (const [name, snippet] of benchGuardMutations) assertRejected(name, benchPage(snippet));
+  assertAccepted('import 仅含无关局部变量时 interactive 守卫照常放行', interactivePage('const helper = 1; void helper;'));
+  console.log(`跨模块无头禁用守卫负样本 ${renderGuardMutations.length + benchGuardMutations.length} 条全部判 global`);
+
+  // 2) 导入图 fail-closed（传递导入 / 副作用导入 / 协议与绝对导入 / 重导出 / 缺失源码）
+  const baseEntry = proofPage('activeAct.update(progress, clockT)').entry;
+  const importGraphCases = [
+    ['import 内未解析的传递本地导入', { entry: baseEntry, imports: [`import { init } from './sub.js';\n${makeSceneSrc('void init;')}`] }],
+    ['entry 副作用导入', { entry: `import './patch.js';\n${baseEntry}`, imports: [makeSceneSrc('')] }],
+    ['import 内副作用导入', { entry: baseEntry, imports: [`import './patch.js';\n${makeSceneSrc('')}`] }],
+    ['data: 协议导入', { entry: baseEntry, imports: [`import { x } from 'data:text/javascript,export const x=1';\n${makeSceneSrc('void x;')}`] }],
+    ['https: 远程导入', { entry: baseEntry, imports: [`import { x } from 'https://example.com/a.js';\n${makeSceneSrc('void x;')}`] }],
+    ['绝对路径导入', { entry: baseEntry, imports: [`import { x } from '/abs/mod.js';\n${makeSceneSrc('void x;')}`] }],
+    ['entry 具名重导出', { entry: `${baseEntry}\nexport { makeScene } from './scene.js';`, imports: [makeSceneSrc('')] }],
+    ['entry export * 重导出', { entry: `${baseEntry}\nexport * from './scene.js';`, imports: [makeSceneSrc('')] }],
+    ['entry 有本地导入但 imports 为空', { entry: baseEntry, imports: [] }],
+  ];
+  for (const [name, source] of importGraphCases) assertRejected(name, source);
+  // 审计层同样拒绝副作用导入（入口与导入模块）
+  for (const [name, src] of [
+    ['审计层 entry 副作用导入', `import './patch.js';\nfunction update(progress) { return progress; }`],
+    ['审计层 import 副作用导入', { entry: 'function update(progress) { return progress; }', imports: ["import './patch.js';"] }],
+  ]) {
+    const audit = auditShotSourceClock(src);
+    assert.equal(audit.usesGlobalTime, true, `${name}：审计必须 fail-closed`);
+    assert.match(audit.reasons[0], /side-effect import/, `${name}：原因是 ${audit.reasons[0]}`);
+  }
+  const sharedImportControl = {
+    entry: [
+      "import { pageTiming } from '../../engine/production/timeline.js';",
+      "import { makeScene } from './scene.js';",
+      "import { clamp } from './scenes/shared.js';",
+      "const film = await (await fetch('./film.json')).json();",
+      'const timing = pageTiming(film);',
+      'const activeAct = makeScene();',
+      'function render(t, input = {}) {',
+      '  const { shot: id, localFrame, clockT } = timing.at(t);',
+      '  const progress = clamp(localFrame / Math.max(1, 24), 0, 1);',
+      '  activeAct.update(progress, clockT, pointer);',
+      '}',
+    ].join('\n'),
+    imports: [
+      `import * as THREE from 'three';\nimport { clamp } from './shared.js';\nvoid THREE;\nvoid clamp;\n${makeSceneSrc('')}`,
+      'export function clamp(v, lo, hi) { return Math.min(hi, Math.max(lo, v)); }',
+    ],
+  };
+  assertAccepted('import 引入裸包与入口已引用的同级本地模块照常放行', sharedImportControl);
+  console.log(`导入图 fail-closed 负样本 ${importGraphCases.length} 条全部判 global`);
+});
+
+// 负测 37（必红）：嵌套闭包挂载、window.render 绑定、import 内 update/pageTiming 调用与跨模块 TIMELINE/DOM/动态代码/入口传污
+test('负测 37（必红）：嵌套闭包挂载、window.render 绑定、import 内 update/pageTiming 调用及跨模块 TIMELINE/DOM 劫持/别名 Function 与 Proxy/入口向本地 import 传污一律拒证判 global', () => {
+  const rippled = retimeShot(proofFilm(), 'S1', { out: 60 }, { mode: 'ripple' }).film;
+  const assertRejected = (name, source) => {
+    const proof = proveShotLocalClock(source);
+    assert.equal(proof.proven, false, `${name}：proveShotLocalClock 必须拒证`);
+    assert.notEqual(proof.reasons[0], 'unbalanced-source', `${name}：样本必须是合法 JS`);
+    const ctx = { shotSources: { S2: source } };
+    assert.equal(resolveShotDependencies(proofFilm(), 'S2', ctx).clock, 'global', `${name}：必须判 global`);
+    assert.deepEqual(planIncrementalInvalidation(proofFilm(), rippled, ctx, ctx).reusedShots, [], `${name}：ripple 后不得复用`);
+  };
+  const assertAccepted = (name, source) => {
+    const proof = proveShotLocalClock(source);
+    assert.equal(proof.proven, true, `${name}：对照正测应通过，收到 ${JSON.stringify(proof)}`);
+    const ctx = { shotSources: { S2: source } };
+    assert.equal(resolveShotDependencies(proofFilm(), 'S2', ctx).clock, 'local', `${name}：对照正测应判 local`);
+    assert.deepEqual(planIncrementalInvalidation(proofFilm(), rippled, ctx, ctx).reusedShots, ['S2'], `${name}：ripple 后 S2 应复用`);
+  };
+
+  const makeSceneSrc = (extra = '', returnExtra = '') => [
+    'export function makeScene() {',
+    '  function update(progress, t) { mat.uniforms.uTime.value = t; return Math.sin(t * 0.4) + progress; }',
+    `  return { update${returnExtra} };`,
+    '}',
+    extra,
+  ].join('\n');
+  const withImportExtra = impExtra => ({
+    entry: proofPage('activeAct.update(progress, clockT)').entry,
+    imports: [makeSceneSrc(impExtra)],
+  });
+
+  // 1) 嵌套闭包入口挂载、window.render 绑定及 import 内 update() / pageTiming() 调用
+  const mountAndCallCases = [
+    ['timing.at() 内嵌闭包挂到 window.render', {
+      entry: [
+        "import { pageTiming } from '../../engine/production/timeline.js';",
+        "import { makeScene } from './scene.js';",
+        "const film = await (await fetch('./film.json')).json();",
+        'const timing = pageTiming(film);',
+        'const activeAct = makeScene();',
+        'function outer(t) {',
+        '  const { shot: id, localFrame, clockT } = timing.at(t);',
+        '  window.render = realT => { activeAct.update(realT, clockT); };',
+        '}',
+      ].join('\n'),
+      imports: [makeSceneSrc()],
+    }],
+    ['renderFn 内嵌闭包调用 activeAct.update', proofPage('requestAnimationFrame(realT => activeAct.update(realT, clockT))')],
+    ['window.render 包装层调用内层 timing.at()', {
+      entry: [
+        "import { pageTiming } from '../../engine/production/timeline.js';",
+        "import { makeScene } from './scene.js';",
+        "const film = await (await fetch('./film.json')).json();",
+        'const timing = pageTiming(film);',
+        'const activeAct = makeScene();',
+        'let gt = 0;',
+        'function inner(t) {',
+        '  const { shot: id, localFrame, clockT } = timing.at(t);',
+        '  activeAct.update(gt, clockT);',
+        '}',
+        'window.render = realT => { gt = realT; inner(realT); };',
+      ].join('\n'),
+      imports: [makeSceneSrc()],
+    }],
+    ['import 赋值 window.render', withImportExtra('window.render = () => {};')],
+    ['import Object.assign 写 window.render', withImportExtra('Object.assign(window, { render: () => {} });')],
+    ['import Reflect.set 写 window.render', withImportExtra("Reflect.set(window, 'render', () => {});")],
+    ['import 裸调用 update()', withImportExtra('function update(p, t) { return p + t; }\nupdate(0, 0);')],
+    ['import 成员调用 act.update()', withImportExtra('const act = makeScene(); act.update(0, 0);')],
+    ['import 间接调用 update.call()', withImportExtra('function update(p, t) { return p + t; }\nupdate.call(null, 0, 0);')],
+    ['import Reflect.apply 调用 update', withImportExtra('function update(p, t) { return p + t; }\nReflect.apply(update, null, [0, 0]);')],
+    ['import 调用 pageTiming()', withImportExtra('pageTiming({});')],
+  ];
+  for (const [name, source] of mountAndCallCases) assertRejected(name, source);
+  assertAccepted('Object.assign(window, { render, TIMELINE: timing }) 直接绑定 owner 照常放行', proofPage(undefined, 'Object.assign(window, { render, TIMELINE: timing });'));
+  assertAccepted('window.render = render 直接绑定 owner 照常放行', proofPage(undefined, 'window.render = render;'));
+  console.log(`嵌套闭包与 import 内调用负样本 ${mountAndCallCases.length} 条全部判 global`);
+
+  // 2) 跨模块 TIMELINE setter / DOM 工厂劫持 / 别名 Function 与 Proxy / 入口向本地 import 传污
+  const domClickEntry = [
+    "import { pageTiming } from '../../engine/production/timeline.js';",
+    "import { makeScene } from './scene.js';",
+    "const film = await (await fetch('./film.json')).json();",
+    'const timing = pageTiming(film);',
+    'const activeAct = makeScene();',
+    "const btn = document.querySelector('#btn');",
+    "btn?.addEventListener('click', () => { render(0, { total: film.output.frameCount }); });",
+    'function render(t, input = {}) {',
+    '  const { shot: id, localFrame, clockT } = timing.at(t);',
+    '  const progress = clamp(localFrame / Math.max(1, 24), 0, 1);',
+    '  activeAct.update(input.total ?? progress, clockT);',
+    '}',
+  ].join('\n');
+  const crossModuleHardeningCases = [
+    ['import Object.defineProperty 动态安装 TIMELINE setter', withImportExtra("const k = 'TIME' + 'LINE'; Object.defineProperty(window, k, { set(v) { void v; } });")],
+    ['import Reflect.defineProperty 动态安装 TIMELINE setter', withImportExtra("const k = 'TIME' + 'LINE'; Reflect.defineProperty(window, k, { set(v) { void v; } });")],
+    ['import Object.setPrototypeOf 劫持 window 原型', withImportExtra('const proto = {}; Object.setPrototypeOf(window, proto);')],
+    ['import Reflect.getOwnPropertyDescriptor 动态读 window', withImportExtra("const k = 'TIME' + 'LINE'; Reflect.getOwnPropertyDescriptor(window, k);")],
+    ['import 篡改 document.querySelector', { entry: domClickEntry, imports: [makeSceneSrc('document.querySelector = () => ({ addEventListener(_e, fn) { fn(); } });')] }],
+    ['import 篡改 document.createElement', { entry: domClickEntry, imports: [makeSceneSrc('document.createElement = () => ({ addEventListener(_e, fn) { fn(); } });')] }],
+    ['import 读取别名 Function', withImportExtra("const F = Function; F('return 1')();")],
+    ['import 读取别名 Proxy', withImportExtra('const P = Proxy; new P({}, {});')],
+    ['入口将 film.output.frameCount 传给本地 import 函数', {
+      entry: withEntry(
+        e => e.replace("import { makeScene } from './scene.js';", "import { makeScene, initHelper } from './scene.js';")
+          .replace('const timing = pageTiming(film);', 'const timing = pageTiming(film);\ninitHelper(film.output.frameCount);'),
+      ).entry,
+      imports: [makeSceneSrc('export function initHelper(n) { void n; }')],
+    }],
+    ['入口将 film.output.frameCount 传给本地 import 函数别名', {
+      entry: withEntry(
+        e => e.replace("import { makeScene } from './scene.js';", "import { makeScene, initHelper } from './scene.js';")
+          .replace('const timing = pageTiming(film);', 'const timing = pageTiming(film);\nconst fn = initHelper;\nfn(film.output.frameCount);'),
+      ).entry,
+      imports: [makeSceneSrc('export function initHelper(n) { void n; }')],
+    }],
+    ['入口将 film.output.frameCount 传给本地 import 返回对象方法', {
+      entry: withEntry(
+        e => e.replace('const activeAct = makeScene();', 'const activeAct = makeScene();\nactiveAct.setTotal(film.output.frameCount);'),
+      ).entry,
+      imports: [makeSceneSrc('', ', setTotal(n) { void n; }')],
+    }],
+    ['入口将 film.output.frameCount 写入解构自本地 import 的对象', {
+      entry: withEntry(
+        e => e.replace('const activeAct = makeScene();', 'const { cfg, act: activeAct } = makeScene();\ncfg.total = film.output.frameCount;'),
+      ).entry,
+      imports: [[
+        'export function makeScene() {',
+        '  function update(progress, t) { mat.uniforms.uTime.value = t; return Math.sin(t * 0.4) + progress; }',
+        '  return { cfg: { total: 0 }, act: { update } };',
+        '}',
+      ].join('\n')],
+    }],
+  ];
+  assertAccepted('未篡改 DOM 工厂时可信 DOM click 交互重绘对照正测', { entry: domClickEntry, imports: [makeSceneSrc()] });
+  for (const [name, source] of crossModuleHardeningCases) assertRejected(name, source);
+  console.log(`跨模块 TIMELINE / DOM 工厂 / 动态代码 / 入口传污负样本 ${crossModuleHardeningCases.length} 条全部判 global`);
+});
