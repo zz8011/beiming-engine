@@ -54,14 +54,14 @@ fn brought(world: &World, e: Entity) -> [bool; 3] {
 }
 
 /// Each brought component the camera no longer needs taken off.
-fn take_off_brought(world: &mut World, e: Entity, by: &mut [bool; 3]) {
+fn take_off_brought(world: &mut World, e: Entity, vals: &Vals, by: &mut [bool; 3]) {
     use bevy::core_pipeline::prepass::{DeferredPrepass, DepthPrepass, NormalPrepass};
     let w = world.entity(e);
     let ao = w.contains::<bevy::pbr::ScreenSpaceAmbientOcclusion>() || w.contains::<crate::outline::InkOutline>();
     // a pass after the camera reads its prepasses (--aov, BEIMING_R3D_PASS): they stay
     let read = w.contains::<PrepassRead>();
     let need = [
-        w.contains::<bevy::post_process::bloom::Bloom>() || w.contains::<bevy::pbr::AtmosphereSettings>() || w.contains::<DeferredPrepass>(),
+        w.contains::<bevy::post_process::bloom::Bloom>() || w.contains::<bevy::pbr::AtmosphereSettings>() || w.contains::<DeferredPrepass>() || on::wants_hdr(vals),
         ao || read || w.contains::<bevy::post_process::motion_blur::MotionBlur>() || w.contains::<DeferredPrepass>(),
         ao || read,
     ];
@@ -124,7 +124,7 @@ pub fn sync(world: &mut World, extra: &[Group]) {
         for i in 0..3 {
             by[i] |= now[i] && !had[i];
         }
-        take_off_brought(world, e, &mut by);
+        take_off_brought(world, e, &vals, &mut by);
         let single = vals.contains_key("ssao") || vals.contains_key("aa") || world.get::<PrepassRead>(e).is_some();
         let want = if single { Msaa::Off } else { own };
         let deferred = world.get::<bevy::core_pipeline::prepass::DeferredPrepass>(e).is_some();
@@ -187,6 +187,19 @@ mod tests {
         sync(&mut w, &[]);
         assert!(w.get::<bevy::pbr::AtmosphereSettings>(e).is_none() && w.get::<bevy::light::AtmosphereEnvironmentMapLight>(e).is_none());
         assert_eq!(w.query::<&bevy::light::Atmosphere>().iter(&w).count(), 0);
+        assert!(w.get::<bevy::camera::Hdr>(e).is_none());
+    }
+
+    #[test]
+    fn a_grade_keeps_one_camera_while_it_moves_up_from_zero() {
+        let (mut w, e) = world(row(&[("grade_temperature", V::N(0.0))]));
+        assert!(w.get::<bevy::camera::Hdr>(e).is_some());
+        set(&mut w, row(&[("grade_temperature", V::N(0.1))]));
+        sync(&mut w, &[]);
+        assert!(w.get::<bevy::camera::Hdr>(e).is_some());
+        // a vignette alone wants none: what the grade brought goes with it
+        set(&mut w, row(&[("vignette", V::N(0.3))]));
+        sync(&mut w, &[]);
         assert!(w.get::<bevy::camera::Hdr>(e).is_none());
     }
 

@@ -314,7 +314,7 @@ async function runGroups(sub, opts, input) {
         const silent = ctx.film?.audioMode === 'none';   // 成片里只有一条静音音轨，事件里留着的声音名不算数
         if (silent || !events.some(e => e.needsSound)) {
           const why = silent ? '作品声明无声（audio.mode 是 none）' : opts.events ? `${opts.events} 里没有要求有声的事件` : '作品描述没有要求有声的事件（events[].audio / sfx / cue）';
-          if (sub === 'sync') throw new QaError('usage.bad-value', why, { hint: silent ? '无声片没有声音可对' : '用 --events 指定事件表，或在 film.json 的 events 里给事件写 audio', exitCode: EXIT.USAGE });
+          if (sub === 'sync') throw new QaError('usage.nothing-to-check', why, { hint: silent ? '无声片没有声音可对' : '用 --events 指定事件表，或在 film.json 的 events 里给事件写 audio', exitCode: EXIT.USAGE });
           skipped.push({ group: 'sync', reason: why });
           continue;
         }
@@ -396,7 +396,7 @@ function printHuman(report) {
   const lines = [`${report.ok ? '✔ 机器检查通过' : '✘ 机器检查不通过'}\u3000档位 ${report.profile.id}${report.input ? `\u3000${report.input.path}` : ''}`];
   for (const c of report.checks) {
     lines.push(`  ${W[c.status].padEnd(4)} ${c.id.padEnd(22)} ${String(c.value ?? '').slice(0, 70)}`);
-    for (const f of (c.findings || []).filter(x => x.status === 'fail' || x.status === 'warn').slice(0, 4)) lines.push(`         · ${f.message}`);
+    for (const f of (c.findings || []).filter(x => x.status === 'fail' || x.status === 'warn').slice(0, 4)) lines.push(`         · ${f.message}${f.status === 'fail' && f.hint ? `\n           改法：${f.hint}` : ''}`);
   }
   if (report.skipped.length) lines.push(`  未执行：${report.skipped.map(s => `${s.group}（${s.reason}）`).join('；')}`);
   for (const w of report.warnings) lines.push(`  提示：${w}`);

@@ -17,7 +17,7 @@
 
 ```sh
 beiming setup                                         # 无头 Chromium、目录内的 .venv（声音脚本的 numpy / scipy / soundfile / numba）；在引擎仓库里还装 node 依赖
-beiming install r3d                                   # 渲染程序：装 npm 包时已自动装过，没装上才要补跑；装好自动找到，不用设 R3D_BIN
+beiming install r3d                                   # 渲染程序：装 npm 包或 beiming setup 时已自动装过，没装上才要补跑；装好自动找到，不用设 R3D_BIN
 beiming doctor --route b                              # 逐项核对；缺什么按它给的命令补
 
 beiming new b my-film --title 我的片子                 # 从 routes/b-native/template 复制到 films/my-film/（名字只用小写 ASCII）
@@ -54,9 +54,13 @@ films/<名字>/
   review/        用户的原话、看片的答卷和毛病的着落（film review 写，提交）
 ```
 
-`out/<run-id>/`（run-id = `YYYYMMDD-HHMMSS-<短提交>[-dirty]`）：`master.mp4`（原生视频轨**逐位复制** + AAC 48 kHz，母版不二次有损）、`web.mp4`（交付网页版：H.264 High、yuv420p、BT.709 有限范围且四个色彩标签写全、AAC 48 kHz 立体声、−14 LUFS ±1、真峰值 ≤ −1 dBTP；交付档位按 film.json 或尺寸帧率推断，见 `engine/native/delivery.mjs`）、`check.json`（运行时自带的成片检查：字幕裁切、安全区、对比度、冻帧、频闪；`error` 或旧版 `P0` / `P1` 即 exit 4）、`qa/report.json` 与 `qa/report.md`（仓库的机器 QA 门 `tools/qa`：规格、色彩、响度、画面、声画、底板；硬门不通过 exit 4）、`run.json`、`contact.jpg`、`player.html`、`framemd5.txt`、`render.log`。
+`events` 里的 `audio` 只能写声音编号（如模版的 `title.bell`：英文字母、数字和 `. _ : -`），写成一句描述会被拦；说明写在 `note`。
 
-`run.json`（附录 C8）：`tools.r3d` 是运行时版本，`runtime` 记平台、`sourceTree` 与可执行文件实测 sha256；`actualDevice`（显卡）、`actualGraphicsBackend`（运行时日志里认出的 metal / vulkan / dx12）、`softwareFallback`、`actualEncoder`（母版的原生编码器与网页版的 libx264）；`inputs` 记作品每个源文件（含 film.tsx）与每个素材的 sha256、准备阶段的工具版本；`output` 是交付件的路径、哈希、尺寸、帧数、像素格式与色彩；`frameHashes`、`audio`（实测响度与增益）、`aigc`、`timing`。`status`：机器 QA 通过记 `passed`（`technicalAcceptance` 同时记 passed 并附报告路径），`--skip-qa` 或草图帧记 `rendered`，失败记 `failed`；`creativeAcceptance` 始终是 not-reviewed——技术通过不等于用户认可（D08）。末尾用 `engine/production/project.js` 的校验器自检，结论在 `selfCheck`。
+`film stills` 和小样只认交付尺寸。磨画面想用小画幅：复制一份作品，`film.json` 里拿掉 `output.profile` 和 `deliveries`、把 `width`、`height` 改小，用 `beiming b render films/<名> --at 0,36,71` 出图（`--run-dir <目录>` 指定放哪）。
+
+`out/<run-id>/`（run-id = `YYYYMMDD-HHMMSS-<短提交>[-dirty]`）：`master.mp4`（渲染程序交给 FFmpeg、用 libx264 CRF 14 压的视频轨**逐位复制** + AAC 48 kHz，母版不二次有损）、`web.mp4`（交付网页版：H.264 High、yuv420p、BT.709 有限范围且四个色彩标签写全、AAC 48 kHz 立体声、−14 LUFS ±1、真峰值 ≤ −1 dBTP；交付档位按 film.json 或尺寸帧率推断，见 `engine/native/delivery.mjs`）、`check.json`（运行时自带的成片检查：字幕裁切、安全区、对比度、冻帧、频闪；`error` 或旧版 `P0` / `P1` 即 exit 4）、`qa/report.json` 与 `qa/report.md`（仓库的机器 QA 门 `tools/qa`：规格、色彩、响度、画面、声画、底板；硬门不通过 exit 4）、`run.json`、`contact.jpg`、`player.html`、`framemd5.txt`、`render.log`。
+
+`run.json`（附录 C8）：`tools.r3d` 是运行时版本，`runtime` 记平台、`sourceTree` 与可执行文件实测 sha256；`actualDevice`（显卡）、`actualGraphicsBackend`（运行时日志里认出的 metal / vulkan / dx12）、`softwareFallback`、`actualEncoder`（母版和网页版都是 libx264）；`inputs` 记作品每个源文件（含 film.tsx）与每个素材的 sha256、准备阶段的工具版本；`output` 是交付件的路径、哈希、尺寸、帧数、像素格式与色彩；`frameHashes`、`audio`（实测响度与增益）、`aigc`、`timing`。`status`：机器 QA 通过记 `passed`（`technicalAcceptance` 同时记 passed 并附报告路径），`--skip-qa` 或草图帧记 `rendered`，失败记 `failed`；`creativeAcceptance` 始终是 not-reviewed——技术通过不等于用户认可（D08）。末尾用 `engine/production/project.js` 的校验器自检，结论在 `selfCheck`。
 
 ## 能力清单
 
@@ -71,7 +75,7 @@ films/<名字>/
 | 把模型的贴图换成 KTX2（省显存） | 代码生成的 `models` 条目加 `ktx2: true`，或导出命令加 `--ktx2`：内嵌的不透明 PNG 贴图换成 KTX2（显存约为原来的四分之一），带透明度、宽高不是 4 的倍数的留原样，逐张结果写进报告的 `ktx2.images`；可以和 `lods` 一起用，每一级都换。默认不转 | 已实测：无头浏览器用 KTX2 加载器回读落盘的文件，和转换前的贴图逐像素比（测试图案 34 dB）。**原生运行时能不能读这种贴图没有验证过，给它用的模型先别开** |
 | 图片 | `images`（`edge` 有机软边 / 圆形收边，`crop` 裁一块、`flip` 翻转）；`<Backdrop>` 二维底板、`<PlateCard>` 三维面片 | 已实测（`crop` / `flip` 只有单测） |
 | A / C 路线的页面作品 | `sequences` 写 `page`：逐帧渲成图集（`<SequencePlane>`）或透明逐帧 PNG（`<FrameSequence>`） | 已实测：《北冥》页面 → 面片；毛笔片名页面 → 透明叠层 |
-| 视频 / 图片序列 | `sequences` 写 `video` / `frames` | 视频已实测；图片目录未单独实测 |
+| 视频 / 图片序列 | `sequences` 写 `video` / `frames` | 视频、图片目录都已实测（图片目录：236 张 1920×1080 PNG 当透明叠层） |
 
 组件库 `engine/native/index.ts`：`math.ts`（re-export `engine/core` 的确定性数学与一拍二 / 一拍三时钟）、`palette.ts`、`camera.tsx`（`ShotCamera` 分段机位）、`view.js`（投影 / 反投影、`cardInView` 按屏幕框摆卡片、`skyShift` 天空跟镜头、`headingYaw` / `behind` 载具朝向与尾迹）、`layers.tsx`（`Backdrop`、`PlateCard`、`SequencePlane`、`FrameSequence`、`PaperOverlay`、`Vignette`、`Glow`）、`toon.tsx`（`ToonModel` 分材质卡通覆盖、`ToonBox`）、`title.tsx`（`TitleReveal` 逐字落定、`Caption` 字幕）、`post.ts`（`gradePass`、`paperPass`）、`surface.ts`（`waterWesl`、`ribbonWesl`）。Node 侧：`prepare.mjs`、`sequence.mjs`、`edge.mjs`、`film.mjs`、`delivery.mjs`、`runtime.mjs`、`cli.mjs`、`bridge/*.mjs`。
 
@@ -134,7 +138,7 @@ films/<名字>/
 | 两道闸 | `tests/native/gates.test.mjs`（假运行时 + FFmpeg 造片） | ComfyUI 队列忙时草图帧也 exit 5、不建运行目录；成片检查 P1 → exit 4、`checks.r3dCheck.ok = false`；失败信封带 `runJson` 与成片 |
 | 模版出片 | `new-film b` → `prepare` → `native.mjs` | exit 0：1920×1080 / 24fps / 108 帧，web-1080p24，−14.1 LUFS / −1.5 dBTP，`check.json`（`beiming-r3d floor`）文字全过（含对比度 ≥ 3:1），机器 QA 通过（29 过 2 提示），run.json `status: passed`、`selfCheck.ok` |
 | 例片出片 | `prepare examples/r3d` → `native.mjs examples/r3d` | 1920×1040 / 240 帧，beiming-1040p24，−14.0 LUFS / −3.2 dBTP，`check.json`（`beiming-r3d floor`）无问题；机器 QA 唯一的硬门是 `known-issues.open`（台账里 QA-B-001 仍是 open，待 QA 包核对关闭；QA-B-002 未修）→ 目前 exit 4，这是如实的结论 |
-| 可复现性 | 同一提交渲两次，比对两次的 `framemd5.txt` | 模版与例片的母版解码后逐帧相同；网页版视频与音频码流逐字节相同（只有 comment 里的运行 id 不同）；原生 VideoToolbox 码流两次不同。（历史 5090 记录：197/240 相同、最大差 6，所以阈值仍写「最大差 ≤ 8、PSNR ≥ 70 dB」） |
+| 可复现性 | 同一提交渲两次，比对两次的 `framemd5.txt` | 模版与例片的母版解码后逐帧相同；网页版视频与音频码流逐字节相同（只有 comment 里的运行 id 不同）；（历史 5090 记录：197/240 相同、最大差 6，所以阈值仍写「最大差 ≤ 8、PSNR ≥ 70 dB」） |
 
 看片规则：技术检查通过 ≠ 画面通过。至少看 `contact.jpg` 与整片，切点邻帧、片名、截断边、黑场与静帧；原生速度与画风质量分别评价，不把 A 路的 WebGL 数据当原生证据。
 
@@ -151,11 +155,11 @@ films/<名字>/
 - **GLB 不带屏幕后期**：墨线、Kuwahara、视角相关卡通光都不在模型里，原生端用 `ToonMaterial` 重新给光；覆盖时保留 `baseColorTexture` 与 `COLOR_0`（带贴图 / 顶点色的部位不写 `base_color`）。
 - **同名实体跨帧沿用**：运行时按 `name` 跨帧沿用实体；同一个模型在不同镜头换材质覆盖时，每个镜头给不同的 `name`，否则后面镜头的覆盖不生效。全局卡通覆盖只换明暗处理、不换各材质自己的颜色，换色要按材质名逐个给（`parts`）。
 - **透明面片别开距离雾**：canary 的预乘雾会露出面片矩形边（图片卡的透明区被染成雾色，整张卡变成一块雾色矩形，实测盖住页面层天空）。换成 `Mesh3d` + `StandardMaterial`（`unlit`、`alpha_mode="Blend"`、`fog_enabled={false}`）的卡片不吃雾、三维物体照常吃雾，但同一张雾带比 `ImagePlane` 更实更饱和（同帧 PSNR 27.5 dB），要改卡片实现就得重调全部卡片的不透明度——这是 QA-B-002 的下一步，还没做。**Bloom 在 layered 画布里只落在三维像素上**；**页面层「径向渐变 + mix-blend-mode」不出图**（纯色块加 blend 可以）。
-- **字体**：外部字体在 Windows 中文路径下曾加载失败；片名用 A 路页面渲成 PNG（例片），或内嵌 data URL。模版字幕用系统字体，换机器字形可能不同。
+- **字体**：模版的片名、字幕用系统字体，换机器字形可能不同；这台机器没有字体能画的字，静帧、小样、正式版都会停下来说是哪几个。要固定字形：把带这些字的字体放进作品的 `media/fonts/`，用 `<FontFace>` 声明，再在写字的地方写上它的 `fontFamily`（做片目录、作品名是中文也读得到）；书法片名也可以用 A 路页面渲成 PNG。
 - **Composition id** 只能是字母、数字、连字符（模版固定 `id="film"`）；作品目录名可以是中文。
 - **图集上限** 8192 像素且整张进显存；长序列用 `output: "frames"`。
 - **资产桥用软件 GL**（SwiftShader）：只做转换与烘焙，不占独显；换成硬件 GL 可能改变贴图字节。
-- **原生 GPU 与编码器分开记录**（run.json 自动记）：macOS 是 VideoToolbox；Windows canary 默认 OpenH264 软件编码，不能写成 NVENC。共享工作站先查队列（入口自动查，`--require-idle-check` 查不到也拒绝）。
+- **原生 GPU 与编码器分开记录**（run.json 自动记）：三个平台都用 FFmpeg 的 libx264 编码，读视频素材也走 FFmpeg，不能写成 NVENC。共享工作站先查队列（入口自动查，`--require-idle-check` 查不到也拒绝）。
 - **更新运行时源码与锁**：入口只放行与当前 `packages/r3d` 的 `sourceTree`、`engine/native/runtime.lock.json` 及 `.beiming-runtime.json` 哈希一致的构建（不再支持 B 路线原生运行时的 `BNE_ALLOW_VERSION` 放行）。改动 `packages/r3d/` 后运行 `node engine/native/runtime.mjs build --update-lock` 重建并刷新锁文件，再重跑本手册「验收」；查看当前源码树哈希与已安装运行时状态用 `node engine/native/runtime.mjs hash` / `status`。
 - **光追外部后端 rt（实验，不在出片链路里）**：`npm run b:rt -- render <场景.json> --out <目录>` 调用另一个外部渲染器出带硬件光追光照的分层图，`engine/look/layers.js` 把分层图做成北冥画风（自测页 `?test=rt_look`）。渲染器不随仓库分发：按 `engine/native/rt.lock.json` 取得官方发行包、核对 sha256 后用 `BNE_RT_BIN` 指过去。它是第三方预览许可软件，不是开源，边界见 [docs/rights/rt-boundary.md](../../docs/rights/rt-boundary.md)；`film.json` 的 `backend` 还不能选它，统一出片命令也不认它。
 - **外部模型整备 cond（实验，可选）**：外部模型条目加 `"condition": { "pipe": "| weld() | fix_normals()" }`（还可写 `strict`、`allowQuantized`、`timeout` 秒），`beiming b prepare` 在把模型放进 `media/` 之前先调用外置的网格整备工具处理一遍；单独试用 `npm run b:cond -- run <输入> --out <输出.glb> --pipe '<管线代码>'`，`npm run b:cond -- status` 看工具是否就位。输出先写进本次运行自己的临时目录、过了 GLB 结构检查才落位；输出与输入是同一个文件时拒绝（exit 2），不会把结果写回源文件；工具的断言没过时不留任何输出（exit 4），`--json` 结果的 `data.candidate` 里是没通过的那一版的指标。工具不随仓库分发：按 `engine/native/cond-cli.lock.json` 的说明自行取得后用 `BNE_COND_BIN` 指过去。它的许可不是 MIT / Apache，边界见 [docs/rights/cond-cli-boundary.md](../../docs/rights/cond-cli-boundary.md)。

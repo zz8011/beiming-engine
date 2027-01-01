@@ -20,7 +20,7 @@ import { openOffscreen, sampleFramesOffscreen, fontInventoryOffscreen, screensho
 import { parseFont, parseUnicodeRange, inRanges } from '../../../core/foundation/font.mjs';
 import { decodePng } from '../../../engine/render/lib/png.mjs';
 import { fpsOf, REPO_ROOT } from '../lib/profiles.mjs';
-import { normalizeItem, loadFaceBytes, measureContrast, sampleTextItems } from '../../../engine/render/lib/text-samples.mjs';
+import { bareContrasts, normalizeItem, loadFaceBytes, measureContrast, sampleTextItems } from '../../../engine/render/lib/text-samples.mjs';
 export { loadFaceBytes, measureContrast, sampleTextItems };
 import { lintLine } from '../../../engine/overlay/cjk.js';
 import { OLD_PLATE, renderTitle, titleText } from '../../../engine/pathtrace/title.mjs';
@@ -29,6 +29,8 @@ import { compareGlyphs, drawnInk } from '../lib/drawn-text.mjs';
 
 const GENERIC = new Set(['serif', 'sans-serif', 'monospace', 'cursive', 'fantasy', 'system-ui', 'ui-serif', 'ui-sans-serif', 'ui-monospace', 'ui-rounded', 'emoji', 'math', 'fangsong']);
 const CJK = /[⺀-⿟぀-ヿ㄀-ㄯ㆐-ㇿ㐀-䶿一-鿿가-힯豈-﫿\u{20000}-\u{3134F}]/u;
+// 画进画面里的字藏不掉，约定由作品自己认 ?notext=1
+const NOTEXT_HINT = '字是画在画面里的（三维场景、贴图、事先画好的画布）：让作品在网址带 ?notext=1 时别画字、别的照画，质检就另开一页拿这一帧当背景来量；做不到就人看这一帧';
 const SKIP_CP = cp => cp <= 0x20 || (cp >= 0x7f && cp <= 0xa0) || (cp >= 0x200b && cp <= 0x200f) || (cp >= 0xfe00 && cp <= 0xfe0f) || cp === 0xfeff;
 
 // 读字单位：一个汉字（及假名、谚文）算 1，一串连续的拉丁字母或数字算 1，标点不算
@@ -100,7 +102,8 @@ export async function runTexts({ pageDir, profile, film = null, step = 1, readyT
   const C = Object.fromEntries(ids.map(id => [id, makeCheck(id)]));
   const h = recorded || (offscreen
     ? await openOffscreen({ root, pageDir, width: W, height: H, fps, film })
-    : await openPage({ root, pageDir, width: W, height: H, fps, profileId: profile.id, readyTimeoutMs }));
+    : await openPage({ root, pageDir, width: W, height: H, fps, profileId: profile.id, readyTimeoutMs, shimThree: true }));
+  let barePage = null, bareError = null;
   try {
     const frameCount = recorded?.frameCount ?? film?.frameCount ?? Math.round(h.info.dur * fps);
     const contract = C['texts.contract'];
@@ -371,31 +374,59 @@ export async function runTexts({ pageDir, profile, film = null, step = 1, readyT
         const [f, d] = tied[Math.floor(tied.length / 2)];
         Object.assign(peak, d, { f });
       }
+      // 渲染时第一帧不够清楚会换一帧并列的：记录里量的是哪一帧就认哪一帧（不透明度不许比峰值低）
+      else for (const peak of contrastPeaks.values()) {
+        const same = x => x.id === peak.id && x.text === peak.text;
+        const s = recorded.frames.find(s => s.contrast.some(same) && (tracks.get(peak.key)?.frames.get(s.f)?.alpha ?? peak.alphaValue) >= peak.alphaValue - 1e-6);
+        if (s) Object.assign(peak, { f: s.f, box: s.contrast.find(same).box });
+      }
       const byFrame = Map.groupBy([...contrastPeaks.values()], p => p.f);
       const rows = [];
       for (const [f, list] of [...byFrame.entries()].sort((a, b) => a[0] - b[0])) {
         const shots = recorded ? null : offscreen ? await screenshotSetOffscreen(h, f, fps) : await screenshotSet(h, f, fps);
         const A = shots && decodePng(shots.on), Bt = shots && decodePng(shots.text);
         let Bl = null;
-        for (const d of list) {
+        // 先只关文字（字后面的底板、图标留着当背景）；画成路径的字关不掉，再改用整层藏掉的那张
+        const measured = list.map(d => {
+          if (recorded) {
+            const m = recorded.frames[f].contrast.find(x => x.id === d.id && x.text === d.text && x.box?.length === 4 && x.box.every((n, k) => n === d.box[k]));
+            return { d, m, via: m?.via || 'text', why: m?.notextError };
+          }
+          const text = measureContrast(A, Bt, d.box, Infinity);
+          if (text?.separable) return { d, m: text, via: 'text' };
+          const m = measureContrast(A, Bl ??= decodePng(shots.layer), d.box);
+          return { d, m: text?.faint && !m?.separable ? { ...m, faint: true } : m, via: 'layer' };
+        });
+        // 两种办法都分不出：带 ?notext=1 另开一页画同一帧当背景。只有走到这里才多开这一页，开不成就不再试
+        const blind = recorded || offscreen ? [] : measured.filter(x => !x.m?.separable);
+        if (blind.length) {
+          try {
+            if (bareError) throw bareError;
+            barePage ??= await openPage({ root, pageDir, width: W, height: H, fps, profileId: profile.id, readyTimeoutMs, query: 'notext=1' });
+            const off = decodePng((await screenshotSet(barePage, f, fps)).on);
+            for (const [i, m] of bareContrasts(blind.map(({ d }) => ({ on: A, off, box: d.box }))).entries()) {
+              if (m?.separable || m?.plate) Object.assign(blind[i], { m, via: 'notext' });
+              else if (m?.faint) blind[i].m = { ...blind[i].m, faint: true };
+            }
+          } catch (e) { bareError = e; for (const x of blind) x.why = e.message; }
+        }
+        for (const { d, m, via, why } of measured) {
           const tr = tracks.get(d.key) || d;
-          // 先只关文字（字后面的底板、图标留着当背景）；画成路径的字关不掉，再改用整层藏掉的那张
-          const saved = recorded?.frames[f].contrast.find(x => x.id === d.id && x.text === d.text && x.box?.length === 4 && x.box.every((n, k) => n === d.box[k]));
-          if (recorded && !saved) {
+          if (recorded && !m) {
             rows.push({ id: tr.id, text: tr.text, frame: f, alpha: d.alpha, separable: false });
             finding(ct, { key: 'missing@' + tr.id, target: tr.id, frames: [f, f + 1], message: '渲染记录缺这条文字峰值帧的可验证对比证据' });
             continue;
           }
-          let m = recorded ? saved : measureContrast(A, Bt, d.box), via = saved?.via || 'text';
-          if (!recorded && (!m || !m.separable)) { Bl = Bl || decodePng(shots.layer); m = measureContrast(A, Bl, d.box); via = 'layer'; }
           rows.push({ ...(m || { separable: false }), id: tr.id, text: tr.text, frame: f, alpha: d.alpha, via });
-          if (!m || !m.separable) { finding(ct, { key: `unmeasured@${tr.id}`, target: tr.id, frames: [f, f + 1], status: 'warn', message: `「${tr.text}」第 ${f} 帧分不出字和背景（关掉文字后画面没变），对比度没测到`, hint: '文字若画在 WebGL 场景里（世界内文字），要人工看 4K 与 1080 对照帧' }); continue; }
-          if (m.ratio < T.minContrast) finding(ct, { key: `low@${tr.id}`, target: tr.id, frames: [f, f + 1], message: `「${tr.text}」第 ${f} 帧对比度 ${m.ratio}:1，低于 ${T.minContrast}:1`, hint: '先看字的颜色：深色画面用浅字，浅色画面用深字；还不够再加暗晕、描边或半透明底板，或换个落点；VISUAL-DESIGN §6.3' });
+          if (m?.plate && !m.separable && via === 'notext') { finding(ct, { key: `plate@${tr.id}`, target: tr.id, frames: [f, f + 1], status: 'warn', message: `「${tr.text}」第 ${f} 帧${HID_PLATE}：对比度没法算，要人看这一帧字清不清楚`, hint: '网址带 ?notext=1 时只别画字，字后面的牌子、底板照画' }); continue; }
+          if (m?.faint) { finding(ct, { key: `unmeasured@${tr.id}`, target: tr.id, frames: [f, f + 1], status: 'warn', message: `「${tr.text}」第 ${f} 帧和背景几乎一个颜色，对比度没测到：要人看这一帧字清不清楚`, hint: '看不清就换字的颜色，或在字后面垫一块底' }); continue; }
+          if (!m || !m.separable) { finding(ct, { key: `unmeasured@${tr.id}`, target: tr.id, frames: [f, f + 1], status: 'warn', message: `「${tr.text}」第 ${f} 帧分不出字和背景（关掉文字后画面没变），对比度没测到${why ? `；带 ?notext=1 的那一页没开成：${why}` : ''}`, hint: offscreen ? '文字若画在三维场景里，要人工看这一帧' : NOTEXT_HINT }); continue; }
+          if (m.ratio < T.minContrast) finding(ct, { key: `low@${tr.id}`, target: tr.id, frames: [f, f + 1], message: `「${tr.text}」第 ${f} 帧对比度 ${m.ratio}:1，低于 ${T.minContrast}:1`, hint: `${m.plate && via === 'notext' ? '字后面有牌子的，先让带 ?notext=1 的那一页留着牌子再量；没有牌子的，' : ''}先看字的颜色：深色画面用浅字，浅色画面用深字；还不够再加暗晕、描边或半透明底板，或换个落点；VISUAL-DESIGN §6.3` });
           else if (m.ratio < T.goodContrast) finding(ct, { key: `fair@${tr.id}`, target: tr.id, frames: [f, f + 1], status: 'warn', message: `「${tr.text}」第 ${f} 帧对比度 ${m.ratio}:1，低于建议的 ${T.goodContrast}:1` });
         }
       }
       ct.value = rows.filter(r => r.separable).map(r => `${r.text.slice(0, 10)} ${r.ratio}:1`).join('；') || '没测到';
-      ct.evidence = { rows, method: '同帧照常 / 只关文字（画成路径的字改为藏掉显示层）各截一张无损 PNG；差值 ≥ max(24, 0.5×P99) 的像素是笔画核心，差值 < max(6, 0.1×P99) 的是背景，中间的抗锯齿边与辉光不计；字取笔画核心的 P75（亮字）/ P25（暗字），背景取对字不利一侧的四分位（亮字 P75、暗字 P25），按 WCAG 相对亮度算比值' };
+      ct.evidence = { rows, method: '同帧照常 / 只关文字（画成路径的字改为藏掉显示层；画进画面里的改为带 ?notext=1 另开一页）各截一张无损 PNG；差值 ≥ max(24, 0.5×P99) 的像素是笔画核心，差值 < max(6, 0.1×P99) 的是背景，中间的抗锯齿边与辉光不计；字取笔画核心的 P75（亮字）/ P25（暗字），背景取对字不利一侧的四分位（亮字 P75、暗字 P25），按 WCAG 相对亮度算比值' };
       settle(ct);
     }
     return {
@@ -404,6 +435,7 @@ export async function runTexts({ pageDir, profile, film = null, step = 1, readyT
       summary: { frames: frameCount, sampled: samples.length, step, derived, texts: [...tracks.values()].map(t => ({ id: t.id, text: t.text, frames: t.frames.size })) },
     };
   } finally {
+    await barePage?.close();
     if (!recorded) await h.close();
   }
 }

@@ -5,11 +5,15 @@
 //! The model row's `surfaces` column: a JSON list of objects of a mesh row's material columns (color, rough, metal,
 //! map, normal_map, rough_map, metal_map, mr_map, ao_map, repeat_u/v, emissive, emissive_k, opacity, clearcoat, ...)
 //! and `material`. Applied once the model's scene has its meshes, before the first frame is drawn (await_models), and
-//! before its toon surfaces, which then go over these.
+//! before its toon surfaces, which then go over these. A frame that gives another colour or finish (KEYED) changes the
+//! materials it made (`recover`); any other change is another row, spawned again (core/scene's kept.rs).
 
 use super::*;
 use std::path::Path;
 use beiming_r3d_core_program::eval::Tup;
+
+/// The columns `recover` changes on a covered material where it is (core/scene kept.rs's RECOVERED: the same six).
+const KEYED: [&str; 6] = ["color", "rough", "metal", "emissive", "emissive_k", "opacity"];
 
 #[derive(Clone)]
 pub struct Surface {
@@ -23,20 +27,34 @@ pub struct Surface {
     baked: Option<super::lightmap::Baked>,
 }
 
+/// On a model once it's covered: each material made over its glTF's, with that one and its spec's place in the list, and
+/// the row's `surfaces` last laid on them.
+#[derive(Component)]
+pub struct Covered {
+    at: String,
+    specs: Vec<Surface>,
+    made: Vec<(Handle<StandardMaterial>, Handle<StandardMaterial>, usize)>,
+}
+
+type Spec = serde_json::Map<String, serde_json::Value>;
+
+/// A spec's columns, as a mesh row's.
+fn columns(spec: &Spec) -> BTreeMap<String, V> {
+    let col = |v: &serde_json::Value| match v {
+        serde_json::Value::String(s) => Some(V::S(s.clone())),
+        serde_json::Value::Number(n) => Some(V::N(n.as_f64().unwrap_or(0.0))),
+        _ => None,
+    };
+    spec.iter().filter_map(|(k, v)| Some((k.clone(), col(v)?))).collect()
+}
+
 /// The row's `surfaces` column, each made into a material now (its pictures read as a mesh's are).
 pub fn of(world: &mut World, t: &Tup, inserted: &[Tup], dir: &Path) -> Result<Vec<Surface>, String> {
     let Some(V::S(s)) = t.vals.get("surfaces") else { return Ok(Vec::new()) };
-    let list: Vec<serde_json::Map<String, serde_json::Value>> = serde_json::from_str(s).map_err(|e| format!("model {}: surfaces: {e}", t.id))?;
+    let list: Vec<Spec> = serde_json::from_str(s).map_err(|e| format!("model {}: surfaces: {e}", t.id))?;
     let mut out = Vec::new();
     for spec in list {
-        let mut vals = BTreeMap::new();
-        for (k, v) in &spec {
-            match v {
-                serde_json::Value::String(s) => vals.insert(k.clone(), V::S(s.clone())),
-                serde_json::Value::Number(n) => vals.insert(k.clone(), V::N(n.as_f64().unwrap_or(0.0))),
-                _ => None,
-            };
-        }
+        let vals = columns(&spec);
         let material = spec.get("material").and_then(serde_json::Value::as_str).map(str::to_string);
         if let Some(b) = super::lightmap::of(world, t, &vals, inserted, dir)? {
             out.push(Surface { material, made: StandardMaterial::default(), given: Vec::new(), fields: Vec::new(), baked: Some(b) });
@@ -106,6 +124,9 @@ fn over(base: &StandardMaterial, s: &Surface) -> StandardMaterial {
     if has("emissive") || has("emissive_k") {
         m.emissive = s.made.emissive;
     }
+    if has("emissive_map") {
+        m.emissive_texture = s.made.emissive_texture.clone();
+    }
     if has("repeat_u") || has("repeat_v") {
         m.uv_transform = s.made.uv_transform;
     }
@@ -160,21 +181,53 @@ pub fn apply_to_model(world: &mut World, root: Entity, specs: &[Surface]) -> boo
         let meshes: Vec<(Entity, Option<String>)> = found.iter().map(|(x, ..)| (*x, world.get::<bevy::gltf::GltfMeshName>(*x).map(|n| n.0.clone()))).collect();
         super::lightmap::apply(world, &meshes, &baked);
     }
-    let mut made: HashMap<(AssetId<StandardMaterial>, usize), Handle<StandardMaterial>> = HashMap::new();
+    let mut made: Vec<(Handle<StandardMaterial>, Handle<StandardMaterial>, usize)> = Vec::new();
     for (x, mat, name) in found {
         let Some((k, spec)) = spec_for(specs, name.as_deref()) else { continue };
-        let h = match made.get(&(mat.id(), k)) {
-            Some(h) => h.clone(),
+        let h = match made.iter().find(|(own, _, spec)| *own == mat && *spec == k) {
+            Some((_, h, _)) => h.clone(),
             None => {
                 let Some(base) = world.resource::<Assets<StandardMaterial>>().get(&mat).cloned() else { continue };
                 let h = world.resource_mut::<Assets<StandardMaterial>>().add(over(&base, spec));
-                made.insert((mat.id(), k), h.clone());
+                made.push((mat, h.clone(), k));
                 h
             }
         };
         world.entity_mut(x).insert(MeshMaterial3d(h));
     }
+    world.entity_mut(root).insert(Covered { at: String::new(), specs: specs.to_vec(), made });
     true
+}
+
+/// The frame's `surfaces` on the models covered already: a colour or finish it changes (KEYED) goes on the materials made,
+/// where they are, so whatever draws with one follows it (a paint look, a shader over it, an <Instances>' copies).
+pub fn recover(world: &mut World) {
+    let mut q = world.query::<(Entity, &Covered)>();
+    let Some(frame) = world.get_resource::<FrameRows>() else { return };
+    let now = |e: Entity| keyed(|c| frame.get(e, c), "surfaces");
+    let moved: Vec<(Entity, String)> = q.iter(world).filter_map(|(e, c)| Some((e, now(e).filter(|s| *s != c.at)?))).collect();
+    for (e, now) in moved {
+        let Some(mut c) = world.entity_mut(e).take::<Covered>() else { continue };
+        let list: Vec<Spec> = serde_json::from_str(&now).unwrap_or_default();
+        for (s, spec) in c.specs.iter_mut().zip(&list).filter(|(s, _)| s.baked.is_none()) {
+            let mut vals = columns(spec);
+            s.given = vals.keys().cloned().collect();
+            vals.retain(|k, _| KEYED.contains(&k.as_str()));
+            match maps::material(world, &Tup { kind: "mesh".into(), id: "surface".into(), vals }, &[], Path::new("")) {
+                Ok(m) => (s.made.base_color, s.made.perceptual_roughness, s.made.metallic, s.made.emissive) = (m.base_color, m.perceptual_roughness, m.metallic, m.emissive),
+                Err(err) => drop(world.resource_mut::<Error>().0.get_or_insert(err)),
+            }
+        }
+        let mut mats = world.resource_mut::<Assets<StandardMaterial>>();
+        for (own, h, k) in &c.made {
+            let Some(want) = mats.get(own).map(|own| over(own, &c.specs[*k])) else { continue };
+            if let Some(mut m) = mats.get_mut(h) {
+                *m = want;
+            }
+        }
+        c.at = now;
+        world.entity_mut(e).insert(c);
+    }
 }
 
 #[cfg(test)]
@@ -199,9 +252,42 @@ mod tests {
         let m = over(&base, &s);
         assert_eq!((m.specular_transmission, m.ior, m.thickness), (1.0, 1.3, 0.03));
         assert_eq!(m.perceptual_roughness, 0.8);
+        // a picture that glows
+        let glow = Handle::<Image>::default();
+        (s.made.emissive_texture, s.given) = (Some(glow.clone()), vec!["emissive_map".into()]);
+        assert_eq!(over(&base, &s).emissive_texture, Some(glow));
         // not given: the glb's own
         let plain = over(&base, &spec(None, false));
         assert_eq!(plain.specular_transmission, base.specular_transmission);
+    }
+
+    #[test]
+    fn a_frame_s_colour_goes_on_the_materials_made() {
+        let mut world = World::new();
+        world.init_resource::<Assets<StandardMaterial>>();
+        world.init_resource::<Error>();
+        let own = world.resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial { perceptual_roughness: 0.8, metallic: 0.25, ..default() });
+        let map = Handle::<Image>::default();
+        let mut s = spec(None, false);
+        (s.made.base_color, s.made.base_color_texture, s.given) = (Color::srgb(1.0, 0.0, 0.0), Some(map.clone()), vec!["color".into(), "map".into()]);
+        let root = world.spawn_empty().id();
+        let part = world.spawn((MeshMaterial3d(own.clone()), ChildOf(root))).id();
+        assert!(apply_to_model(&mut world, root, &[s]));
+        let h = world.get::<MeshMaterial3d<StandardMaterial>>(part).unwrap().0.clone();
+        let show = |world: &mut World, surfaces: &str| {
+            let mut frame = FrameRows::new([(root, 0)].into_iter().collect());
+            frame.live = Some(vec![[("surfaces".to_string(), V::S(surfaces.into()))].into_iter().collect()]);
+            world.insert_resource(frame);
+            recover(world);
+            world.resource::<Assets<StandardMaterial>>().get(&h).unwrap().clone()
+        };
+        let m = show(&mut world, r##"[{"color":"#0000ff","map":"a.png","opacity":0.5}]"##);
+        assert_eq!((m.base_color, m.alpha_mode), (Color::srgba(0.0, 0.0, 1.0, 0.5), AlphaMode::Blend));
+        assert_eq!((m.base_color_texture.as_ref(), m.metallic), (Some(&map), 0.25));
+        // what a frame stops giving is the glTF's own again; the handle its meshes hold never changes
+        let m = show(&mut world, r##"[{"map":"a.png","rough":0.1}]"##);
+        assert_eq!((m.base_color, m.alpha_mode, m.perceptual_roughness), (Color::WHITE, AlphaMode::Opaque, 0.1));
+        assert_eq!(world.get::<MeshMaterial3d<StandardMaterial>>(part).unwrap().0, h);
     }
 
     #[test]

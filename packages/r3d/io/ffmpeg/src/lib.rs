@@ -69,6 +69,14 @@ fn lists(option: &'static str, codec: &str) -> bool {
     printed.entry(option).or_insert_with(|| says(option)).split_whitespace().any(|w| w == codec)
 }
 
+/// A render's RGBA to limited-range BT.709 yuv420p, tagged, as engine/render/lib/ffmpeg.mjs (COLOR.png, TAGS) does it:
+/// without it swscale converts by BT.601 and the file says nothing about its colour. setparams because the output
+/// flags alone leave primaries and transfer unknown in FFmpeg 8.
+const BT709: [&str; 12] = [
+    "-vf", "scale=out_range=limited:out_color_matrix=bt709:flags=accurate_rnd+full_chroma_int,format=yuv420p,setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709",
+    "-pix_fmt", "yuv420p", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
+];
+
 /// A render's encoder and its rate, as ffmpeg's arguments: NVENC and libx264 at a constant quality when one is asked
 /// (0.85 -> 13, 0.95 -> 11, 0.6 -> 18), else the average bitrate. The system's own encoders (h264_mf, h264_videotoolbox)
 /// have no CRF, so they take the bitrate either way: the LGPL ffmpeg beiming_r3d ships on Windows has no libx264, and
@@ -451,9 +459,8 @@ impl Backend for Ffmpeg {
                 "-",
             ])
             .args(video_args(enc, o))
+            .args(BT709)
             .args([
-                "-pix_fmt",
-                "yuv420p",
                 "-movflags",
                 "+faststart",
             ])

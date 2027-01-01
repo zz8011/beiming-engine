@@ -13,7 +13,7 @@ import https from 'node:https';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep, win32 } from 'node:path';
 import * as zlib from 'node:zlib';
 import { defineCommand, isMain, runCli } from '../../core/foundation/cli.mjs';
-import { EXIT, bind, exitWith, fail, log, offCleanup, onCleanup, runQuick, sha256File } from './cli.mjs';
+import { EXIT, bind, downloadNote, exitWith, fail, log, offCleanup, onCleanup, runQuick, sha256File } from './cli.mjs';
 import { THEME_ASSET } from './runtime-assets.mjs';
 import {
   DEFAULT_BINARY_NAME,
@@ -225,11 +225,13 @@ function downloadWithSha256(url, destFile, { timeoutMs = DEFAULT_TIMEOUT_MS, red
       }
       const hash = createHash('sha256');
       let bytes = 0;
+      const note = downloadNote(log, Number(res.headers['content-length']));
       const out = createWriteStream(destFile);
       activeOut = out;
       res.on('data', (chunk) => {
         bytes += chunk.length;
         hash.update(chunk);
+        note(bytes);
       });
       res.on('error', (err) => {
         finishErr(err);

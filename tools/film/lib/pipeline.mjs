@@ -89,7 +89,7 @@ async function runSingleStep(stepCtx, s, { forced, needCache, from, signal = nul
     throw e;
   };
   if (key && !forced) {
-    const hit = s.cacheHit ? s.cacheHit(stepCtx, key) : cache.lookup(stepCtx.outRoot, s.id, key);
+    const hit = s.cacheHit ? await s.cacheHit(stepCtx, key) : cache.lookup(stepCtx.outRoot, s.id, key);
     if (hit) {
       const meta = s.cacheHit ? { ...(hit.meta || {}) } : cache.restore(hit, stepCtx.run.dir);
       fillArt(stepCtx, s);

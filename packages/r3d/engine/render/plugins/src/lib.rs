@@ -137,6 +137,8 @@ pub fn scene3d_systems() -> ScheduleConfigs<ScheduleSystem> {
         crate::scene3d::instance_models,
         crate::scene3d::model_shadow_markers,
         crate::scene3d::toon_models,
+        // what the frame changes of a covered or shaded model's materials
+        (beiming_r3d_sys_material::surface::recover, crate::scene3d::sync_model_shaders).chain(),
         ((crate::scene3d::sync_meshes, crate::scene3d::sync_instances, crate::scene3d::sync_pictures, beiming_r3d_sys_rendermap::sync_render_maps, beiming_r3d_sys_material::swapped::sync_swapped_maps, crate::shader_ext::sync_shaded, beiming_r3d_sys_sampler::arrays::sync_arrays, beiming_r3d_sys_sampler::sync_samplers).chain(), crate::toon::sync_toon, (crate::scene3d::sync_camera, crate::scene3d::sync_post).chain(), crate::motion_blur::sync_motion_blur, (crate::environment::sync_environment, crate::environment::sync_prefiltered, crate::environment::sync_suns).chain(), (crate::scene3d::sync_light_sets, crate::scene3d::sync_lights).chain(), crate::scene3d::sync_fog_volumes, crate::scene3d::sync_fog_dither, crate::scene3d::sync_models, crate::scene3d::sync_morphs, crate::scene3d::sync_attach, crate::grid::grid_models, crate::scene3d::sync_bones, crate::look::sync_frame_look, crate::look::sync_looks, crate::compose::sync_passes, crate::look::sync_flat, crate::paint::sync_paint, crate::decal::sync_decals, crate::text3d::sync_texts).chain(),
         // --clay and --review's clay half: every standard surface grey, after the rows set their colours
         crate::scene3d::clay::clay_materials,

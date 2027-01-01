@@ -22,7 +22,7 @@ beiming doctor --route a
 ```
 
 - `npm link` 让 `beiming` 命令可用，只需一次；不想链接就把下面的 `beiming` 换成 `node tools/cli.mjs`。
-- `beiming setup` 建好全部依赖：锁定版本的无头浏览器、所在目录内的 Python 3.12 虚拟环境 `.venv`；从 npm 装好的，还把当前文件夹变成做片目录（放进引擎文件，`films/` 归你），在仓库里还装 npm 包。它是幂等的，第二次运行不下载任何东西。
+- `beiming setup` 建好全部依赖：锁定版本的无头浏览器、所在目录内的 Python 3.12 虚拟环境 `.venv`；从 npm 装好的，还把当前文件夹变成做片目录（放进引擎文件，`films/` 归你），并补上装包时没装上的 B 路线渲染程序；在仓库里还装 npm 包。它是幂等的，第二次运行不下载任何东西。
 - `beiming doctor` 只读体检。每一项给出「修复」命令，必需项不合格时退出码 3；照着修完再跑，直到退出码 0。`--route a|b|c|d` 只看某条路线需要的项。它也核对环境变量取值是否合规（`env.config`，和 core 启动时同一张登记表）、凭据目录 `~/.beiming` 与令牌文件的权限（`perm.home`、`perm.token`），并探测本机回环上的 ComfyUI（`loopback.*`，可选，`--quick` 不探测）。
 - 仓库里脚本注册之前，直接运行同一个文件：`node tools/env/setup.mjs`、`node tools/env/doctor.mjs`。
 
@@ -125,6 +125,7 @@ beiming doctor --route a
 | Python | 有 uv：`uv venv --python 3.12 .venv`，再 `uv pip sync --require-hashes --only-binary :all: --compile-bytecode requirements.lock`；没有 uv：`python3.12 -m venv .venv`，再 `pip install --require-hashes --only-binary :all: -r requirements.lock`；装完导入一次核心模块；`.venv` 里写一个 `.gitignore`，整个虚拟环境不进 git | `.venv` 是 setup 建的、Python 3.12、记录的锁文件哈希与现在一致，且核对通过 |
 | git（做片目录） | `git init`，只跟踪 `films/`；B 路线的渲染程序按 git 目录认作品放在哪 | 已经在 git 仓库里，或没有装 git |
 | 钩子（仓库） | `git config core.hooksPath .githooks` | 仓库里没有 `.githooks/`，或已经设好 |
+| 渲染程序（做片目录） | 装包时没跟着装上的，在这里从 GitHub Releases 下载 B 路线的现成渲染程序；装不上只提醒，不算失败 | 已经装好，或设了 `BEIMING_SKIP_R3D_INSTALL` |
 
 - `--dry-run` 只列出每一步会做什么，不下载、不写文件。`--json` 输出 C2 信封（`steps` 字段是每一步的结果）。
 - `.venv` 不是 setup 建的、又不能用（例如 Python 版本不对）时，setup 不会擅自删除，会退出 3 并提示 `--recreate-venv`。
@@ -232,10 +233,12 @@ doctor 的 `env.vars` 一项会列出当前生效的变量，并提示 `BEIMING_
 | `BEIMING_PLATES_MIRROR` | 共享图（tools/plates） | 共享底板与画风参考图拉取镜像基址覆写（仅允许 `https` 或本机回环 `http`，仍逐字节核对登记的 SHA-256，显式设置时不回落公网） | 不设（默认从 `raw.githubusercontent.com/zz8011/beiming-engine` 按版本标签与 `main` 拉取） |
 | `BEIMING_SH` | 过渡期 sh | POSIX sh 的完整路径（Windows 上 Git for Windows 装在非默认位置时用）；常规出片已默认走 Node / Python，仅直接调用 `.sh` 兼容壳或 `.sh` 声音脚本时需要 | PATH 里的 sh；Windows 上自动查找 Git for Windows 的 `bin\sh.exe` |
 | `R3D_BIN` | B 路线 | 原生运行时（`beiming-r3d`）可执行文件完整路径；不设时自动发现 `beiming install r3d` 安装到默认缓存的发版运行时（安装目录含 `bin/`、`share/beiming_r3d/VERSION` 与 `.beiming-runtime.json`） | 不设（还没装时运行 `beiming install r3d`；在引擎仓库里也可以用 `beiming b build-runtime` 自己构建再设） |
-| `BEIMING_R3D_MIRROR` | B 路线 | `beiming install r3d` 与 `postinstall` 拉取预编译 `beiming-r3d` 归档的镜像基址覆写（`--mirror` 优先；仍按 `engine/native/runtime-release.json` 严格校验 SHA-256） | 不设（默认 GitHub Releases `releaseBase`） |
-| `BEIMING_SKIP_R3D_INSTALL` | B 路线 | 设为 `1` / `true` 时，npm `postinstall` 阶段跳过自动拉取预编译 `beiming-r3d`（不影响之后手动执行 `beiming install r3d`） | 不设 |
+| `BEIMING_R3D_MIRROR` | B 路线 | `beiming install r3d`、`beiming setup` 与 `postinstall` 拉取预编译 `beiming-r3d` 归档的镜像基址覆写（`--mirror` 优先；仍按 `engine/native/runtime-release.json` 严格校验 SHA-256） | 不设（默认 GitHub Releases `releaseBase`） |
+| `BEIMING_SKIP_R3D_INSTALL` | B 路线 | 设为 `1` / `true` 时，npm `postinstall` 和 `beiming setup` 跳过自动拉取预编译 `beiming-r3d`（不影响之后手动执行 `beiming install r3d`） | 不设 |
 | `BEIMING_R3D_AUDIO_MUTE` | B 路线 | 原生运行时静音开关；`native.mjs` 默认传 `1` 使渲染与测试保持静音，设 `0` 取消静音 | `1`（由 `native.mjs` 补全） |
 | `BEIMING_R3D_GOAL_RENDER` | B 路线 | 原生渲染结束后的目标检查开关；`native.mjs` 渲染无声中间视频 `native.mp4` 时设为 `0`，成片检查由 `beiming-r3d floor` 单独执行 | `0`（由 `native.mjs` 设置） |
+| `BEIMING_R3D_MEDIA` | B 路线 | 渲染程序的编解码后端；`native.mjs` 固定设为 `ffmpeg`（libx264 编码、FFmpeg 解码），环境里写的值不生效 | `ffmpeg`（由 `native.mjs` 固定） |
+| `BEIMING_R3D_NV` | B 路线 | 渲染程序改用 NVENC 的开关；`native.mjs` 启动渲染程序前删掉它 | 不设 |
 | `CARGO_TARGET_DIR` | B 路线（Cargo） | `engine/native/r3d-target.mjs` 的 Cargo 编译缓存目录（`--target-dir` 与 `BEIMING_R3D_TARGET_DIR` 优先）；默认 Linux 优先 `/mnt/data2` 共享目录，否则回退仓库外缓存 | Linux `/mnt/data2/r3d-target` 或 `<缓存>/beiming/r3d-target` |
 | `BEIMING_R3D_TARGET_DIR` | B 路线（Cargo） | `packages/r3d` 构建与 `tools/r3d-test.mjs` 的共享 Cargo target 目录覆写（优先级高于 `CARGO_TARGET_DIR`，低于 `--target-dir`） | 不设 |
 | `BEIMING_SHOWCASE_DIR` | B 路线（门禁） | 显式指定 showcase 目录以启用 `r3d-target-guard` 防污染门禁校验（未设时沿 cwd 自动向上探测 `beiming-showcase`） | 不设 |

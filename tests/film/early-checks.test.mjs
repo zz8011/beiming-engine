@@ -54,7 +54,12 @@ test('混音完先查声画：会被拦的当场停（退出码 4），提醒和
     const told = [];
     await soundPrecheck(buildCtx(async () => envelope([check('sync.events', note('事件 door：没测到起音'))]), { warn: (code, m) => told.push(m) }), wav);
     assert.deepEqual(told, ['事件 door：没测到起音']);
-    await soundPrecheck(buildCtx(async () => ({ code: 3, stdout: '' })), wav);
+    told.length = 0;
+    await soundPrecheck(buildCtx(async () => ({ code: 3, stdout: '' }), { warn: (code, m) => told.push(m) }), wav);
+    assert.match(told.join(), /声画这会儿没查成.*成片质检再查.*退出码 3/);
+    told.length = 0;
+    await soundPrecheck(buildCtx(async () => ({ code: 2, stdout: JSON.stringify({ ok: false, error: { code: 'usage.nothing-to-check', message: '作品描述没有要求有声的事件' } }) }), { warn: (code, m) => told.push(m) }), wav);
+    assert.deepEqual(told, [], '没有要出声的事件，不是没查成');
     const never = async () => assert.fail('这种情况不该查');
     await soundPrecheck(buildCtx(never, { opts: { noQa: true } }), wav);
     await soundPrecheck(buildCtx(never, { sizeWork: true }), wav);
@@ -78,6 +83,18 @@ test('复用混音时被拦停：运行记录里这一步是失败，带原因�
     await assert.rejects(runSteps(ctx, [{ id: 'mix', title: '混音', key: () => 'k', cacheHit: () => ({ runId: 'r0' }), restored, run: async () => assert.fail('有缓存，不该重跑') }]), /没对上/);
     assert.deepEqual([ctx.steps[0].status, ctx.steps[0].error], ['failed', '没对上']);
   }
+});
+
+test('一步没做成：最后那句总结说的是原因，不是跟在后面的提示', async () => {
+  const say = s => ['-e', `console.error(${JSON.stringify(s)}); process.exit(4)`];
+  for (const s of ['错误[contract.x]：没有字体能画「试」\n提示：换一款字体', '没有字体能画「试」', '错误[contract.x]：没有字体能画「试」\n提示：第一行\n接着写的第二行', '错误：没有字体能画「试」\n下一步：换一款字体']) {
+    await assert.rejects(exec(process.execPath, say(s), { quiet: true, label: '出图' }), { message: '出图 失败（退出码 4）：没有字体能画「试」' });
+  }
+  await assert.rejects(exec(process.execPath, ['-e', "throw new Error('palette.json 里没有 sky')"], { quiet: true, label: '出图' }), { message: '出图 失败（退出码 1）：Error: palette.json 里没有 sky' });
+  const missing = path.resolve('/没有/palette.json'); // Windows 上前面带盘符
+  await assert.rejects(exec(process.execPath, ['-e', `require('fs').readFileSync(${JSON.stringify(missing)})`], { quiet: true, label: '出图' }), { message: `出图 失败（退出码 1）：Error: ENOENT: no such file or directory, open '${missing}'` });
+  await assert.rejects(exec(process.execPath, ['-e', "try { JSON.parse('{x') } catch (e) { console.error(e) } console.error('找不到旁白'); process.exit(1)"], { quiet: true, label: '混音' }), /：SyntaxError: .*；找不到旁白$/, '接住了一个错、最后因为别的事退出：两句都说');
+  await assert.rejects(exec(process.execPath, say('[vost#0:0/libx264] Error while opening encoder - maybe incorrect width or height\n[out#0/mp4] Nothing was written into output file\nConversion failed!'), { quiet: true, label: '编码' }), /：\[vost#0:0\/libx264\] Error while opening encoder/);
 });
 
 test('被叫停的渲染进程收尾时说的话不进终端，免得排在真正的原因前面', { skip: process.platform === 'win32' }, async () => {
@@ -173,6 +190,9 @@ test('小样画面：半分辨率下位置对不上的提醒不报；声画拿�
     assert.deepEqual([asked.slice(1, 3), sound.map(f => f.message)], [['sync', wav], ['声音早了 68.4 ms']]);
   } finally { await fsRetryRm(wav, { force: true }); }
   assert.equal(await animaticSound(buildCtx(async () => assert.fail('没有混音，不该查')), null), null);
+  const missed = [], broken = buildCtx(async () => ({ code: 3, stdout: '' }));
+  assert.equal(await animaticPicture({ ...broken, art: { animatic: '/x.mp4' }, run: { work: '/w' } }, why => missed.push(why)), null);
+  assert.deepEqual(missed, ['质检退出码 3']);   // 没查成要说得出原因，不能和查过没事一个样
 });
 
 // 假场景包：宿主按 hideTexts 决定字看不看得见。hide=false 就是「没按 ctx.hideTexts 藏字」

@@ -14,7 +14,8 @@
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 
 struct Compose {
-    // how much each pass holds back from the effect: x "scene" (0), y z w passes 1 to 3
+    // how much each pass holds back from the effect: x "scene" (0), y z w passes 1 to 3; for the mask, x: bokeh (1),
+    // y: the view's last row (a render's target has one more under it, its tag, no part of the picture)
     hold: vec4<f32>,
     // depth of field: the focal distance (m), focal length, the circle of confusion's scale and its widest (pixels)
     coc: vec4<f32>,
@@ -80,7 +81,8 @@ fn blur(p: vec2<i32>, horizontal: bool) -> vec4<f32> {
     return sum / w;
 }
 
-fn tap(p: vec2<i32>, horizontal: bool) -> vec4<f32> {
+fn tap(at: vec2<i32>, horizontal: bool) -> vec4<f32> {
+    let p = vec2<i32>(at.x, clamp(at.y, i32(c.hold.z), i32(c.hold.y)));
     if horizontal {
         return pass_at(p);
     }

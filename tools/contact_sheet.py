@@ -12,8 +12,10 @@
       旧用法：按给定顺序拼图，每格上方标文件名（Windows 反斜杠路径也只显示文件名）。
   python tools/contact_sheet.py --watch <清单.json>
       看片用的图（beiming film review watch / answer 调用），一次拼好几张，只印镜头号、帧号和随机码：
-      sheets: [{ out, shot, frames: [起, 止], code, cells: [{file, frame}×3], crop: {file, frame}, even: [{file, frame}…], strip: [{file, frame}…] }]
-        每镜一张：开头、中间、结尾三格，中间那帧细节最多的一块原尺寸局部一格，下面两排是从头到尾的几帧（动得多的地方密一些）、动作最大处前后连续的几帧
+      sheets: [{ out, shot, frames: [起, 止], code, cells: [{file, frame}×3], crop: {file, frame}, tail?: {file, frame}, even: [{file, frame}…],
+                 strips: [{ zoom: null | {x, y, side, at: [横, 竖]}, cells: [{file, frame}…] }] }]
+        每镜一张：开头、中间、结尾三格，中间那帧细节最多的一块原尺寸局部一格（最后一张另有片尾那帧的一格 tail），往下是从头到尾的几帧（动得多的地方密一些），
+        最下面一两排是画面变化最不寻常处前后连续的几帧：zoom 是只截的那一框（占整幅的几分之几），第一格角上放整幅小图标出它
       pairs: [{ out, id, code, left: {file, strip: […]}, right: {file, strip: […]}, page: {left, right} }]
       page 可不写：左右两块画面再各存一张，不带字和码，给送审页写「修前」「修后」用
         修前修后并排：两边先缩到同样大小再放大，免得哪一边只因为更清楚就被选中；不印帧号，看不出哪边是新的
@@ -352,30 +354,54 @@ def watch_sheets(m):
         return im, d
 
     small = F.pick(17, 'F0123456789 DETAIL 1:1')
+
+    def zoomed(strip, k, c, w, h):
+        """连续格的一格：只截变化的那一框；第一格离变化最远的角上放整幅小图，框出截的是哪里。"""
+        im, z = open_rgb(Image, c['file']), strip.get('zoom')
+        if not z:
+            return fit(Image, im, w, h)
+        box = [z['x'], z['y'], z['x'] + z['side'], z['y'] + z['side']]
+        px = lambda W, H: [round(v * (W if i % 2 == 0 else H)) for i, v in enumerate(box)]  # noqa: E731
+        cell = fit(Image, im.crop(px(*im.size)), w, h)
+        if k == 0:
+            tw = w // 3
+            th = round(tw * im.height / im.width)
+            thumb = fit(Image, im, tw, th)
+            ImageDraw.Draw(thumb).rectangle(px(tw, th), outline=ACCENT, width=2)
+            ImageDraw.Draw(thumb).rectangle([0, 0, tw - 1, th - 1], outline=FG)
+            cell.paste(thumb, (w - tw if z['at'][0] < 0.5 else 0, h - th if z['at'][1] < 0.5 else 0))
+        return cell
     for s in m.get('sheets') or []:
         first = open_rgb(Image, s['cells'][0]['file'])
         W, H = first.size
         cols = 2 if W >= 1.2 * H else 4                       # 横的排两行两列，竖的、方的排一行四格
         w = (1600 - GAP * (cols - 1)) // cols
         h = round(w * H / W)
-        cells = [(c, fit(Image, open_rgb(Image, c['file']), w, h), f"F{c['frame']}") for c in s['cells']]
-        cells.append((s['crop'], detail_crop(Image, open_rgb(Image, s['crop']['file']), w, h), f"F{s['crop']['frame']} DETAIL 1:1"))
-        bands = [(row, (1600 - GAP * (n - 1)) // n) for row, n in ((s['even'], 8), (s['strip'], 5))]
-        rows = 4 // cols
+        width = lambda n: (1600 - GAP * (n - 1)) // n  # noqa: E731
+        height = lambda bw: round(bw * H / W)  # noqa: E731
+        # 一排一项：(格宽, [(图, 标注)])。上面是三个瞬间和原尺寸局部，多了片尾那一格就分成 3+2 两排
+        tops = [(c, None) for c in s['cells']] + [(s[k], 'DETAIL 1:1') for k in ('crop', 'tail') if s.get(k)]
+        groups = [tops[:3], tops[3:]] if cols == 2 and len(tops) == 5 else [tops] if cols == 4 else [tops[:2], tops[2:]]
+        bands = []
+        for group in groups:
+            bw = width(max(len(group), cols))
+            bh = height(bw)
+            bands.append((bw, [(detail_crop(Image, open_rgb(Image, c['file']), bw, bh) if tag else fit(Image, open_rgb(Image, c['file']), bw, bh),
+                                f"F{c['frame']} {tag or ''}".strip()) for c, tag in group]))
+        per = 4 if cols == 2 else 8                             # 横片一排四格才认得出主体；竖片本来就高，仍排一排
+        for row in (s['even'][i:i + per] for i in range(0, len(s['even']), per)):
+            bands.append((width(per), [(fit(Image, open_rgb(Image, c['file']), width(per), height(width(per))), f"F{c['frame']}") for c in row]))
+        for strip in s['strips']:
+            bands.append((width(5), [(zoomed(strip, k, c, width(5), height(width(5))), f"F{c['frame']}") for k, c in enumerate(strip['cells'])]))
         a, b = s['frames']
-        im, d = canvas(1600, 44 + rows * (h + CAP_H) + sum(round(bw * H / W) + CAP_H for _, bw in bands), [(12, f"{s['shot']}   F{a}-{b}"), (1440, s['code'])])
-        for k, (_, pic, label) in enumerate(cells):
-            x, y = (k % cols) * (w + GAP), 44 + (k // cols) * (h + CAP_H)
-            d.text((x + 8, y + 2), label, font=small, fill=FG)
-            im.paste(pic, (x, y + CAP_H))
-        y = 44 + rows * (h + CAP_H)
-        for row, bw in bands:
-            bh = round(bw * H / W)
-            for k, c in enumerate(row):
+        im, d = canvas(1600, 44 + sum(height(bw) + CAP_H for bw, _ in bands), [(12, f"{s['shot']}   F{a}-{b}"), (1440, s['code'])])
+        y = 44
+        for bw, cells in bands:
+            for k, (pic, label) in enumerate(cells):
                 x = k * (bw + GAP)
-                d.text((x + 8, y + 2), f"F{c['frame']}", font=small, fill=FG)
-                im.paste(fit(Image, open_rgb(Image, c['file']), bw, bh), (x, y + CAP_H))
-            y += bh + CAP_H
+                d.text((x + 8, y + 2), label, font=small, fill=FG)
+                im.paste(pic, (x, y + CAP_H))
+            y += height(bw) + CAP_H
         save_jpeg(im, s['out'])
 
     for p in m.get('pairs') or []:
@@ -387,7 +413,7 @@ def watch_sheets(m):
         h = round(w * H / W)
         sw = (w - GAP * 4) // 5
         sh = round(sw * H / W) if any(s.get('strip') for s in sides) else 0
-        im, d = canvas(2 * w + 24, 44 + h + GAP + sh, [(12, f"{p['id']}  LEFT"), (w + 36, 'RIGHT'), (2 * w - 118, p['code'])])
+        im, d = canvas(2 * w + 24, 44 + h + GAP + sh, [(12, f"{p['id']}  LEFT  F{p['left']['frame']}"), (w + 36, f"RIGHT  F{p['right']['frame']}"), (2 * w - 118, p['code'])])
         for k, s in enumerate(sides):
             x = k * (w + 24)
             im.paste(fit(Image, fit(Image, open_rgb(Image, s['file']), *common), w, h), (x, 44))

@@ -31,6 +31,32 @@ pub fn camera_pass(world: &mut World, e: Entity, vals: &BTreeMap<String, V>) {
     c.viewport = viewport;
 }
 
+/// What a camera row's frame clears to: its `bg` (a page's colour, a camera's own clear_color: beiming_r3d-runtime-look's
+/// clears), or Bevy's ClearColor resource where a frame has none (""). None where the row says nothing of it: no `bg`, or
+/// a camera that doesn't clear (camera_pass).
+pub fn clear_of(v: &BTreeMap<String, V>) -> Option<ClearColorConfig> {
+    if matches!(v.get("clear"), Some(V::S(s)) if s == "none") {
+        return None;
+    }
+    let bg = keyed(|c| v.get(c).cloned(), "bg")?;
+    Some(if bg.is_empty() { ClearColorConfig::Default } else { ClearColorConfig::Custom(colour(Some(&V::S(bg)), [0.0, 0.0, 0.0, 1.0])) })
+}
+
+pub fn same_clear(a: &ClearColorConfig, b: &ClearColorConfig) -> bool {
+    match (a, b) {
+        (ClearColorConfig::Default, ClearColorConfig::Default) | (ClearColorConfig::None, ClearColorConfig::None) => true,
+        (ClearColorConfig::Custom(x), ClearColorConfig::Custom(y)) => x == y,
+        _ => false,
+    }
+}
+
+/// Whether the camera of row `e` draws this frame, for what follows the screen's one camera (a look, an outline, the
+/// passes): a second one's row turns it off outside its own frames (`on`). One into an image always counts.
+pub fn drawing(frame: &FrameRows, e: Entity) -> bool {
+    let Some(r) = frame.ix.get(&e) else { return true };
+    frame.at(*r, "into").is_some() || frame.at(*r, "on").is_none_or(|o| o.num() > 0.5)
+}
+
 /// A group of the camera row's columns and what it puts on the camera (beiming_r3d-sys-post camera.rs's GROUPS, and a
 /// system's own given beside them, as beiming_r3d-sys-fog-half's volumetric fog): `on` puts it on as the row has it (nothing,
 /// or Bevy's default, where the row has none of its columns), `off` takes off what `on` put on.

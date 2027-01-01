@@ -80,22 +80,44 @@ function setup() {
   return { ...w, run, review, good, refused, fill, say, watch };
 }
 
-test('看图单：每镜一张，长镜头每 5 秒一张；只有一两帧的镜头不越界；从头到尾八格，动得多的地方密；连续五格取动作最大处，每格隔 1/12 秒', () => {
+test('看图单：每镜一张，长镜头每 5 秒一张；只有一两帧的镜头不越界；从头到尾八格，动得多的地方密；只有最后一张多记片尾那一帧', () => {
   const plan = sheetPlan([{ id: 'S1', in: 0, out: 1 }, { id: 'S2', in: 1, out: 3 }, { id: 'S3', in: 3, out: 123 }, { id: 'S4', in: 123, out: 244 }], 24);
   assert.deepEqual(plan.map(p => p.file), ['01-S1.jpg', '02-S2.jpg', '03-S3.jpg', '04-S4-1.jpg', '04-S4-2.jpg']);
-  assert.deepEqual([plan[0].cells, plan[0].even, plan[0].strip], [[0, 0, 0], [0], [0]]);
-  assert.deepEqual([plan[1].cells, plan[1].even, plan[1].strip], [[1, 1, 2], [1, 2], [1, 2]]);
-  assert.deepEqual([plan[2].cells, plan[2].even, plan[2].strip], [[6, 62, 122], [10, 25, 40, 55, 70, 85, 100, 115], [58, 60, 62, 64, 66]]);
+  const strip = p => p.strips.map(x => x.frames);
+  assert.deepEqual([plan[0].cells, plan[0].even, strip(plan[0])], [[0, 0, 0], [0], [[0]]]);
+  assert.deepEqual([plan[1].cells, plan[1].even, strip(plan[1])], [[1, 1, 2], [1, 2], [[1, 2]]]);
+  // 什么都没变：连续五格取中间，每格隔 1/12 秒
+  assert.deepEqual([plan[2].cells, plan[2].even, strip(plan[2])], [[6, 62, 122], [10, 25, 40, 55, 70, 85, 100, 115], [[58, 60, 62, 64, 66]]]);
+  assert.deepEqual(plan.map(p => p.tail), [undefined, undefined, undefined, undefined, 243]);
   assert.deepEqual(plan.slice(3).map(p => p.frames), [[123, 183], [184, 243]]);
-  // 看动作的那排取动作最大的一刻；切镜那一格（第 3 帧）变得再多也不算
-  const busy = sheetPlan([{ id: 'S1', in: 0, out: 3 }, { id: 'S2', in: 3, out: 123 }], 24, f => ({ 3: 255, 30: 50 })[f] ?? 1);
-  assert.deepEqual([busy[1].strip, busy[1].crop], [[26, 28, 30, 32, 34], 62]);
   // 八格一半按时间、一半按动了多少分：只在第 40–47 帧动的镜头，那一小段至少占三格，后面停着的不再重复取四五格
   const [quick] = sheetPlan([{ id: 'S1', in: 0, out: 120 }], 24, f => (f >= 40 && f < 48 ? 20 : 0));
   assert.ok(quick.even.filter(f => f >= 40 && f < 48).length >= 3 && quick.even.length === 8 && quick.even.at(-1) > 100, String(quick.even));
   // 片子登记的事件一定有一格：最近的那格挪过去；挤在一起的几个只挪一格，别的镜头的不管
   const beat = (...at) => sheetPlan([{ id: 'S1', in: 0, out: 120 }], 24, () => 0, at.map(frame => ({ id: `e${frame}`, frame })))[0].even;
   assert.deepEqual([beat(), beat(50), beat(50, 51, 200)], [[7, 22, 37, 52, 67, 82, 97, 112], [7, 22, 37, 50, 67, 82, 97, 112], [7, 22, 37, 50, 67, 82, 97, 112]]);
+});
+
+test('连续格取要紧的那一下：一直晃的不算，有事件先看事件（缓起声、铺底声的靠后），另一处够分量的再给一排，只截变化的那一块', () => {
+  // 画面分 16×9 块。第 0 块是一直来回晃的草；value(块, 帧) 是那一块的颜色
+  const film = value => (i, j) => Float32Array.from({ length: 144 }, (_, q) => Math.abs(value(q, j) - value(q, i)));
+  const value = (q, f) => (q === 0 ? (f % 2) * 90 : q === 20 ? (f >= 40 ? 25 : 0) : q === 100 ? (f >= 90 ? 12 : 0) : 0);
+  const strips = (beats, b = film(value)) => sheetPlan([{ id: 'S1', in: 0, out: 120 }], 24, () => 0, beats, b)[0].strips;
+  const middles = beats => strips(beats).map(x => x.frames[2]);
+  assert.deepEqual(middles([]), [40, 90]);
+  assert.deepEqual(strips([])[0].frames, [36, 38, 40, 42, 44]);
+  // 第 4 列第 1 行那一块：四周各留一块，截三分之一宽
+  const { x, y, side, at } = strips([])[0].zoom;
+  assert.deepEqual([x, y, side].map(v => v.toFixed(3)), ['0.115', '0.000', '0.333']);
+  assert.ok(at[0] > 0.4 && at[0] < 0.6 && at[1] < 0.6, String(at));
+  // 事件在第 88 帧：先取事件附近的，第二排才是别处更大的变化；事件附近什么都没变就当没有
+  assert.deepEqual([middles([{ id: 'land', frame: 88 }]), middles([{ id: 'sound-only', frame: 65 }])], [[40, 90], [40, 90]]);
+  // 第二排先看陪衬事件（扑翅），哪怕别处变得更多
+  const three = film((q, f) => value(q, f) + (q === 60 && f >= 65 ? 9 : 0));
+  assert.deepEqual(strips([{ id: 'land', frame: 90 }, { id: 'flap', frame: 65, soft: true }], three).map(s => s.frames[2]), [65, 90]);
+  assert.deepEqual(strips([{ id: 'land', frame: 90 }], three).map(s => s.frames[2]), [40, 90]);
+  // 整幅都在变就不截
+  assert.equal(strips([], film((q, f) => (f >= 60 ? q % 16 : 0)))[0].zoom, null);
 });
 
 test('旧画面对到新画面：镜头头尾和两版都登记了的事件对齐，中间按比例', () => {
@@ -118,8 +140,10 @@ test('动作最大的一刻：整幅画面一起变暗（结尾淡出）不算�
     const made = spawnSync(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'color=c=0xdddddd:s=640x360:r=24:d=5', '-f', 'lavfi', '-i', 'color=c=0x203040:s=120x120:r=24:d=5',
       '-filter_complex', "[0][1]overlay=x='20+2*n+20*clip(n-56,0,8)':y=120,fade=t=out:s=104:n=14", '-frames:v', '120', clip], { encoding: 'utf8' });
     assert.equal(made.status, 0, made.stderr);
-    const changes = await frameChanges(exec, clip, dir), [s] = sheetPlan([{ id: 'S1', in: 0, out: 120 }], 24, f => changes[f] ?? 0);
-    assert.ok(s.strip[2] >= 54 && s.strip[2] <= 66, `取到了 ${s.strip}`);
+    const { all, between } = await frameChanges(exec, clip, dir), [s] = sheetPlan([{ id: 'S1', in: 0, out: 120 }], 24, f => all[f] ?? 0, [], between);
+    // 快走的那一段一定取到；淡出那一段（第 104 帧起）哪一排都不取
+    const middles = s.strips.map(x => x.frames[2]);
+    assert.ok(middles.some(f => f >= 54 && f <= 66) && middles.every(f => f < 100), `取到了 ${middles}`);
   } finally { await fsRetryRm(dir, { recursive: true, force: true }); }
 });
 
@@ -228,6 +252,13 @@ test('画风参照只收作品目录里的图：需求里写了却在外面的�
   const stills = s.run({ job: 'stills', at: [30] }), still = n => path.join(stills.dir, 'stills', n);
   fs.mkdirSync(still(''));
   for (const n of ['S2.png', 'gone.png']) fs.writeFileSync(still(n), '样张');
+  // 样张这道闸没认可过：需求里列的图不许说成负责人认可的
+  const second = run => { s.good('watch', '--run', run.id); s.good('answer', '--file', s.fill(run, 'first')); return fs.readFileSync(path.join(ROOT, read(path.join(run.dir, 'work/watch.json')).dir, 'second/task.md'), 'utf8'); };
+  const before = second(s.run({ job: 'build' }));
+  assert.match(before, /作品自己定的画风参考，第 7、9 题拿它比：style\/1\.png（上面写的 ref\.png）/);
+  assert.match(second(s.run()), /上面写到的图片这次没有附/);
+  assert.doesNotMatch(before, /认可过/);
+  assert.match(before, /图上取到了那一刻却没看见，答「否」，certain 写 false；图上没取到那一刻.*答「看不清」/);
   let leaked = true;
   try { fs.symlinkSync(secret, still('leak.png')); } catch { leaked = false; /* Windows 没开权限时建不了软链 */ }
   assert.equal(runCli(['review', 'approve', 'look', s.rel, '--run', stills.id, '--quote', '就这个画风', ...SAID]).code, 0);
@@ -240,7 +271,8 @@ test('画风参照只收作品目录里的图：需求里写了却在外面的�
   assert.equal(warnings[0].message.includes('stills/leak.png'), leaked, '认可过的样张给不出去，也要说');
   assert.doesNotMatch(warnings[0].message, /gone\.png/, '删掉的本来就给不了，没有图可拷');
   s.good('answer', '--file', s.fill(r, 'first'));
-  const style = path.join(ROOT, read(path.join(r.dir, 'work/watch.json')).dir, 'second/style');
+  const home = path.join(ROOT, read(path.join(r.dir, 'work/watch.json')).dir, 'second'), style = path.join(home, 'style');
+  assert.match(fs.readFileSync(path.join(home, 'task.md'), 'utf8'), /负责人认可过的样子，第 7、9 题拿它比：style\/1\.png\n\n作品自己定的画风参考，第 7、9 题拿它比：style\/2\.png/);
   assert.deepEqual(fs.readdirSync(style).map(f => fs.readFileSync(path.join(style, f), 'utf8')), ['样张', '里面的']);
 });
 
@@ -462,6 +494,7 @@ test('复看：新旧两版左右并排；看不出区别就重新打开，再�
   assert.ok(fs.existsSync(path.join(ROOT, st.dir, 'second', pair.file)));
   const asked = fs.readFileSync(path.join(ROOT, st.dir, 'second/task.md'), 'utf8');
   assert.doesNotMatch(asked, /新|旧图|改过的那/, '不说哪边是新的');
+  assert.match(asked, /\n- W1（S3）：/, '图上印着帧号，题目里再写原来是第几帧，就认得出哪边是旧的');
   assert.match(asked, /这里列着的不用再写进 issues，逐镜答题时也不算它们/);
   assert.match(s.refused('contract.answers-incomplete', 'answer', '--file', s.fill(second, 'second', a => { a.shots[2].answers[4] = '否'; })).message, /只有任务里列过的旧毛病，就改答「是」/);
   assert.match(s.refused('contract.answers-incomplete', 'answer', '--file', s.fill(second, 'second', a => { a.rechecks[0].answer = '看不出区别'; })).message, /W1 答了「看不出区别」，没写为什么/);

@@ -508,7 +508,8 @@ export function validateFilm(input, opts = {}) {
         const abs = resolve(upBase, posix);
         const inRepo = relative(REPO_ROOT, abs);
         if (!inRepo || inRepo.startsWith('..') || isAbsolute(inRepo)) { err('path-invalid', path, `${value} 指到了仓库外`, '共享素材放仓库里（assets/、fonts/），从作品目录用 ../../ 引用'); return null; }
-        if (checkFiles && !output && !existsSync(abs)) err('file-missing', path, `${value} 不存在（按${template ? '复制后的 films/<名>/' : baseLabel}解析）`);
+        const plate = /(?:^|\/)assets\/plates\/([^/]+)\.\w+$/.exec(posix)?.[1];
+        if (checkFiles && !output && !existsSync(abs)) err('file-missing', path, `${value} 不存在（按${template ? '复制后的 films/<名>/' : baseLabel}解析）`, plate && `共享底板不随作品走，取回来就行：beiming plates fetch ${plate}`);
       }
       return posix;
     }

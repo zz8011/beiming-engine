@@ -60,6 +60,8 @@ pub struct Pass {
     pub written: Option<written::Written>,
     /// an inline pass's uniforms, followed frame by frame (`follow`)
     pub inline: Option<Inline>,
+    /// false on a frame without its <FramePass> (the row's `on`)
+    pub on: bool,
 }
 
 /// An inline pass's row and its uniforms' names and types in slot order: `follow` puts each frame's values in its
@@ -163,7 +165,7 @@ pub fn build(world: &mut World, v: &Value, mut image: impl FnMut(&mut World, &Va
     };
     if o.contains_key("file") {
         let (shader, w) = written::build(world, o, &mut image)?;
-        return Ok(Pass { shader, at, prepass: false, slots: [Vec4::ZERO; SLOTS], textures: vec![], array: None, written: Some(w), inline: None });
+        return Ok(Pass { shader, at, prepass: false, slots: [Vec4::ZERO; SLOTS], textures: vec![], array: None, written: Some(w), inline: None, on: true });
     }
     let ins = Inputs::read(world, o, "a frame pass", &mut image)?;
     if !(ins.src.contains("@fragment") || defines(&ins.src, "shade")) {
@@ -178,7 +180,7 @@ pub fn build(world: &mut World, v: &Value, mut image: impl FnMut(&mut World, &Va
     let (names, tnames) = ins.names();
     let shader = register(world, module(&ins.src, &names, &tnames, ins.array.as_ref().map(|a| a.0.as_str()), prepass), &ins.defs, "beiming_r3d frame pass", "beiming_r3d_sys_framepass");
     let inline = Some(Inline::new(names));
-    Ok(Pass { shader, at, prepass, slots: ins.slots(), textures: ins.textures.into_iter().map(|t| t.1).collect(), array: ins.array.map(|a| a.1), written: None, inline })
+    Ok(Pass { shader, at, prepass, slots: ins.slots(), textures: ins.textures.into_iter().map(|t| t.1).collect(), array: ins.array.map(|a| a.1), written: None, inline, on: true })
 }
 
 /// The passes onto a camera: with a prepass, its depth and normal prepasses on and its multisampling off (a
@@ -210,7 +212,13 @@ fn follow(frame: Option<Res<beiming_r3d_sys_frame::FrameRows>>, mut cams: Query<
     for mut passes in &mut cams {
         let mut changed = false;
         for pass in passes.bypass_change_detection().0.iter_mut() {
-            let Pass { written, inline, slots, .. } = pass;
+            let Pass { written, inline, slots, on, .. } = pass;
+            let id = written.as_ref().map(|w| &w.id).or(inline.as_ref().map(|i| &i.id));
+            if let Some(r) = id.and_then(|id| cols.id.iter().position(|x| x == id)) {
+                let now = frame.at(r, "on").is_none_or(|v| v.truthy());
+                changed |= *on != now;
+                *on = now;
+            }
             if let Some(w) = written.as_mut() {
                 let Some(r) = cols.id.iter().position(|i| *i == w.id) else { continue };
                 match w.follow(&beiming_r3d_sys_frame::keyed(|c| frame.at(r, c), "uniforms").unwrap_or_default()) {
@@ -341,7 +349,7 @@ fn draw<const BEFORE: bool>(view: Views<'_, '_>, p: Option<Res<Pipelines>>, cach
     let port = viewport(camera);
     let view_uv = port.map_or(Vec4::new(1.0, 1.0, 0.0, 0.0), |p| p.1);
     let deep = deep(part.map(|p| p.0), camera.and_then(|c| c.physical_viewport_size), beiming_r3d_sys_compose::passes::Overscan::drawn(over));
-    for pass in passes.0.iter().filter(|x| x.at == at) {
+    for pass in passes.0.iter().filter(|x| x.at == at && x.on) {
         if let Some(w) = &pass.written {
             let Some((layout, id)) = p.written.get(&(pass.shader, target.main_texture_format())) else { continue };
             let Some(rp) = cache.get_render_pipeline(*id) else { continue };

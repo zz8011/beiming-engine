@@ -177,6 +177,13 @@ def main(argv):
             meta['duration'] = dur
         if 'fps' not in meta and pfps > 0:
             meta['fps'] = round(pfps, 3)
+    for k, name in (('width', '宽'), ('height', '高')):
+        if positive(meta.get(k)) and not isinstance(meta[k], int):
+            die(f'画面的{name} {k} 要写成正整数，现在写的是 {meta[k]!r}', 2)
+    review = meta.get('review') or {}
+    pairs = review.get('pairs', []) if isinstance(review, dict) else None
+    if not isinstance(pairs, list) or not all(isinstance(p, dict) for p in pairs):
+        die('清单里的 review 写坏了：要写成对象，里面的 pairs 要写成一组带 before、after 的对象', 2)
     for k in ('width', 'height', 'duration'):
         if not positive(meta.get(k)):
             die(f'不知道视频的{ {"width": "宽", "height": "高", "duration": "时长"}[k] }：ffprobe 读不出 {src.name}，--meta / --film 里也没有（装 FFmpeg 或传 --film）', 3)
@@ -201,7 +208,7 @@ def main(argv):
         reel = ''
         video_src = os.path.relpath(src.resolve(), dst.resolve().parent).replace(os.sep, '/')
 
-    for p in (meta.get('review') or {}).get('pairs', []):
+    for p in pairs:
         for k in ('before', 'after'):
             p[k] = picture(dst.parent, p.get(k))
     public = {k: meta.get(k) for k in ('title', 'film', 'run', 'kind', 'final', 'profile', 'fps', 'frames', 'width', 'height', 'duration', 'shots', 'cuts', 'aigc', 'review')}

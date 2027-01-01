@@ -194,10 +194,8 @@ constant in the same file (`const SEA = /* wgsl */ \`...\``, as `bevy/water` doe
 - Name things outside WGSL's reserved words. `shared`, `filter`, `common`, `smooth`, `target`, `module`, `meta` and
   `set` are reserved, and a pass named with one is dropped while the render still says 0 errors (`beiming-r3d fix "WGSL pass
   silently does nothing"`).
-- Uniforms keep the first frame's values today, and `globals.time` doesn't advance in stills. A shader that must move
-  over time carries the frame through an animated material value, an `animate={{ emissive: track(KEYS) }}` with a key
-  every frame, read in the shader (`beiming-r3d fix "ShaderExtension animation frozen"`). Its fixture renders at least two
-  frames apart and checks they differ.
+- Uniforms are each frame's own: a shader that moves over time takes the time as one (`uniforms={{ u_time: f / fps }}`).
+  Its fixture renders at least two frames apart and checks they differ.
 - Its fixture renders it on the shapes it's meant for, in a lit scene, at two sizes.
 
 ## Done means checked alone

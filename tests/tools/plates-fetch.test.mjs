@@ -18,6 +18,7 @@ import {
   sharedImages,
   validateMirrorUrl,
 } from '../../tools/plates/fetch.mjs';
+import { downloadNote } from '../../engine/native/cli.mjs';
 import { startSharedImagesMirror } from '../../tools/smoke-packed-packages.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -90,11 +91,29 @@ function copyPlatesSandbox(dir) {
   fs.copyFileSync(path.join(ROOT, 'tools/fonts/lock.mjs'), path.join(dir, 'tools/fonts/lock.mjs'));
   fs.cpSync(path.join(ROOT, 'core/foundation'), path.join(dir, 'core/foundation'), { recursive: true });
   fs.cpSync(path.join(ROOT, 'engine/assets'), path.join(dir, 'engine/assets'), { recursive: true });
+  fs.mkdirSync(path.join(dir, 'engine/native'), { recursive: true });
+  fs.copyFileSync(path.join(ROOT, 'engine/native/cli.mjs'), path.join(dir, 'engine/native/cli.mjs'));
   fs.mkdirSync(path.join(dir, 'engine/style'), { recursive: true });
   fs.copyFileSync(path.join(ROOT, 'engine/style/beiming-original.v1.json'), path.join(dir, 'engine/style/beiming-original.v1.json'));
   fs.mkdirSync(path.join(dir, 'assets/plates'), { recursive: true });
   fs.copyFileSync(path.join(ROOT, 'assets/plates/plates.json'), path.join(dir, 'assets/plates/plates.json'));
 }
+
+test('下得慢时每 10 秒说一次下到哪了，下得快不说；底图、字体、渲染程序共用', (t) => {
+  t.mock.timers.enable({ apis: ['Date'] });
+  const said = [], note = downloadNote((m) => said.push(m), 6_285_881);
+  note(1_000_000);
+  assert.deepEqual(said, []);
+  t.mock.timers.tick(11_000);
+  note(3_200_000);
+  note(3_300_000);
+  assert.deepEqual(said, ['  已下 3.2 / 6.3 MB']);
+  const blind = downloadNote((m) => said.push(m), NaN);
+  t.mock.timers.tick(11_000);
+  blind(2_000_000);
+  assert.equal(said.at(-1), '  已下 2.0 MB');
+  for (const rel of ['tools/fonts/fetch.mjs', 'engine/native/install.mjs']) assert.match(fs.readFileSync(path.join(ROOT, rel), 'utf8'), /note\((n|bytes)\)/, `${rel} 下载时没报进度`);
+});
 
 test('neg-1: 缺失资产/404 必红返回 env.shared-images（不静默跳过、不落盘）', async (t) => {
   const root = mkTemp(t);

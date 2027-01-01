@@ -40,7 +40,7 @@ test('C 冒烟出片只复采第 118 帧的题字峰值，避免顺序回放导�
   fs.writeFileSync(join(fixture.film, 'index.html'), `<!doctype html><style>body{margin:0;background:black}</style><canvas width=320 height=180></canvas><script>
     window.DUR=8;
     const pen=document.querySelector('canvas').getContext('2d');
-    const alpha=time=>[.125,.125,.25,.25,.375,.375][Math.round(time*24)-114] ?? 0;
+    const alpha=time=>[.125,.125,.25,.25,.75,.75][Math.round(time*24)-114] ?? 0;
     window.render=time=>{
       pen.clearRect(0,0,320,180);pen.font='bold 24px sans-serif';pen.fillStyle='white';
       pen.globalAlpha=alpha(time);pen.fillText('TEST',22,54);
@@ -69,8 +69,10 @@ test('C 冒烟出片只复采第 118 帧的题字峰值，避免顺序回放导�
 
 for (const randomAccess of [false, true]) for (const samples of [1, 2]) {
   test(`V11 文字对比度：${randomAccess ? '可跳帧长渐入' : '依赖历史的亚 1 峰值'}、跨块首次同峰、${samples} 次曝光`, { skip: !browserOk }, async t => {
-    const alphas = randomAccess ? [.1, .2, .4, .6, .8, .8, .1, .2, .4, .6, .8, samples === 2 ? 1 : .8] : [.1, .3, .3, .2, .3, .1, .2, .8, .8, .4, .6, .8];
-    const winner = alphas.indexOf(Math.max(...alphas));
+    const alphas = randomAccess ? [.1, .2, .4, .6, .8, .8, .1, .2, .4, .6, .8, samples === 2 ? 1 : .8] : [.1, .7, .7, .2, .7, .1, .2, .8, .8, .4, .6, .8];
+    const localPeaks = [0, 6].map(a => alphas.indexOf(Math.max(...alphas.slice(a, a + 6)), a));
+    const tied = alphas.flatMap((a, f) => (a === Math.max(...alphas) ? [f] : [])), mid = tied[tied.length >> 1];
+    const winner = localPeaks.filter(f => tied.includes(f)).sort((a, b) => Math.abs(a - mid) - Math.abs(b - mid))[0];   // 各块量的那一帧里，离停留正中最近的
     const html = `<!doctype html><style>*{margin:0}body{background:#123}canvas{display:block}</style><canvas width=320 height=180></canvas><script>
       const c=document.querySelector('canvas').getContext('2d');let calls=0,f=-1;const alphas=${JSON.stringify(alphas)};
       window.render=t=>{calls++;f=Math.floor(t*24+1e-5);c.globalAlpha=1;c.fillStyle='rgb('+ (${randomAccess ? 'f' : 'calls'}*3) +',20,20)';c.fillRect(0,0,320,180);c.font='bold 24px sans-serif';c.fillStyle='white';c.globalAlpha=alphas[f];c.fillText('TEST',22,54);};
@@ -127,7 +129,6 @@ for (const randomAccess of [false, true]) for (const samples of [1, 2]) {
       parts.push(await finishPageQaChunk(master, rows, peaks, revisit));
     }
     t.diagnostic(`12 帧；QA 截图 ${shots.length} 张，全画幅 ${shots.filter(s => s === 'full').length} 张，重访 ${revisited.length} 帧；含对照与 QA 耗时 ${Math.round(performance.now()-start)} ms`);
-    const localPeaks = [0, 6].map(a => alphas.indexOf(Math.max(...alphas.slice(a, a+6)), a));
     assert.deepEqual(parts.map(p => p.rows.filter(r => r.contrast.length).map(r => r.f)), localPeaks.map(f => [f]));
     assert.equal(await master.page.evaluate(() => window.count()), frameCount*samples);
     assert.deepEqual(revisited, localPeaks.filter(f => alphas[f] < 1));
@@ -232,6 +233,6 @@ for (const samples of [1, 2]) test(`V11 实际 worker：跳过缓存分片，按
         for (const [key, value] of Object.entries(oracle)) assert.equal(m[key], value, `第 ${row.f} 帧 ${key}`);
       }
     }
-    assert.deepEqual(actual.qaRecords.texts.frames.filter(r => r.contrast.length).map(r => r.f), [1,4]);
+    assert.deepEqual(actual.qaRecords.texts.frames.filter(r => r.contrast.length).map(r => r.f), [7,10], '离停留正中最近的那次在复用的那一块里');
     t.diagnostic(`实际 worker 渲 12 帧、复用 6 帧，取证 ${targets.join('/')} 帧各 2 张 96×44 裁片；续跑含编码和 QA ${ms} ms`);
   });

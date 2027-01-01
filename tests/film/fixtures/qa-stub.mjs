@@ -57,7 +57,7 @@ const [rn, rd] = String(v.r_frame_rate).split('/').map(Number);
 const rate = rn / (rd || 1);
 const color = [v.color_range, v.color_space, v.color_transfer, v.color_primaries].join('/');
 const want = film.frameCount;
-const fail = (id, problems, value, expected) => ({ id, status: problems.length ? 'fail' : 'pass', value, expected, findings: problems.map(message => ({ status: 'fail', message })) });
+const fail = (id, problems, value, expected) => ({ id, status: problems.length ? 'fail' : 'pass', value, expected, findings: problems.map(message => ({ status: 'fail', message, hint: '替身给的改法' })) });
 const filmFps = film.fps?.value ?? null;
 const viewport = opt('--size') ? opt('--size').split('x').map(Number) : [film.width || profile.width, film.height || profile.height];
 const checks = [

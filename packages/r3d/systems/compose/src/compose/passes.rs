@@ -50,7 +50,8 @@ pub fn sync_passes(
     kids: Query<&Children>,
     tags: Query<Option<&MeshTag>, With<Mesh3d>>,
 ) {
-    let Ok((cam, target, proj, dof, have, untm, dp, np)) = main.single() else { return };
+    let mut on = main.iter().filter(|m| beiming_r3d_sys_frame::camera::drawing(&frame, m.0));
+    let (Some((cam, target, proj, dof, have, untm, dp, np)), None) = (on.next(), on.next()) else { return };
     let Some(v) = frame.vals(cam) else { return };
     let ns = names(&v);
     if ns.is_empty() {

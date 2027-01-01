@@ -8,6 +8,11 @@
 //   alignMediansToMask(medians, inside, W, H, opts) 有标准笔顺中线时：仿射对齐到当前字形墨迹外框并沿距离变换脊线吸附，返回 { strokes, dry }
 //   extractGlyphStrokes(ch, opts)                   浏览器端：把单字 ch 按 font/size 栅格化并提取 { strokes, dry }
 //   buildAutoBrushGlyph(ch, opts)                   浏览器端一步到位：自动提取骨架并调用 buildBrushGlyph(ch, …) 返回可绘制 glyph
+//   上面两个函数的 order                             猜错时手工改先后、掉头、拆开（见下面 orderStrokes）
+//   splitParts（默认 false）                         默认保持 2.5.0 笔画数与 order 序号兼容；设为 true 时按部件缝切分后再各自排序
+//
+// 开启 splitParts 后笔画先后按部件（墨里最干净的缝，左右的先左后右、上下的先上后下），部件里面再按“上到下、先横后竖、左到右”。
+// 走之、国字框、门字框这类包围结构猜不对，要看一遍，用 order 改。
 import { clamp } from '../core/math.js';
 import { chamfer, buildBrushGlyph } from './brush.js';
 
@@ -244,6 +249,164 @@ function sortStrokesTraditional(strokesEm) {
   return items.map(x => x.pts);
 }
 
+// ── 按部件分 ──
+// 找一条从头走到尾、压着的墨最少的缝（ax=0 分左右，ax=1 分上下）。缝可以弯，因为书法字的部件常常互相探进对方的地盘。
+const STRAIGHT_DIRS = [0, 22.5, -22.5, 45, -45, 67.5, -67.5].map(g => [Math.cos(g * Math.PI / 180), Math.sin(g * Math.PI / 180)]);
+function findSeam(px, ax, W, H, em, total, maxInk) {
+  const AU = ax ? H : W, AV = ax ? W : H, U = p => (ax ? (p / W) | 0 : p % W), V = p => (ax ? p % W : (p / W) | 0);
+  const cost = new Uint8Array(AU * AV), has = new Uint8Array(W * H);
+  let u0 = AU, u1 = -1, v0 = AV, v1 = -1;
+  for (const p of px) {
+    const u = U(p), v = V(p); has[p] = 1; cost[v * AU + u] = 1;
+    u0 = Math.min(u0, u); u1 = Math.max(u1, u); v0 = Math.min(v0, v); v1 = Math.max(v1, v);
+  }
+  // 沿缝要跨过去的方向往两头都伸得很远的是一整笔，不是两个部件碰了一下：三倍价
+  const long = Math.round(em * 0.09);
+  const run = (x, y, dx, dy) => {
+    for (let n = 1; n <= long; n++) {
+      const rx = Math.round(x + dx * n), ry = Math.round(y + dy * n);
+      if (rx < 0 || ry < 0 || rx >= W || ry >= H || !has[ry * W + rx]) return false;
+    }
+    return true;
+  };
+  for (const p of px) {
+    const x = p % W, y = (p / W) | 0;
+    if (STRAIGHT_DIRS.some(([c, s]) => { const dx = ax ? s : c, dy = ax ? c : s; return run(x, y, dx, dy) && run(x, y, -dx, -dy); })) cost[V(p) * AU + U(p)] = 3;
+  }
+  const R = Math.round(em * (ax ? 0.06 : 0.12)), D = 2 * R + 1, n = v1 - v0 + 1, min = Math.round(em * 0.14);
+  const back = new Int8Array(n * D), sliver = total * 0.05;
+  let prev = new Float64Array(D), cur = new Float64Array(D), best = null;
+  // 一个部件至少占全字一成墨；左右分的每一边至少 0.2 em 宽（不然“日”会被劈成两半），上下分的长边至少 0.18 em
+  const isPart = q => {
+    let x0 = W, x1 = 0, y0 = H, y1 = 0;
+    for (const p of q) { const x = p % W, y = (p / W) | 0; x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+    return q.length >= total * 0.11 && (ax ? Math.max(x1 - x0, y1 - y0) >= em * 0.18 : x1 - x0 >= em * 0.2);
+  };
+  for (let c = u0 + min; c <= u1 - min; c++) {
+    const at = (i, k) => { const u = c - R + k; return u < 0 || u >= AU ? 1e9 : cost[(v0 + i) * AU + u] + Math.abs(k - R) * 1e-4; };
+    for (let k = 0; k < D; k++) prev[k] = at(0, k);
+    for (let i = 1; i < n; i++) {
+      for (let k = 0; k < D; k++) {
+        let m = prev[k], d = 0;
+        if (k > 0 && prev[k - 1] + 1e-3 < m) { m = prev[k - 1] + 1e-3; d = -1; }
+        if (k < D - 1 && prev[k + 1] + 1e-3 < m) { m = prev[k + 1] + 1e-3; d = 1; }
+        cur[k] = m + at(i, k);
+        back[i * D + k] = d;
+      }
+      [prev, cur] = [cur, prev];
+    }
+    let end = 0;
+    for (let k = 1; k < D; k++) if (prev[k] < prev[end]) end = k;
+    const ink = prev[end];
+    if (ink >= maxInk + 1 || (best && ink >= best.ink)) continue;
+    const path = new Int16Array(n);
+    for (let i = n - 1, k = end; i >= 0; i--) { path[i] = c - R + k; if (i) k += back[i * D + k]; }
+    // 上下两个部件顶多碰在一处；横缝要穿两笔以上，多半是从一个部件中间劈过去了
+    if (ax) {
+      let hits = 0, was = false;
+      for (let i = 0; i < n; i++) { const is = cost[(v0 + i) * AU + path[i]] > 0; if (is && !was) hits++; was = is; }
+      if (hits > 1) continue;
+    }
+    // 缝常会削掉对面伸过来的笔尖：小碎块还给对面
+    const sides = [[], []];
+    for (const p of px) sides[U(p) < path[V(p) - v0] ? 0 : 1].push(p);
+    const out = [[], []];
+    // 本来就单独的小点不算碎块
+    sides.forEach((side, s) => {
+      const other = new Set(sides[1 - s]);
+      for (const blob of blobsOf(side, W)) {
+        const cut = blob.length < sliver && blob.some(p => DX8.some((dx, d) => other.has(p + DY8[d] * W + dx)));
+        for (const p of blob) out[cut ? 1 - s : s].push(p);
+      }
+    });
+    if (isPart(out[0]) && isPart(out[1])) best = { ink, a: out[0], b: out[1] };
+  }
+  return best;
+}
+
+function blobsOf(px, W) {
+  const left = new Set(px), out = [];
+  for (const p0 of px) {
+    if (!left.delete(p0)) continue;
+    const blob = [p0];
+    for (let i = 0; i < blob.length; i++) for (let d = 0; d < 8; d++) {
+      const q = blob[i] + DY8[d] * W + DX8[d];
+      if (left.delete(q)) blob.push(q);
+    }
+    out.push(blob);
+  }
+  return out;
+}
+
+// 每个墨像素标上它是第几个部件（按书写先后：先上后下、先左后右，一层层分到分不动）；没墨的是 -1
+function labelParts(inside, W, H, em) {
+  const k = Math.round(em / 180);
+  if (k > 1) {   // 找缝的开销按边长三次方涨，大字号缩小了找
+    const w = Math.ceil(W / k), h = Math.ceil(H / k), small = new Uint8Array(w * h);
+    for (let y = 0; y < H; y += k) for (let x = 0; x < W; x += k) small[(y / k) * w + x / k] = inside[y * W + x];
+    const part = labelParts(small, w, h, em / k);
+    return Int16Array.from({ length: W * H }, (_, i) => part[(((i / W) | 0) / k | 0) * w + ((i % W) / k | 0)]);
+  }
+  const px = [], seen = new Uint8Array(W * H), label = new Int16Array(W * H).fill(-1);
+  for (let i = 0; i < W * H; i++) if (inside[i]) { px.push(i); seen[i] = 1; }
+  // “少到什么程度算缝”按这款字最细的笔画定：宋体的横很细，不能当成碰了一下
+  const thick = step => {
+    const runs = [];
+    for (const p of px) if (!seen[p - step]) { let n = 1; while (seen[p + step * n]) n++; runs.push(n); }
+    return runs.sort((a, b) => a - b)[runs.length >> 1] || 0;
+  };
+  const maxInk = Math.min(em * 0.095, 1.25 * thick(1), 1.25 * thick(W));
+  let count = 0;
+  const cut = part => {
+    const tb = findSeam(part, 1, W, H, em, px.length, maxInk), lr = findSeam(part, 0, W, H, em, px.length, maxInk);
+    // 上下的缝差不多干净就先分上下：草字头底下常常也有一道竖缝，先分左右会把草字头劈成两半
+    const best = tb && (!lr || tb.ink < lr.ink + maxInk / 2) ? tb : lr;
+    if (best) { cut(best.a); cut(best.b); return; }
+    for (const p of part) label[p] = count;
+    count++;
+  };
+  if (px.length) cut(px);
+  return label;
+}
+
+// 横穿两个部件的骨架在缝上断开，返回 [{ part, pts }]（pts 是逐像素的链，像素坐标）；dist 是每个像素到墨边的距离
+function cutAtSeams(pts, label, W, H, minRun, dist, reach) {
+  const partAt = ([x, y]) => {
+    // 交叉点的中心可能落在墨外一点，就近找
+    for (let r = 0; r <= 3; r++) for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) {
+      const qx = Math.round(x) + dx, qy = Math.round(y) + dy;
+      if (qx >= 0 && qy >= 0 && qx < W && qy < H && label[qy * W + qx] >= 0) return label[qy * W + qx];
+    }
+    return 0;
+  };
+  // 顺着走、又没变细的，是一整笔被缝劈开了（宋体的“人”“火”），不断；两个部件碰在一起会细一截。横是例外：“林”的两个横头对头，看着也像一整笔
+  const half = i => dist[Math.round(pts[i][1]) * W + Math.round(pts[i][0])];
+  const oneStroke = i => {
+    const p = pts[i - reach], q = pts[i], r = pts[i + reach];
+    if (!p || !r || Math.abs(r[1] - p[1]) < Math.abs(r[0] - p[0]) * 0.35) return false;
+    const [ax, ay, bx, by] = [q[0] - p[0], q[1] - p[1], r[0] - q[0], r[1] - q[1]];
+    return ax * bx + ay * by > 0.9 * Math.hypot(ax, ay) * Math.hypot(bx, by) && half(i) >= 0.75 * Math.min(half(i - reach), half(i + reach));
+  };
+  const runs = [];
+  let last;
+  pts.forEach((q, i) => {
+    const part = partAt(q), run = runs.at(-1);
+    if (run && (part === last || oneStroke(i))) run.pts.push(q);
+    else runs.push({ of: [], pts: run ? [run.pts.at(-1), q] : [q] });
+    runs.at(-1).of.push(last = part);
+  });
+  for (const run of runs) { run.of.sort((a, b) => a - b); run.part = run.of[run.of.length >> 1]; }   // 没断开的，归占得多的那个部件
+  // 太短的一截是在缝边上蹭了一下，并给旁边
+  for (let i = 0; i < runs.length && runs.length > 1;) {
+    if (polylineLength(runs[i].pts) >= minRun) { i++; continue; }
+    const [short] = runs.splice(i, 1);
+    if (i) runs[i - 1].pts.push(...short.pts.slice(1));
+    else runs[0].pts.unshift(...short.pts.slice(0, -1));
+    if (i && runs[i]?.part === runs[i - 1].part) runs[i - 1].pts.push(...runs.splice(i, 1)[0].pts.slice(1));
+  }
+  return runs;
+}
+
 // 根据笔画长度与走向估算收笔飞白强度（0..0.85）
 export function estimateDryWeights(strokesEm) {
   return strokesEm.map(pts => {
@@ -264,6 +427,7 @@ export function traceMaskSkeleton(inside, W, H, {
   minSpurPx = Math.max(3, Math.round(emSize * 0.045)),
   simplifyTolPx = Math.max(0.8, emSize * 0.008),
   mergeAngleDeg = 38,
+  splitParts = false,
 } = {}) {
   const skel = thinMask(inside, W, H);
   const deg = new Uint8Array(W * H);
@@ -439,24 +603,42 @@ export function traceMaskSkeleton(inside, W, H, {
     }
   }
 
-  // 5) 简化折线、换算为 em 坐标、定书写方向并按传统汉字笔顺排序
+  // 5) 默认保留 2.5.0 兼容模式（直接简化、换算 em、按传统笔顺排序）；仅 splitParts=true 时按部件缝切分后再各自排序
   const halfW = W / 2, halfH = H / 2;
   const toEm = ([x, y]) => [
     +((x + 0.5 - halfW) / emSize).toFixed(4),
     +((y + 0.5 - halfH) / emSize).toFixed(4),
   ];
 
-  const rawStrokes = [];
-  for (const c of chains) {
-    if (!c.active || c.pts.length < 2) continue;
-    const simp = simplifyPolyline(c.pts, simplifyTolPx);
-    if (simp.length < 2) continue;
-    const emPts = orientStrokeEm(simp.map(toEm));
-    if (polylineLength(emPts) < 0.015 && chains.length > 1) continue;
-    rawStrokes.push(emPts);
+  if (!splitParts) {
+    const rawStrokes = [];
+    for (const c of chains) {
+      if (!c.active || c.pts.length < 2) continue;
+      const simp = simplifyPolyline(c.pts, simplifyTolPx);
+      if (simp.length < 2) continue;
+      const emPts = orientStrokeEm(simp.map(toEm));
+      if (polylineLength(emPts) < 0.015 && chains.length > 1) continue;
+      rawStrokes.push(emPts);
+    }
+    const strokes = sortStrokesTraditional(rawStrokes);
+    return { strokes, dry: estimateDryWeights(strokes) };
   }
 
-  const strokes = sortStrokesTraditional(rawStrokes);
+  const label = labelParts(inside, W, H, emSize), dist = chamfer(inside, W, H);
+  const rawStrokes = [];   // rawStrokes[部件号] = 这个部件里的笔画
+  for (const c of chains) {
+    if (!c.active || c.pts.length < 2) continue;
+    for (const { part, pts } of cutAtSeams(c.pts, label, W, H, emSize * 0.06, dist, Math.round(emSize * 0.08))) {
+      const simp = simplifyPolyline(pts, simplifyTolPx);
+      if (simp.length < 2) continue;
+      const emPts = orientStrokeEm(simp.map(toEm));
+      if (polylineLength(emPts) < 0.015 && chains.length > 1) continue;
+      (rawStrokes[part] ??= []).push(emPts);
+    }
+  }
+
+  // 先按部件分先后，部件里面再按笔顺习惯排（flat 会跳过空位）
+  const strokes = rawStrokes.map(sortStrokesTraditional).flat();
   return { strokes, dry: estimateDryWeights(strokes) };
 }
 
@@ -538,9 +720,35 @@ export function alignMediansToMask(medians, inside, W, H, {
 }
 
 /**
+ * 机器猜错时手工指定：order 的每一项是第几条（0 起），或 [第几条, 从哪, 到哪, 要不要掉头]（从哪到哪按长度取 0..1）；没列到的不写。
+ */
+function orderStrokes(strokes, order) {
+  if (!Array.isArray(order)) throw new TypeError(`order 要写成数组，如 [2, 0, [1, 0.5, 1, true]]；现在是 ${JSON.stringify(order)}`);
+  return order.map(item => {
+    const [i, from = 0, to = 1, back = false] = [item].flat();
+    const src = strokes[i];
+    if (!src || !(from >= 0 && from < to && to <= 1) || typeof back !== 'boolean') {
+      throw new RangeError(`order 里的 ${JSON.stringify(item)} 写错了：骨架一共 ${strokes.length} 条（从 0 数），从哪到哪要在 0..1 里、前小后大，掉头写 true 或 false`);
+    }
+    const total = polylineLength(src), a = from * total, b = to * total, out = [];
+    let acc = 0;
+    for (let k = 1; k < src.length; k++) {
+      const [x0, y0] = src[k - 1], [x1, y1] = src[k], len = Math.hypot(x1 - x0, y1 - y0);
+      const lerpAt = d => { const u = len ? clamp((d - acc) / len, 0, 1) : 0; return [+(x0 + (x1 - x0) * u).toFixed(4), +(y0 + (y1 - y0) * u).toFixed(4)]; };
+      if (acc + len > a && acc < b) {
+        if (!out.length) out.push(lerpAt(a));
+        out.push(lerpAt(b));
+      }
+      acc += len;
+    }
+    return back ? out.reverse() : out;
+  });
+}
+
+/**
  * 浏览器端：按与 buildBrushGlyph 完全相同的画布规格把单字 ch 栅格化，自动提取 { strokes, dry }。
  */
-export function extractGlyphStrokes(ch, { font, size: F = 180, medians = null, ...opts } = {}) {
+export function extractGlyphStrokes(ch, { font, size: F = 180, medians = null, order = null, ...opts } = {}) {
   if (typeof document !== 'undefined' && document.fonts && !document.fonts.check(font, ch)) {
     throw new Error(`extractGlyphStrokes：字体还没加载好（${font}，“${ch}”）；先等 loadFonts / document.fonts.load 完成`);
   }
@@ -556,9 +764,12 @@ export function extractGlyphStrokes(ch, { font, size: F = 180, medians = null, .
   const src = c.getImageData(0, 0, size, size).data;
   const inside = new Uint8Array(size * size);
   for (let i = 0; i < inside.length; i++) inside[i] = src[i * 4 + 3] > 127 ? 1 : 0;
-  return medians
+  const found = medians
     ? alignMediansToMask(medians, inside, size, size, { emSize: F, ...opts })
     : traceMaskSkeleton(inside, size, size, { emSize: F, ...opts });
+  if (order == null) return found;
+  const strokes = orderStrokes(found.strokes, order);
+  return { strokes, dry: estimateDryWeights(strokes) };
 }
 
 /**

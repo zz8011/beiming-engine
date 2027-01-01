@@ -17,6 +17,7 @@ use std::collections::HashSet;
 use bevy::pbr::{ExtendedMaterial, MaterialExtension};
 use bevy::render::render_resource::{AsBindGroup, ShaderType};
 use bevy::shader::ShaderRef;
+use beiming_r3d_sys_frame::camera::drawing;
 
 pub type PaintMaterial = ExtendedMaterial<StandardMaterial, Paint>;
 
@@ -263,7 +264,8 @@ pub fn sync_paint(
     lamps: Query<Entity, Or<(With<PointLight>, With<SpotLight>)>>,
     mut last_lights: Local<PaintLights>,
 ) {
-    let Ok(cam) = cams.single() else { return };
+    let mut on = cams.iter().filter(|c| drawing(&frame, *c));
+    let (Some(cam), None) = (on.next(), on.next()) else { return };
     let Some(v) = frame.vals(cam) else { return };
     if !matches!(v.get("frame_look"), Some(V::S(s)) if s == "paint") {
         // a scene without paint after one with it: each painted mesh back on its standard material

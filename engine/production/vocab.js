@@ -52,7 +52,7 @@ export const ISSUE_STATUSES = Object.freeze(['open', 'fixed', 'verified', 'wontf
  */
 export const WATCH_QUESTIONS = Object.freeze([
   { n: 1, name: '意图', ask: '要拍的事，从画面里看得出来吗', must: true },
-  { n: 2, name: '看得见', ask: '「要拍的」和旁白里点名的东西和动作，画面里都有吗：一个一个数，缺一个就答否', must: true },
+  { n: 2, name: '看得见', ask: '「要拍的」和旁白里点名的东西和动作，画面里都有吗：一个一个数，缺一个就答否；在画面里却认不出是什么的，也算缺', must: true },
   { n: 3, name: '字和画', ask: '画面上的字、旁白说的，和画面演的是同一件事吗（没有字也没有旁白就答是）', must: true, sound: true },
   { n: 4, name: '站得住', ask: '形体、接触、支撑、比例合理吗（有穿插、悬空、断开就答否）', must: true },
   { n: 5, name: '活的', ask: '除了镜头在动，该动的东西动了吗（不该动的在乱动也答否）' },

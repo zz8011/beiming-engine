@@ -1,6 +1,7 @@
 // raea's temporal filter (steady.rs; docs/realism.feature LT12): this frame blended with the frames before it, the
 // past fetched where each pixel's surface was and kept inside the spread of its neighbourhood now.
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
+import bevy_render::view::View;
 
 @group(0) @binding(0) var now_tex: texture_2d<f32>;
 @group(0) @binding(1) var past_tex: texture_2d<f32>;
@@ -17,6 +18,7 @@ struct Params {
     reset: u32,
 }
 @group(0) @binding(5) var<uniform> p: Params;
+@group(0) @binding(6) var<uniform> view: View;
 
 struct Out {
     @location(0) colour: vec4<f32>,
@@ -34,10 +36,12 @@ fn to_ycocg(c: vec3<f32>) -> vec3<f32> {
 }
 fn to_rgb(c: vec3<f32>) -> vec3<f32> { return vec3(c.x + c.y - c.z, c.x + c.z, c.x - c.y - c.z); }
 
-// the history at uv through a Catmull-Rom filter, from five bilinear fetches (its four corner weights are small and
-// left out), so it doesn't blur a little more every frame
-fn past_at(uv: vec2<f32>, size: vec2<f32>) -> vec3<f32> {
-    let pos = uv * size;
+// the history at a pixel place through a Catmull-Rom filter, from five bilinear fetches (its four corner weights are
+// small and left out), so it doesn't blur a little more every frame
+fn past_at(pos: vec2<f32>) -> vec3<f32> {
+    let size = vec2<f32>(textureDimensions(past_tex));
+    let first = view.viewport.xy + 0.5;
+    let last = max(view.viewport.xy + view.viewport.zw - 0.5, first);
     let c = floor(pos - 0.5) + 0.5;
     let f = pos - c;
     let w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
@@ -45,9 +49,9 @@ fn past_at(uv: vec2<f32>, size: vec2<f32>) -> vec3<f32> {
     let w2 = f * (0.5 + f * (2.0 - 1.5 * f));
     let w3 = f * f * (-0.5 + 0.5 * f);
     let w12 = w1 + w2;
-    let t0 = (c - 1.0) / size;
-    let t3 = (c + 2.0) / size;
-    let t12 = (c + w2 / w12) / size;
+    let t0 = clamp(c - 1.0, first, last) / size;
+    let t3 = clamp(c + 2.0, first, last) / size;
+    let t12 = clamp(c + w2 / w12, first, last) / size;
     var s = textureSampleLevel(past_tex, lin, vec2(t12.x, t0.y), 0.0).rgb * (w12.x * w0.y);
     s += textureSampleLevel(past_tex, lin, vec2(t0.x, t12.y), 0.0).rgb * (w0.x * w12.y);
     s += textureSampleLevel(past_tex, lin, t12, 0.0).rgb * (w12.x * w12.y);
@@ -59,9 +63,12 @@ fn past_at(uv: vec2<f32>, size: vec2<f32>) -> vec3<f32> {
 
 @fragment
 fn fragment(in: FullscreenVertexOutput) -> Out {
-    let dims = vec2<i32>(textureDimensions(now_tex));
-    let size = vec2<f32>(dims);
-    let px = vec2<i32>(in.uv * size);
+    // the view's own pixels: a render's target has one more row under the frame (its tag), which counted as the
+    // frame's drew its lower half one pixel up and its last row black
+    let size = view.viewport.zw;
+    let lo = vec2<i32>(view.viewport.xy);
+    let hi = lo + vec2<i32>(size) - 1;
+    let px = vec2<i32>(in.position.xy);
     let here = textureLoad(now_tex, px, 0);
     var out: Out;
     out.colour = here;
@@ -77,7 +84,7 @@ fn fragment(in: FullscreenVertexOutput) -> Out {
     var m2 = vec3(0.0);
     for (var y = -1; y <= 1; y++) {
         for (var x = -1; x <= 1; x++) {
-            let q = clamp(px + vec2(x, y), vec2(0), dims - 1);
+            let q = clamp(px + vec2(x, y), lo, hi);
             let c = to_ycocg(squash(textureLoad(now_tex, q, 0).rgb));
             m1 += c;
             m2 += c * c;
@@ -100,12 +107,13 @@ fn fragment(in: FullscreenVertexOutput) -> Out {
     // a slow pixel keeps more of its past (a looser box), a fast one less
     let box = sqrt(max(m2 / 9.0 - mean * mean, vec3(0.0))) * mix(1.5, 1.0, fast);
     // the past clipped toward the box's centre along one line, not per channel, so its colour isn't shifted
-    let v = to_ycocg(squash(past_at(then, size))) - mean;
+    let at = view.viewport.xy + then * size;
+    let v = to_ycocg(squash(past_at(at))) - mean;
     let worst = max(max(abs(v.x) / max(box.x, 1e-5), abs(v.y) / max(box.y, 1e-5)), abs(v.z) / max(box.z, 1e-5));
     let past = unsquash(clamp(to_rgb(mean + v / max(worst, 1.0)), vec3(0.0), vec3(0.999)));
     // frames in view: one more than the pixel had, capped where its rate floors, and fewer the further its past was
     // outside the box (a surface just come into view starts its average again)
-    let age = textureLoad(past_tex, clamp(vec2<i32>(then * size), vec2(0), dims - 1), 0).a;
+    let age = textureLoad(past_tex, clamp(vec2<i32>(at), lo, hi), 0).a;
     let n = max(min(age + 1.0, 1.0 / mix(p.still, p.moving, fast)) / max(worst, 1.0), 1.0);
     let blended = mix(past, here.rgb, 1.0 / n);
     out.colour = vec4(blended, here.a);

@@ -469,7 +469,7 @@
     },
     "core/comp/stream-mux.mjs": {
       "loc": 92,
-      "tokens": 908
+      "tokens": 906
     },
     "core/comp/views.mjs": {
       "loc": 24,
@@ -505,7 +505,7 @@
     },
     "core/foundation/config.mjs": {
       "loc": 315,
-      "tokens": 3515
+      "tokens": 3529
     },
     "core/foundation/ffmpeg.mjs": {
       "loc": 52,

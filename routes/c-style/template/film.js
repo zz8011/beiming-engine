@@ -104,11 +104,13 @@ const LAYOUTS = {
 
 const CJK = /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\u3000-\u303f\uff01-\uff5e·]+$/u;
 
+let notext = false;   // 网址带 ?notext=1：只不画字，别的照画。质检量不出字和背景时拿它当背景
 let g, W, H, S, L, O, F, paper, tooth, strokes, masses, seal, title, report;
 
 export function setup(canvas) {
   W = canvas.width = innerWidth; H = canvas.height = innerHeight;
   g = canvas.getContext('2d');
+  notext = new URLSearchParams(globalThis.location?.search).has('notext');   // 离屏宿主里没有 location
   const name = W >= H ? 'landscape' : 'portrait';
   L = LAYOUTS[name];
   const [DW, DH] = L.size;
@@ -139,7 +141,7 @@ export function setup(canvas) {
     title.cells = [{ ch: TITLE, x: t.hx - room - title.width / 2, y: t.hy }];
     title.sealAt = [t.hx - L.seal.size / 2, t.hy];
   }
-  seal = makeSeal({ text: SEAL_TEXT, family: sealPick.family, px: Math.round(L.seal.size * S * (1 + L.push)), seed: 23, rgb: VERMILION });
+  seal = makeSeal({ text: notext ? '' : SEAL_TEXT, family: sealPick.family, px: Math.round(L.seal.size * S * (1 + L.push)), seed: 23, rgb: VERMILION });
   report = { layout: name, scale: +S.toFixed(4), fonts: { title: { family: pick.family, missing: pick.missing }, seal: { family: sealPick.family, missing: sealPick.missing } } };
   return report;
 }
@@ -216,6 +218,7 @@ function charWindow(i) {
   return title.vertical ? [a.f0 + i * d, a.f0 + (i + 1) * d] : [a.f0, a.f1];
 }
 function drawTitle(ig, fq, z) {
+  if (notext) return;
   for (const [i, c] of title.cells.entries()) {
     const [c0, c1] = charWindow(i), p = ss(seg(fq, c0, c1));
     if (p <= 0) continue;

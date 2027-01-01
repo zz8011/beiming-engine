@@ -35,6 +35,7 @@ import {
   platformKey,
   readRegularTextFile,
   releasePlatformKey,
+  runtimeExecEnv,
   sha256RegularFile,
 } from '../../engine/native/runtime.mjs';
 import { THEME_ASSET } from '../../engine/native/runtime-assets.mjs';
@@ -385,6 +386,11 @@ export async function packNativeRelease({
     await assertNoSymlinks(stageDir);
 
     postProcessBinaries(relPlat, exePath, libPath, { skipStrip, run, hostPlatform });
+    // 编译那步打不开也会拿登记的版本号接着走；发出去的这份在本平台上必须真能打开（缺动态库、签名坏了在这里拦下）
+    if (!skipStrip && osName === hostPlatform) {
+      const opened = run(exePath, ['--version'], { env: runtimeExecEnv(env), timeoutMs: 60_000, label: '渲染程序 --version' });
+      if (opened.status !== 0) throw fail(EXIT.FAIL, 'start-failed', `打好的渲染程序打不开（${relPlat}，退出 ${opened.status ?? opened.signal}）：${(opened.stderr || opened.stdout || '').trim()}`);
+    }
 
     const { text: version } = await readRegularTextFile(versionPath);
     if (!version) throw fail(EXIT.CONTRACT, 'empty-version', `VERSION 为空：${versionPath}`);

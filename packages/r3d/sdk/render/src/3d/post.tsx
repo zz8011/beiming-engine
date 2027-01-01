@@ -76,7 +76,8 @@ export function Fire(props: FireProps) {
 }
 
 export interface DepthOfFieldProps {
-  /** the lens's f-number: lower blurs more (1.4 dreamy, 2.8 cinematic, 8 nearly sharp); 2.8 by default */
+  /** the lens's f-number on a real 18.66 mm-high sensor, lower blurs more; 2.8 by default. At scenes a few metres
+   *  deep that is nearly sharp: 0.1 to 0.5 is where a soft background shows */
   aperture?: number;
   /** "bokeh" (round, as a real lens; the default) or "gaussian" (soft, cheaper) */
   mode?: "bokeh" | "gaussian";

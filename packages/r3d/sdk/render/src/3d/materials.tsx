@@ -6,8 +6,7 @@ import { useAnimation3d } from "@beiming-r3d/math/animate";
 import { Animate3d, apply3d, node3d } from "./all";
 import { firstKey, useSequenceFrames } from "./clock";
 
-/** How a surface's alpha and faces draw (Bevy's StandardMaterial alpha_mode, alpha cutoff, double_sided and cull_mode),
- * from the first frame. */
+/** How a surface's alpha and faces draw (Bevy's StandardMaterial alpha_mode, alpha cutoff, double_sided and cull_mode). */
 export interface SurfaceDrawProps {
   /** "opaque" (the default), "blend" (what `transparent` gives), "mask" (cut out where the alpha is under
    * `alphaCutoff`: leaves, chain-link, a sprite's edge; no sorting), "add" (glows add up: sparks, light beams),

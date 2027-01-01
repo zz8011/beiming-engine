@@ -106,7 +106,7 @@ export async function qaCommand(opts, positionals) {
   const report = r.reportPath ? rel(r.reportPath) : `（QA 没有给出报告，原始输出见 ${rel(path.join(dir, 'qa'))}/）`;
   const human = `${r.message}\n  报告    ${report}\n  run.json ${rel(runFile)}（status = ${run.status}）`;
   if (r.status !== 'passed') {
-    const e = new FilmError(EXIT.CONTRACT, 'qa-failed', r.message, `逐项见 ${report}；改完重新出片：${rebuildCommand(film, run)}`);
+    const e = new FilmError(EXIT.CONTRACT, 'qa-failed', r.message, `${r.fix ? `${r.fix}。` : ''}逐项见 ${report}；改完重新出片：${rebuildCommand(film, run)}`);
     e.outputs = outputs; e.runJson = rel(runFile); e.warnings = warnings;
     throw e;
   }

@@ -163,8 +163,8 @@ const runOpts = {
   signal: new AbortController().signal, live: new Set(), frameTimeoutMs: 60_000, spoolInput: true, serializeOpen: true,
 };
 
-for (const evaluation of ['absolute', 'sequential']) {
-  test(`QA 文字峰值回访开在渲染页同浏览器内（${evaluation}，冷启浏览器/回访上生产页必红）`, { skip: process.platform === 'win32' ? '假编码器是 node 脚本，win32 由 v11-contrast 真浏览器用例覆盖同并发模型' : false }, async () => {
+for (const [evaluation, broken] of [['absolute'], ['sequential'], ['absolute', '作品的 notext 页打不开']]) {
+  test(`QA 文字峰值回访开在渲染页同浏览器内（${evaluation}${broken ? '，带 ?notext=1 的那一页打不开也照常出完' : ''}，冷启浏览器/回访上生产页必红）`, { skip: process.platform === 'win32' ? '假编码器是 node 脚本，win32 由 v11-contrast 真浏览器用例覆盖同并发模型' : false }, async () => {
     const dir = mkTmp('bm-qa-revisit-');
     const prevEnv = { FFMPEG: process.env.FFMPEG, FFPROBE: process.env.FFPROBE, BM_FAKE_GRAY_FRAME_BYTES: process.env.BM_FAKE_GRAY_FRAME_BYTES };
     try {
@@ -177,7 +177,8 @@ for (const evaluation of ['absolute', 'sequential']) {
       const alphas = [0.5, 0.5, 0.5, 0.9];
       const sharedBrowser = { id: 'shared-browser' };
       const production = makeFilmInstance({ browser: sharedBrowser, stateful: true, alphas });
-      let coldOpens = 0, siblingOpens = 0;
+      const siblings = [];
+      let coldOpens = 0;
       // 负向钩子：不带 browser 选项（= 冷启浏览器进程）必抛；带 browser 给全新隔离页
       const openFilmFn = async (_dir, opts = {}) => {
         if (!opts.browser) {
@@ -185,7 +186,8 @@ for (const evaluation of ['absolute', 'sequential']) {
           throw new Error('QA 回访冷启了新浏览器进程：应开在渲染页所属的同一浏览器内');
         }
         assert.equal(opts.browser, sharedBrowser, '回访必须复用本路已开的浏览器');
-        siblingOpens++;
+        siblings.push(opts.query ?? '');
+        if (broken && opts.query) throw new Error(broken);
         return makeFilmInstance({ browser: sharedBrowser, stateful: true, alphas });
       };
       const qaSpec = { width: 16, height: 16, frames: 4, fps: 24, plates: { maxStdPx: 2, minCoverage: 0.9 }, evaluation: [] };
@@ -196,7 +198,8 @@ for (const evaluation of ['absolute', 'sequential']) {
       });
 
       assert.equal(coldOpens, 0, '回访全程不得冷启浏览器（旧实现退出码必红）');
-      assert.equal(siblingOpens, 1, '回访页应开在同一浏览器内（全新隔离页）');
+      // 假页面的字量不出来，所以带 ?notext=1 的那一套也开了：各只开一页
+      assert.deepEqual(siblings, ['', 'notext=1'], '回访页应开在同一浏览器内（全新隔离页），每套一页');
       assert.equal(res.stats.renderedFrames, 4);
       const contrast = res.qaRecords.texts.frames[3].contrast;
       assert.equal(contrast.length, 1, '第 3 帧峰值应经回访补取样并记入 contrast');
@@ -204,6 +207,7 @@ for (const evaluation of ['absolute', 'sequential']) {
       // 单调时间守卫：生产页只经历 0–3 前向渲染，sequential 回访若被渲在生产页上早已抛错
       assert.deepEqual(production.times, [0, 1 / 24, 2 / 24, 3 / 24], '生产页只经历前向渲染');
       assert.equal(contrast[0].separable, false);
+      assert.equal(contrast[0].notextError, broken);
       assert.equal(runOpts.live.size, 0, '收尾后 live 子进程集合必须清零');
     } finally {
       for (const [k, v] of Object.entries(prevEnv)) {
@@ -236,7 +240,7 @@ test('QA 回访隔离性：取证页 times 只含回访渲染（sequential 全�
       const openFilmFn = async (_dir2, opts = {}) => {
         assert.ok(opts.browser, '回访不得冷启浏览器');
         const sibling = makeFilmInstance({ browser: sharedBrowser, stateful: true, alphas });
-        siblings.push(sibling);
+        siblings.push({ query: opts.query ?? '', sibling });
         return sibling;
       };
       const qaSpec = { width: 16, height: 16, frames: 4, fps: 24, plates: { maxStdPx: 2, minCoverage: 0.9 }, evaluation: [] };
@@ -247,9 +251,9 @@ test('QA 回访隔离性：取证页 times 只含回访渲染（sequential 全�
         ...runOpts,
         workDir, qaSpec, shots, openOptions: {}, firstFilm: production, openFilmFn,
       });
-      assert.equal(siblings.length, 1);
+      assert.deepEqual(siblings.map(s => s.query), ['', 'notext=1']);
       // 取证页只含回访渲染：absolute 直取目标帧，sequential 从分块开头重放——都不能混入生产页历史
-      assert.deepEqual(siblings[0].times, expectedTimes, `${evaluation} 回访页的渲染时间线必须隔离`);
+      for (const { query, sibling } of siblings) assert.deepEqual(sibling.times, expectedTimes, `${evaluation} 回访页${query}的渲染时间线必须隔离`);
     }
   } finally {
     for (const [k, v] of Object.entries(prevEnv)) {

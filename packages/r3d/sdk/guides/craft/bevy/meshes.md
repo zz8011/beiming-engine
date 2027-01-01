@@ -30,8 +30,9 @@
   by the GPU as instances; without `src`, a geometry child (or `shape={solid}`) and a material child draw a mesh at
   every placement. Each placement is `{ position, rotation?, scale? }` (radians). A list that changes moves the copies
   (each distinct list is kept, so thousands moving every frame cost a list a frame); moving, turning, scaling or hiding
-  the whole set with the Instances' own props costs nothing. The count is the first frame's. Copies share one surface and
-  play no clip. `shadow={false}` for grass and flowers by the thousand.
+  the whole set with the Instances' own props costs nothing. A list of another length sets the copies up again: for ones
+  that come in a few at a time, give them all from the start and scale those not there yet to 0. Copies share one surface
+  and play no clip. `shadow={false}` for grass and flowers by the thousand.
 - `scatter({ area: { min: [x0, z0], max: [x1, z1] }, count, spacing, avoid, margin, clearOf, seed, yaw, tilt, scale,
   y, density })` makes the placements: seeded (the same every frame, render and play), at least `spacing` apart, off
   the `avoid` boxes, on the ground height `y(x, z)`, kept where `density(x, z)` says. Call it once at module level.

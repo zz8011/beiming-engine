@@ -18,6 +18,8 @@ pub struct EndChecks {
     lod: Option<beiming_r3d_runtime_lod_plan::Lods>,
     faults: Option<faults::Faults>,
     mounts: beiming_r3d_sys_stage::Mounts,
+    /// the first frame two shots share (beiming_r3d-runtime-look active_cameras' `over`)
+    shared: Option<i64>,
     any: bool,
     parts: usize,
 }
@@ -28,7 +30,7 @@ impl EndChecks {
         let (clip, stage) = (on("BEIMING_R3D_CLIP_CHECK").then(|| beiming_r3d_sys_contact::Clipping::new(w, h, fps)), on("BEIMING_R3D_STAGE_CHECK").then(|| beiming_r3d_sys_stage::Staging::new(w, h, fps)));
         let lod = on("BEIMING_R3D_LOD_CHECK").then(|| beiming_r3d_runtime_lod_plan::Lods::new(w, h, fps, beiming_r3d_runtime_lod_plan::plan::here(), false));
         let faults = on("BEIMING_R3D_FAULTS_CHECK").then(|| faults::Faults::new(w, h));
-        EndChecks { clip, stage, lod, faults, mounts: beiming_r3d_sys_stage::Mounts::new(w, h), any: false, parts: 0 }
+        EndChecks { clip, stage, lod, faults, mounts: beiming_r3d_sys_stage::Mounts::new(w, h), shared: None, any: false, parts: 0 }
     }
 
     /// The next frame (its number, `frame`): its parts, and its page where the manifest has it.
@@ -47,6 +49,9 @@ impl EndChecks {
             f.push(frame, its);
         }
         self.mounts.push(frame, its);
+        if self.shared.is_none() && its.iter().any(|i| i.kind == "camera" && i.props.contains_key("over")) {
+            self.shared = Some(frame);
+        }
     }
 
     /// The findings, each said on stderr, and what the manifest says of the parts (none when no frame had any); `mark`
@@ -56,6 +61,9 @@ impl EndChecks {
             return (Vec::new(), None);
         }
         mark(&format!("end checks: each frame's parts checked as they came, {} in all", self.parts));
+        if let Some(f) = self.shared {
+            eprintln!("WARN  frame {f}: two cameras each draw the whole picture, so only the later one's view is seen, with both shots' parts and lights in it (two <Canvas3D> on one frame are one scene): end one shot on the frame before the next begins, or put a cross-fade's two shots in one <Canvas3D>");
+        }
         let seen = self.mounts.value();
         mark("end checks: what's on screen");
         let mut found = self.clip.map_or_else(Vec::new, beiming_r3d_sys_contact::Clipping::told);

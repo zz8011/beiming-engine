@@ -434,6 +434,21 @@ test('机器 QA 通过但有字拿不准：把是哪条字、哪一帧带给终�
   } finally { await fsRetryRm(dir, { recursive: true, force: true }); }
 });
 
+test('机器 QA 没过：只说真正拦下的那条和它的改法，排在前面的提醒不顶替', async () => {
+  const { runQa } = await import('../../tools/film/lib/qa.mjs');
+  const dir = tmp(), run = checks => runQa({ master: path.join(dir, 'master.mp4'), film: { dir, relDir: 'films/x' }, profile: { id: 'web-1080p24' }, runDir: dir,
+    exec: async () => ({ code: 4, stdout: JSON.stringify({ ok: false, checks }), stderr: '' }) });
+  const soft = [1, 2, 3].map(k => ({ status: 'warn', message: `事件 s${k} 早一点`, hint: '不用改' }));
+  const sync = { id: 'sync.events', status: 'fail', message: `${soft.map(f => f.message).join('；')}；另有 1 条`, findings: [...soft, { status: 'fail', message: '事件 hit 早 37 ms', hint: '把声音挪到结果帧上' }] };
+  try {
+    const one = await run([sync]);
+    assert.deepEqual([one.message, one.fix], ['QA 硬门不通过：事件 hit 早 37 ms（sync.events）', '把声音挪到结果帧上']);
+    const two = await run([{ id: 'delivery.loudness', status: 'fail', message: '未执行：没有 ebur128', findings: [] }, sync]);
+    assert.deepEqual([two.message, two.fix], ['QA 硬门不通过：未执行：没有 ebur128（delivery.loudness）；事件 hit 早 37 ms（sync.events）', '把声音挪到结果帧上（sync.events）']);
+    assert.equal((await run([{ id: 'delivery.loudness', status: 'fail', message: '未执行：没有 ebur128', hint: '装完整版 FFmpeg' }])).fix, '装完整版 FFmpeg');
+  } finally { await fsRetryRm(dir, { recursive: true, force: true }); }
+});
+
 test('镜像作品：路径相对仓库根，页面是 entry 所在目录，运行目录在 mirror.outDir', () => {
   const dir = tmp();
   try {

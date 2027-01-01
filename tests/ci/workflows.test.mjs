@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
+import { fsRetryRm } from '../../core/foundation/atomic-fs.mjs';
 import { parse as parseYaml } from '../../core/foundation/yaml.mjs';
 import { REPO, makeRepo, runNode } from './helpers.mjs';
 import { discover } from '../../tools/run-tests.mjs';
@@ -2090,6 +2091,25 @@ test('release.yml：两段式 PR 发版与 production-release 环境审批门控
   }
 });
 
+test('release.yml：npm 上已经有这一版就不再发，查不到官方源也不发', async () => {
+  const text = read('.github/workflows/release.yml');
+  assert.match(text, /not-on-npm\.mjs "\$version"\n +assert_publish_tag_reusable "\$version"/, '要在复用标签之前先查 npm');
+  assert.match(text, /not-on-npm\.mjs "\$VERSION"[^\n]*\n(?:(?!not-on-npm)[\s\S])*git tag "v\$VERSION"(?:(?!not-on-npm)[\s\S])*gh release upload/, '前一次刚发完时开头那次还查不到，打标签、覆盖附件之前要再查一次');
+  if (process.platform === 'win32') return;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-on-npm-'));
+  try {
+    const code = (npm, version = '9.9.9') => {
+      fs.writeFileSync(path.join(dir, 'npm'), `#!/bin/bash\n${npm}\n`, { mode: 0o755 });
+      return spawnSync(process.execPath, [path.join(REPO, 'tools/ci/not-on-npm.mjs'), version], { encoding: 'utf8', env: { ...process.env, PATH: `${dir}${path.delimiter}${process.env.PATH}` } }).status;
+    };
+    assert.equal(code('echo 9.9.9'), 4, '已经上架');
+    assert.equal(code('echo "npm error code E404" >&2; exit 1'), 0, '没有这一版');
+    assert.equal(code('true'), 0, '旧版 npm 查不到时什么都不打印');
+    assert.equal(code('echo "npm error network timeout" >&2; exit 1'), 3, '官方源连不上');
+    assert.equal(code('echo "npm error code E404" >&2; exit 1', ''), 2, '没给版本号不能当成没上架');
+  } finally { await fsRetryRm(dir, { recursive: true, force: true }); }
+});
+
 test('release.yml：两段式安全守卫负向变异自检（直推 main / 漏挂或误挂 production-release / guard 读密钥 / 令牌校验滞后均必红）', () => {
   const base = read('.github/workflows/release.yml');
   assertReleaseTwoStageSecurity(base);
@@ -2349,6 +2369,8 @@ test('release.yml：guard 前置 Fail-Fast 与 publish-release 令牌门禁实�
       fs.mkdirSync(path.dirname(target), { recursive: true });
       fs.writeFileSync(target, 'process.exit(0);\n');
     }
+    fs.mkdirSync(path.join(repo, 'tools', 'ci'));
+    fs.copyFileSync(path.join(REPO, 'tools/ci/not-on-npm.mjs'), path.join(repo, 'tools/ci/not-on-npm.mjs'));
     fs.mkdirSync(path.join(repo, 'tests', 'ci'), { recursive: true });
     fs.writeFileSync(
       path.join(repo, 'tests', 'ci', 'changelog.mjs'),
@@ -2358,12 +2380,18 @@ test('release.yml：guard 前置 Fail-Fast 与 publish-release 令牌门禁实�
     git(repo, ['commit', '-q', '-m', 'init release guard fixture']);
     git(repo, ['push', '-q', 'origin', 'main']);
 
+    // npm view 不连网：ON_NPM 有值就当这一版已经上架，否则答没有；别的 npm 命令照旧用真的
+    const bin = path.join(tmp, 'bin');
+    fs.mkdirSync(bin);
+    const realNpm = spawnSync('bash', ['-c', 'command -v npm'], { encoding: 'utf8' }).stdout.trim();
+    fs.writeFileSync(path.join(bin, 'npm'), `#!/bin/bash\nif [ "$1" != view ]; then exec "${realNpm}" "$@"; fi\n[ -n "\${ON_NPM:-}" ] && { echo "$ON_NPM"; exit 0; }\necho "npm error code E404" >&2; exit 1\n`, { mode: 0o755 });
+
     const runPreflight = (mode, bump = 'prerelease', extraEnv = {}) => {
       const ghOut = path.join(tmp, `gh-out-${mode}-${Date.now()}-${Math.random().toString(16).slice(2)}.txt`);
       fs.writeFileSync(ghOut, '');
       const res = spawnSync('bash', ['-c', preflightScript], {
         cwd: repo,
-        env: { ...process.env, MODE: mode, BUMP: bump, GITHUB_OUTPUT: ghOut, RUNNER_TEMP: runnerTemp, ...extraEnv },
+        env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, MODE: mode, BUMP: bump, GITHUB_OUTPUT: ghOut, RUNNER_TEMP: runnerTemp, ...extraEnv },
         encoding: 'utf8',
       });
       return { ...res, output: fs.readFileSync(ghOut, 'utf8') };
@@ -2447,6 +2475,10 @@ test('release.yml：guard 前置 Fail-Fast 与 publish-release 令牌门禁实�
     assert.equal(rRetrySameHead.status, 0, `publish 同 HEAD 远端标签重试应幂等放行：${rRetrySameHead.stdout} ${rRetrySameHead.stderr}`);
     assert.match(rRetrySameHead.stdout, /幂等复用标签/);
     assert.match(rRetrySameHead.output, /^version=2\.1\.0$/m);
+    // 同一版被启动两次：第一次发完，排在后面的那次标签也指向同一 HEAD，但 npm 上已经有了 → 停，不去覆盖发布页附件
+    const rTwice = runPreflight('publish', 'prerelease', { ON_NPM: '2.1.0' });
+    assert.equal(rTwice.status, 4, `npm 上已有这一版必须退出 4：${rTwice.stdout} ${rTwice.stderr}`);
+    assert.match(rTwice.stdout + rTwice.stderr, /这一版已经上架/);
     git(repo, ['push', '-q', 'origin', ':refs/tags/v2.1.0']);
     git(repo, ['tag', '-d', 'v2.1.0']);
 
@@ -2492,7 +2524,9 @@ test('release.yml：P2-277-1 / P2-277-2 静态门禁负向变异必红 + publish
     const bare = path.join(tmp, 'origin.git');
     const repo = path.join(tmp, 'work');
     const bin = path.join(tmp, 'bin');
-    for (const d of [bare, repo, bin, path.join(repo, 'out/release/assets')]) fs.mkdirSync(d, { recursive: true });
+    for (const d of [bare, repo, bin, path.join(repo, 'out/release/assets'), path.join(repo, 'tools/ci')]) fs.mkdirSync(d, { recursive: true });
+    fs.copyFileSync(path.join(REPO, 'tools/ci/not-on-npm.mjs'), path.join(repo, 'tools/ci/not-on-npm.mjs'));
+    fs.writeFileSync(path.join(bin, 'npm'), '#!/bin/sh\n[ -n "$ON_NPM" ] && { echo "$ON_NPM"; exit 0; }\necho "npm error code E404" >&2; exit 1\n', { mode: 0o755 });
     fs.writeFileSync(path.join(bin, 'gh'), '#!/bin/sh\nif [ "$1" = "release" ] && [ "$2" = "view" ] && [ "${MOCK_RELEASE_EXISTS:-0}" != "1" ]; then exit 1; fi\nexit 0\n', { mode: 0o755 });
     const git = args => {
       const r = spawnSync('git', args, { cwd: repo, encoding: 'utf8' });
@@ -2507,9 +2541,9 @@ test('release.yml：P2-277-1 / P2-277-2 静态门禁负向变异必红 + publish
     fs.writeFileSync(path.join(repo, 'f.txt'), '1');
     git(['add', '.']);
     git(['commit', '-q', '-m', 'init']);
-    const runTag = (releaseExists = false) => spawnSync('bash', ['-c', tagScript], {
+    const runTag = (releaseExists = false, onNpm = '') => spawnSync('bash', ['-c', tagScript], {
       cwd: repo,
-      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, VERSION: '9.9.9', DIST: 'latest', GITHUB_REPOSITORY: 'example/repo', MOCK_RELEASE_EXISTS: releaseExists ? '1' : '0' },
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, VERSION: '9.9.9', DIST: 'latest', GITHUB_REPOSITORY: 'example/repo', MOCK_RELEASE_EXISTS: releaseExists ? '1' : '0', ON_NPM: onNpm },
       encoding: 'utf8',
     });
 
@@ -2526,6 +2560,10 @@ test('release.yml：P2-277-1 / P2-277-2 静态门禁负向变异必红 + publish
     assert.equal(rFirst.status, 0, `首次打标签推送应成功：${rFirst.stdout} ${rFirst.stderr}`);
     const rRetry = runTag(true);
     assert.equal(rRetry.status, 0, `同 HEAD 已有标签重试必须幂等成功：${rRetry.stderr}`);
+    // 排在后面的第二次发布，开头那次查 npm 还查不到；走到这里已经有了 → 停，不去覆盖发布页附件
+    const rTwice = runTag(true, '9.9.9');
+    assert.equal(rTwice.status, 4, rTwice.stderr);
+    assert.match(rTwice.stdout, /这一版已经上架/);
 
     // 本地标签指向不同 commit：Fail-Closed 拒覆
     git(['commit', '--allow-empty', '-q', '-m', 'next commit']);

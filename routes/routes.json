@@ -136,7 +136,7 @@
           "requires": ["python", "chrome"] },
         { "stage": "check", "title": "预检：运行时版本与哈希、git 工作树、FFmpeg、素材哈希（不启动 GPU）",
           "run": ["beiming", "b", "preflight", "{dir}"],
-          "env": { "R3D_BIN": { "describe": "渲染程序用 beiming install r3d 装（装 npm 包时已自动装过），装好自动找到，不用设；自己编译的才填它的完整路径", "required": false } },
+          "env": { "R3D_BIN": { "describe": "渲染程序用 beiming install r3d 装（装 npm 包或 beiming setup 时已自动装过），装好自动找到，不用设；自己编译的才填它的完整路径", "required": false } },
           "requires": ["r3d", "ffmpeg"] },
         { "stage": "check", "title": "改完后跑仓库规范检查",
           "run": ["npm", "run", "check:repo"] }

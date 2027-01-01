@@ -38,7 +38,7 @@ import { readFilmSpec, hashAsset } from './film.mjs';
 import { checkProductNames, exportModels, isGenerated } from './bridge/export.mjs';
 import { validateGLB } from './bridge/validate.mjs';
 import { runCond } from './cond-cli.mjs';
-import { makeSequence } from './sequence.mjs';
+import { checkImage, makeSequence } from './sequence.mjs';
 import { applyEdge } from './edge.mjs';
 
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -76,9 +76,13 @@ export async function prepare(dir, { only = null, preview = false, timeout = nul
   await mkdir(media, { recursive: true });
   const tools = { node: process.version };
 
+  // 共享底板不随作品提交：换台电脑接着做时会缺，一次说全
+  const lost = want('images') ? (N.images || []).map(im => resolve(dir, im.from)).filter(p => !existsSync(p)).flatMap(p => /[\\/]assets[\\/]plates[\\/]([^\\/]+)\.\w+$/.exec(p)?.[1] ?? []) : [];
+  if (lost.length) throw fail(EXIT.ENV, 'missing-plates', `共享底板还没取到这台电脑：${lost.join('、')}`, `beiming plates fetch ${lost.join(' ')}`);
   if (want('images')) for (const im of N.images || []) {
     const to = resolve(media, name(im.to)), from = need(resolve(dir, im.from), '图片');
     await mkdir(dirname(to), { recursive: true });
+    await checkImage(from);
     await recordInput(from);
     if (im.edge || im.crop || im.flip) {
       await applyEdge(from, to, im.edge, { crop: im.crop, flip: Boolean(im.flip) });

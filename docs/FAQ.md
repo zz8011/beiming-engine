@@ -121,7 +121,7 @@
 
 ### 18. B 路线：预检或 `beiming doctor --route b` 退出码 3
 - **原因**：常见有三类——① 渲染程序还没装，或 `R3D_BIN` 指向的文件失效；② 修改了 `packages/r3d/` 源码，但 `engine/native/runtime.lock.json` 的 `sourceTree` 或已编译运行时的 `.beiming-runtime.json` 哈希与当前工作树不一致；③ 作品不在 git 工作树里（例如 `git archive` 导出的目录；做片目录由 `beiming setup` 建好 git，没装 git 时会跳过）。
-- **解决**：只做片的，装好 git 后在做片目录里重跑 `beiming setup`，再运行 `beiming install r3d`，装好后自动找到，不用设变量。改运行时源码的，确认目录是 `git clone` / `git worktree` 检出，按 [D21](DECISIONS.md#D21) 重建并设置 `R3D_BIN`：
+- **解决**：只做片的，装好 git 后在做片目录里重跑 `beiming setup`，渲染程序会一起补上（没补上时它会说，再运行 `beiming install r3d`），装好后自动找到，不用设变量。改运行时源码的，确认目录是 `git clone` / `git worktree` 检出，按 [D21](DECISIONS.md#D21) 重建并设置 `R3D_BIN`：
   ```bash
   node engine/native/runtime.mjs build              # 若改过 packages/r3d 源码，加 --update-lock
   export R3D_BIN=<build 输出的可执行文件完整路径>

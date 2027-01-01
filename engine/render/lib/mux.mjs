@@ -102,16 +102,16 @@ export async function mux({ video, audio, out, fps = null, frames = null, grain 
       const I1 = Number(m1.I), P1 = Number(m1.Peak);
       const firstPassOk = strictCeiling && Math.abs(I1 - target) <= tolerance && P1 <= truePeak;
       if (!firstPassOk && P1 > AIM) {
-        // 线性增益后 AAC 的真峰值放不下：过采样限幅。限幅会带走响度，按测得的差值补增益重做，直到落在 ±0.1 LU 内（低上限档位同时不超真峰值上限），最多 5 次（低上限含阈值微调最多 8 次）
+        // 线性增益后 AAC 的真峰值放不下：过采样限幅。限幅会带走响度，按测得的差值补增益重做，直到落在 ±0.1 LU 内；雨点、脚步这类短促的噪声
+        // 限过以后编成 AAC 又会冒过上限，就把限幅线再压低。最多 8 次
         LIMITED = true;
-        const maxIter = strictCeiling ? 8 : 5;
         for (let n = 1; ; n++) {
           await enc(lim(G, limit));
           const m2 = await measure(path.join(T, 'a.m4a'), signal);
           const I2 = Number(m2.I), P2 = Number(m2.Peak);
-          const peakOver = strictCeiling && Number.isFinite(P2) && P2 > truePeak;
+          const peakOver = Number.isFinite(P2) && P2 > truePeak;
           const loudOk = Math.abs(I2 - target) <= 0.1;
-          if ((!peakOver && loudOk) || n >= maxIter) break;
+          if ((!peakOver && loudOk) || n >= 8) break;
           if (peakOver) {
             const nextLimit = clampLim(limit * 10 ** (-(P2 - AIM) / 20));
             if (nextLimit < limit) limit = nextLimit;
@@ -122,7 +122,7 @@ export async function mux({ video, audio, out, fps = null, frames = null, grain 
       }
       loud = { I0, P0, gain: G, limited: LIMITED };
       if (LIMITED) log?.warn(`混音的真峰值余量不够：线性增益 ${G} dB 后 AAC 的真峰值超过 ${AIM.toFixed(1)} dBTP，已在 4 倍过采样上限幅（只削峰，积分响度补回目标）`,
-        'loudness-limited', '更好的做法是回混音阶段把真峰值压到 −1.5～−2 dBTP，封装就只做线性增益');
+        'loudness-limited', '不影响交付。混音时把真峰值限到 −2 dBTP（master_chain 的 max_tp=-2）多半能省掉这一次；拍翅、雨点这类短促的噪声压成片时冒得更高，已经是 −2 还提醒就不用管');
     }
 
     // 色彩（见开头说明）
@@ -189,7 +189,7 @@ export async function mux({ video, audio, out, fps = null, frames = null, grain 
       const I = Number(result.loudness.I), P = Number(result.loudness.truePeak);
       if (!(Math.abs(I - target) <= tolerance && P <= truePeak)) {
         throw new RenderError('contract.loudness', `成片响度不达标：I=${result.loudness.I} LUFS（目标 ${target}±${tolerance}）、真峰值 ${result.loudness.truePeak} dBTP（上限 ${truePeak}）：${out}`, {
-          hint: '混音的峰值余量不够：回到混音阶段把真峰值压到 −1.5～−2 dBTP 再封装',
+          hint: '混音的峰值余量不够：回到混音阶段把真峰值压到 −2 dBTP 再封装',
         });
       }
     }

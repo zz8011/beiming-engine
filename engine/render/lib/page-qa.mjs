@@ -2,7 +2,7 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PROBE, THREE_MODULE, threeShim, fontInventory } from './page-probe.mjs';
-import { loadFaceBytes, measureContrast, sampleTextItems } from './text-samples.mjs';
+import { bareContrasts, loadFaceBytes, measureContrast, sampleTextItems } from './text-samples.mjs';
 import { analyzePlate, plateEdgeOptions } from './plate-edges.mjs';
 import { decodePng } from './png.mjs';
 
@@ -187,9 +187,12 @@ function updatePeaks(peaks, row, derived, width, height) {
   for (const it of sampleTextItems(row, derived, width, height)) if (!it.bad) items.set(JSON.stringify([it.id, it.text]), it);
   const changed = [];
   for (const [key, it] of items) {
-    const alpha = it.alpha ?? 1;
-    if (alpha <= (peaks.get(key)?.alpha ?? 0.02)) continue;
-    const peak = { row, it, alpha };
+    const alpha = it.alpha ?? 1, prev = peaks.get(key);
+    if (alpha <= (prev?.alpha ?? 0.02)) {
+      if (alpha === prev?.alpha) prev.tied.push({ row, it });   // 并列帧留着：第一帧不够清楚时换一帧
+      continue;
+    }
+    const peak = { row, it, alpha, tied: [{ row, it }] };
     peaks.set(key, peak); changed.push(peak);
   }
   return changed;
@@ -228,7 +231,7 @@ async function snapshotPeaks(film, peaks, onPng) {
   try {
     await setCSS(css.text);
     for (const { peak, region: r } of regions) {
-      peak.measurement = measureContrast(r.on, decodePng(await capture(r.clip)), r.box);
+      peak.measurement = measureContrast(r.on, decodePng(await capture(r.clip)), r.box, Infinity);
     }
     if (css.layer !== css.text) {
       // 仅对未分离的路径字取隐藏整层的背景。
@@ -236,12 +239,25 @@ async function snapshotPeaks(film, peaks, onPng) {
       if (fallback.length) {
         await setCSS(css.layer);
         for (const { peak, region: r } of fallback) {
+          const faint = peak.measurement?.faint;
           peak.measurement = measureContrast(r.on, decodePng(await capture(r.clip)), r.box);
+          if (faint && !peak.measurement.separable) peak.measurement.faint = true;
           peak.via = 'layer';
         }
       }
     }
+    for (const { peak, region } of regions) if (peak.measurement && !peak.measurement.separable) peak.blind = region;
   } finally { await setCSS(''); }
+}
+
+// 画进画面里的字藏不掉：probe 是带 ?notext=1 的同一帧，拿它当背景；两张一样（作品不认 notext）就还是没量到
+async function snapshotBare(probe, peaks) {
+  const { capture } = await inspectorSheet(probe.page), shots = [];
+  for (const { blind: { clip, on, box } } of peaks) shots.push({ on, off: decodePng(await capture(clip)), box });
+  for (const [i, m] of bareContrasts(shots).entries()) {
+    if (m?.separable || m?.plate) Object.assign(peaks[i], { measurement: m, via: 'notext' });
+    else if (m?.faint) peaks[i].measurement.faint = true;
+  }
 }
 
 export function samplePageQaFrame(film, frame, fps) {
@@ -272,13 +288,28 @@ export async function endPageQaFrame(film, { frame, fps, peaks, onPng = null }) 
 export async function finishPageQaChunk(film, rows, peaks, revisit, plateOpts = {}) {
   const { signal = null, guardOp = null } = plateOpts;
   const runOp = (fn, action) => (guardOp ? guardOp(fn, action) : fn());
-  const byFrame = Map.groupBy([...peaks.values()], p => p.row.f);
-  for (const f of [...byFrame.keys()].sort((a, b) => a - b)) {
+  // 按帧号从小到大回访；第一帧不够清楚的（多半刚淡入、还没画完）换到本块并列帧正中那一帧（只会往后，顺序累积页不用倒回去）
+  const due = Map.groupBy([...peaks.values()], p => p.row.f);
+  while (due.size) {
     signal?.throwIfAborted?.();
-    const list = byFrame.get(f), missing = list.filter(p => !p.sampled);
+    const f = Math.min(...due.keys()), list = due.get(f), missing = list.filter(p => !p.sampled);
+    due.delete(f);
     if (missing.length) await revisit(f, probe => snapshotPeaks(probe, missing, null));
-    for (const { it: { id, text, box }, row, measurement, outside, via = 'text' } of list) {
-      if (measurement || outside) row.contrast.push({ id, text, box, via, ...(measurement || { separable: false }) });
+    const blind = list.filter(p => p.blind);
+    if (blind.length) {
+      // 作品的 notext 这条路自己出错不该拖垮出片：照旧记没测到，写明为什么
+      try { await revisit(f, probe => snapshotBare(probe, blind), true); } catch (e) {
+        signal?.throwIfAborted?.();
+        for (const p of blind) p.measurement.notextError = String(e?.message ?? e).slice(0, 300);
+      }
+    }
+    for (const peak of list) {
+      const { it: { id, text, box }, row, measurement, outside, via = 'text', tied } = peak;
+      const mid = tied?.[tied.length >> 1] ?? peak;
+      if (mid.row.f > f && !(measurement?.ratio >= 4.5)) {   // 4.5:1：质检建议的下限
+        Object.assign(peak, mid, { sampled: false, measurement: undefined, blind: undefined, outside: undefined, via: undefined });
+        due.set(mid.row.f, [...due.get(mid.row.f) ?? [], peak]);
+      } else if (measurement || outside) row.contrast.push({ id, text, box, via, ...(measurement || { separable: false }) });
     }
   }
   signal?.throwIfAborted?.();
@@ -314,6 +345,14 @@ export function mergePageQaChunks(parts, { width, height, fps, frameCount, first
   if (parts.some(p => p.info.hasTexts !== info.hasTexts || p.three !== parts[0].three)) throw new Error('页面 QA 分块的探针契约不一致');
   const peaks = new Map();
   for (const row of rows) updatePeaks(peaks, row, !info.hasTexts, width, height);
+  // 各块只量了自己那一段：认离全片并列帧正中最近的那次，和现开页面的查法一致。
+  // 不认画得最多或最清楚的：淡入到一半的字又散又淡，像素反而多，正常的片子会被拦
+  for (const [key, peak] of peaks) {
+    const [id, text] = JSON.parse(key), mid = peak.tied[peak.tied.length >> 1].row.f;
+    const near = peak.tied.filter(t => t.row.contrast.some(x => x.id === id && x.text === text))
+      .sort((a, b) => Math.abs(a.row.f - mid) - Math.abs(b.row.f - mid))[0];
+    if (near) peak.row = near.row;
+  }
   const uniq = list => [...new Set(list.map(x => JSON.stringify(x)))].map(x => JSON.parse(x));
   const base = { schemaVersion: 1, source: 'page-render', width, height, fps, frameCount, firstFrame };
   const fonts = Object.fromEntries(['faces', 'set', 'errors', 'inked'].map(k => [k, uniq(parts.flatMap(p => p.fonts[k] ?? []))]));

@@ -1,5 +1,5 @@
 // Quat, Transform, Mesh3d and Camera3d.
-import { Children, cloneElement, isValidElement, useId, type ReactNode } from "react";
+import { Children, Fragment, cloneElement, isValidElement, useId, type ReactNode } from "react";
 import { meshLayers } from "../layers";
 import { detailNode, type Detail } from "../3d/detail";
 import { BevyComponent, DepthOfField, Fog, dofOf, eulerOf, type DepthOfFieldProps, type FogProps, type Vec3 } from "../3d";
@@ -270,7 +270,7 @@ export function Camera3d({ transform, projection = { Perspective: {} }, layers, 
   const ambient: ReactNode[] = [];
   // a <Fog> on the camera is Bevy's DistanceFog on it, every one of Bevy's fields
   let fogs = 0;
-  const own = Children.toArray(kids).map((c) => (isValidElement(c) && c.type === Fog ? (fogs++, cloneElement(cameraFog(c.props as FogProps), { key: c.key })) : c));
+  const own = unwrapped(kids).map((c) => (isValidElement(c) && c.type === Fog ? (fogs++, cloneElement(cameraFog(c.props as FogProps), { key: c.key })) : c));
   if (fogs > 1) throw new TypeError("Camera3d: one Fog");
   const rest = own.filter((c) => {
     if (isValidElement(c) && c.type === AmbientLight) {
@@ -317,6 +317,11 @@ export function Camera3d({ transform, projection = { Perspective: {} }, layers, 
       {ambient}
     </>
   );
+}
+
+// the camera's children with <>…</> opened, so what's inside one is still on the camera
+function unwrapped(kids: ReactNode, at = ""): ReactNode[] {
+  return Children.toArray(kids).flatMap((c) => (!isValidElement(c) ? [c] : c.type === Fragment ? unwrapped((c.props as { children?: ReactNode }).children, `${at}${c.key}`) : [at ? cloneElement(c, { key: `${at}${c.key}` }) : c]));
 }
 
 // a ClearColorConfig as the camera row's clear and bg

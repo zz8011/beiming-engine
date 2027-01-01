@@ -3,15 +3,16 @@
 //   preflight  node engine/render/native.mjs <作品> --check-only   运行时版本、工具与素材齐全；不启动 GPU
 //   native     node engine/render/native.mjs <作品> --run-dir <运行目录>/native --json --skip-qa --no-web   原生母版（画面逐位复制原生编码，
 //              声音按 BS.1770 线性增益编 AAC）；网页版、AIGC 标识、联系表、机器 QA 由编排器的交付步骤统一做。
-//              预演用 --quality draft 出 animatic.mp4。实测设备、图形后端、编码器取 native/run.json。
+//              预演的画幅和压法都和母版一样，成片叫 animatic.mp4。实测设备、图形后端、编码器取 native/run.json。
 // B 的画幅与帧率来自 film.json（native.mjs 与 film.tsx 都读它），档位不一致时拒绝（退出码 4），不偷偷改画面尺寸。
-// 渲染程序先认 R3D_BIN，没设就找 beiming install r3d（装包时也会自动跑）装在默认缓存里的那份；都没有或已过期时一行中文指引 + 退出码 3。
+// 渲染程序先认 R3D_BIN，没设就找 beiming install r3d（装包和 beiming setup 时也会自动跑）装在默认缓存里的那份；都没有或已过期时一行中文指引 + 退出码 3。
 import fs from 'node:fs';
 import path from 'node:path';
 import { EXIT } from './exit.mjs';
 import { ROOT } from './repo.mjs';
 import { addUsageRecord } from './session.mjs';
 import { BUILD_HINT, REINSTALL_HINT, discoverCachedRuntime } from '../../../engine/native/runtime.mjs';
+import { hashAsset } from '../../../engine/native/film.mjs';
 
 const NATIVE = path.join(ROOT, 'engine/render/native.mjs');
 const PREPARE = path.join(ROOT, 'engine/native/prepare.mjs');
@@ -31,10 +32,11 @@ export function preflightVerdict({ code, stdout = '', stderr = '' }, version) {
 }
 
 /** film check 用：每个镜头试渲一帧没成，是作品的错（渲染程序说 REFUSED，或自己查出 error，例如互相插进去），还是这台机器没试成（没有显卡、正忙、起不来）。 */
-export function probeVerdict(why, filmDir) {
-  const wrong = /(?:REFUSED|beiming_r3d(?: render)?: error)\s+(.*?)(?:\s+EXPOSURE\s|$)/s.exec(why)?.[1].trim();
+export function probeVerdict(why, filmDir, fix = null) {
+  const noFont = /这台机器上没有(?:字体能画|这款字体).*/.exec(why)?.[0];   // 怎么补字体，渲染入口的提示里写着，原样带出来
+  const wrong = noFont ?? /(?:REFUSED|beiming_r3d(?: render)?: error)\s+(.*?)(?:\s+EXPOSURE\s|$)/s.exec(why)?.[1].trim();
   return wrong && !/adapter|\bGPU\b/i.test(wrong)
-    ? { status: 'fail', message: `试渲不通过：${wrong}`, reason: true, hint: `改 ${filmDir} 里的画面代码后重跑 film check` }
+    ? { status: 'fail', message: `试渲不通过：${wrong}`, reason: true, hint: (noFont && fix) || `改 ${filmDir} 里的画面代码后重跑 film check` }
     : { status: 'info', message: `没有试渲：${why}` };
 }
 
@@ -106,21 +108,25 @@ export const prepare = {
     const N = ctx.film.native || {};
     const srcs = [...(N.images || []), ...(N.models || [])].map(x => x.from || x.module).filter(Boolean)
       .map(f => path.resolve(ctx.film.dir, f)).filter(f => fs.existsSync(f) && fs.statSync(f).isFile()).sort();
+    // 序列帧的来源是一个视频、一个图片目录或一个页面目录，常放在作品外面或它自己的 out/ 里，作品目录的哈希管不到
+    const seqs = (N.sequences || []).map(s => s.page ?? s.video ?? s.frames).filter(Boolean).map(f => path.resolve(ctx.film.dir, f)).filter(f => fs.existsSync(f))
+      .map(f => [ctx.rel(f), fs.statSync(f).isFile() ? ctx.fileHash(f) : ctx.hashTree(f, { exclude: ['out'] })]);
     // 模型经外置整备工具处理的作品：换了 BNE_COND_BIN 指向的可执行文件，旧的整备结果不再复用。没用整备的作品键值不变。
     const condBin = (N.models || []).some(m => m.condition) && (ctx.env || process.env).BNE_COND_BIN;
     const condFile = condBin && path.resolve(ROOT, condBin);
     const cond = condFile && fs.existsSync(condFile) && fs.statSync(condFile).isFile() ? { cond: ctx.fileHash(condFile) } : {};
     return ctx.hashJson({
       step: 'prepare@1', film: ctx.hashTree(ctx.film.dir, { exclude: [...FILM_EXCLUDE, 'media'], film: true }), srcs: srcs.map(f => [ctx.rel(f), ctx.fileHash(f)]),
-      native: ctx.hashTree(path.join(ROOT, 'engine/native')), audio: ctx.hashTree(path.join(ROOT, 'engine/audio')), python: ctx.tools.python || null, ...cond,
+      native: ctx.hashTree(path.join(ROOT, 'engine/native')), audio: ctx.hashTree(path.join(ROOT, 'engine/audio')), python: ctx.tools.python || null, ...cond, ...(seqs.length ? { seqs } : {}),
     });
   },
   // 产物在作品的 media/（不在运行目录）：缓存只记哈希，命中条件是 media/prepared.json 列的每个文件都还在且哈希不变
-  cacheHit(ctx, key) {
+  async cacheHit(ctx, key) {
     const m = readJson(path.join(ctx.outRoot, 'cache', 'prepare', key, 'manifest.json'));
     const p = readJson(path.join(ctx.film.dir, 'media', 'prepared.json'));
     if (!m || !p?.assets || JSON.stringify(m.assets) !== JSON.stringify(p.assets)) return null;
-    for (const [f, h] of Object.entries(p.assets)) { const fp = path.join(ctx.film.dir, 'media', f); if (!fs.existsSync(fp) || ctx.fileHash(fp) !== h) return null; }
+    // 和 prepare 记哈希用同一个函数：序列帧在记录里是一个文件夹
+    for (const [f, h] of Object.entries(p.assets)) { const fp = path.join(ctx.film.dir, 'media', f); if (!fs.existsSync(fp) || await hashAsset(fp) !== h) return null; }
     return { runId: m.runId };
   },
   cacheStore(ctx, key) {
@@ -150,14 +156,17 @@ const preflight = {
 // 原生渲染器在自己的 run.json 里记的实测显卡、图形后端与编码器
 const measuredDevice = rec => ({ device: rec.actualDevice || null, backend: rec.actualGraphicsBackend || null, encoder: rec.encoders?.master || null });
 
+// 渲染程序的提醒记在原生渲染器自己的 run.json 里，出片的人看不到：转到这次出片的警告里
+const passOn = (ctx, rec) => { for (const n of rec.notes ?? []) ctx.warn('native-note', n); };
+
 function nativeStep({ kind }) {
   const draft = kind === 'animatic';
   const outName = draft ? 'animatic.mp4' : 'master.mp4';
   return {
-    id: 'native', title: draft ? '原生预演（--quality draft）' : '原生渲染与母版（native.mjs）',
+    id: 'native', title: draft ? '原生预演' : '原生渲染与母版（native.mjs）',
     key: ctx => ctx.hashJson({
       step: `native@2:${kind}`, film: ctx.hashTree(ctx.film.dir, { exclude: FILM_EXCLUDE, film: true }), native: ctx.hashTree(path.join(ROOT, 'engine/native')),
-      entry: ctx.fileHash(NATIVE), quality: draft ? 'draft' : 'master', r3d: (ctx.r3d || {}).version || null, sourceTree: (ctx.r3d || {}).sourceTree || null,
+      entry: ctx.fileHash(NATIVE), r3d: (ctx.r3d || {}).version || null, sourceTree: (ctx.r3d || {}).sourceTree || null,
       binarySha256: (ctx.r3d || {}).binarySha256 || null,
       backend: process.env.WGPU_BACKEND || null, platform: `${process.platform}-${process.arch}`,
     }),
@@ -168,13 +177,14 @@ function nativeStep({ kind }) {
       // 显卡秒：原生渲染器把用量定稿（或 unmetered）写进 native/run.json，起进程前先登记
       addUsageRecord(ctx, path.join(nd, 'run.json'));
       // 原生入口自己的网页版与机器 QA 交给编排器的交付步骤（网页版、AIGC 标识、联系表、QA 门四条路线同一套）
-      const args = [NATIVE, ctx.film.dir, '--run-dir', nd, '--json', '--skip-qa', '--no-web', '--quality', draft ? 'draft' : 'master'];
+      const args = [NATIVE, ctx.film.dir, '--run-dir', nd, '--json', '--skip-qa', '--no-web'];
       if (ctx.opts.timeout) args.push('--timeout', String(ctx.opts.timeout));
       await ctx.exec(process.execPath, args, { label: draft ? '原生预演' : '原生渲染', env: ctx.env, timeoutSec: ctx.opts.timeout || Math.round(300 + ctx.frames * 2), stallSec: ctx.opts.stall || 600, ipcStop: true });
       const src = path.join(nd, 'master.mp4');
       if (!fs.existsSync(src)) ctx.fail(1, 'native-output', '原生渲染跑完了，但运行目录里没有 master.mp4', `看 ${ctx.rel(path.join(nd, 'render.log'))}`);
       fs.renameSync(src, path.join(ctx.run.dir, outName));
       const rec = readJson(path.join(nd, 'run.json')) || {};
+      passOn(ctx, rec);
       const dev = measuredDevice(rec);
       ctx.nativeDevice = dev;
       ctx.gpu = dev.device;
@@ -212,7 +222,9 @@ export async function nativeStills(ctx, frames, destDir) {
         fs.renameSync(src, dst);
         done.set(f, dst);
       }
-      ctx.nativeDevice = measuredDevice(readJson(path.join(batchDir, 'run.json')) || {});
+      const rec = readJson(path.join(batchDir, 'run.json')) || {};
+      passOn(ctx, rec);
+      ctx.nativeDevice = measuredDevice(rec);
       fs.writeFileSync(path.join(destDir, DEVICE_FILE), JSON.stringify(ctx.nativeDevice));
     } finally {
       fs.rmSync(path.join(batchDir, 'stills'), { recursive: true, force: true });

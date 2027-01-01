@@ -18,12 +18,12 @@ use bevy::{
         camera::ExtractedCamera,
         extract_component::{ExtractComponent, ExtractComponentPlugin},
         render_resource::{
-            binding_types::{texture_2d, texture_2d_multisampled, texture_depth_2d, texture_depth_2d_multisampled, uniform_buffer_sized},
+            binding_types::{texture_2d, texture_2d_multisampled, texture_depth_2d, texture_depth_2d_multisampled, uniform_buffer, uniform_buffer_sized},
             *,
         },
         renderer::{RenderContext, RenderDevice, ViewQuery},
         texture::{CachedTexture, TextureCache},
-        view::ViewTarget,
+        view::{ViewTarget, ViewUniform, ViewUniformOffset, ViewUniforms},
         Render, RenderApp, RenderStartup, RenderSystems,
     },
 };
@@ -137,8 +137,8 @@ fn init_pipeline(mut commands: Commands, assets: Res<AssetServer>, fullscreen: R
     let reads = |multi: bool| {
         let (motion, depth) = if multi { (texture_2d_multisampled(float), texture_depth_2d_multisampled()) } else { (texture_2d(float), texture_depth_2d()) };
         let tiles_layout = BindGroupLayoutDescriptor::new("shutter_tiles_layout", &BindGroupLayoutEntries::sequential(ShaderStages::FRAGMENT, (motion, params())));
-        // the frame, the motion prepass, the depth prepass, the neighbourhoods' longest motions
-        let gather_layout = BindGroupLayoutDescriptor::new("shutter_layout", &BindGroupLayoutEntries::sequential(ShaderStages::FRAGMENT, (texture_2d(float), motion, depth, texture_2d(float), params())));
+        // the frame, the motion prepass, the depth prepass, the neighbourhoods' longest motions, the parameters, the view
+        let gather_layout = BindGroupLayoutDescriptor::new("shutter_layout", &BindGroupLayoutEntries::sequential(ShaderStages::FRAGMENT, (texture_2d(float), motion, depth, texture_2d(float), params(), uniform_buffer::<ViewUniform>(true))));
         let rows = pipeline("shutter_rows", &tiles_layout, &tiles_shader, "tile_rows", TILES, multi);
         let hdr = pipeline("shutter", &gather_layout, &shader, "gather", super::bevy_api::HDR_FORMAT, multi);
         let ldr = pipeline("shutter", &gather_layout, &shader, "gather", TextureFormat::Rgba8UnormSrgb, multi);
@@ -148,7 +148,7 @@ fn init_pipeline(mut commands: Commands, assets: Res<AssetServer>, fullscreen: R
 }
 
 /// one fullscreen triangle into `out`
-fn pass(ctx: &mut RenderContext, label: &'static str, out: &TextureView, rp: &RenderPipeline, group: &BindGroup, viewport: Option<&bevy::camera::Viewport>) {
+fn pass(ctx: &mut RenderContext, label: &'static str, out: &TextureView, rp: &RenderPipeline, group: &BindGroup, offsets: &[u32], viewport: Option<&bevy::camera::Viewport>) {
     let mut pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
         label: Some(label),
         color_attachments: &[Some(RenderPassColorAttachment { view: out, depth_slice: None, resolve_target: None, ops: Operations::default() })],
@@ -158,23 +158,24 @@ fn pass(ctx: &mut RenderContext, label: &'static str, out: &TextureView, rp: &Re
         multiview_mask: None,
     });
     pass.set_pipeline(rp);
-    pass.set_bind_group(0, group, &[]);
+    pass.set_bind_group(0, group, offsets);
     if let Some(v) = viewport {
         pass.set_viewport(v.physical_position.x as f32, v.physical_position.y as f32, v.physical_size.x as f32, v.physical_size.y as f32, v.depth.start, v.depth.end);
     }
     pass.draw(0..3, 0..1);
 }
 
-fn draw(view: ViewQuery<(&ExtractedCamera, &ViewTarget, &ViewPrepassTextures, &ShutterFrame, &Msaa, Option<&CameraCut>)>, pipeline: Option<Res<ShutterPipeline>>, cache: Res<PipelineCache>, mut ctx: RenderContext) {
+fn draw(view: ViewQuery<(&ExtractedCamera, &ViewTarget, &ViewPrepassTextures, &ViewUniformOffset, &ShutterFrame, &Msaa, Option<&CameraCut>), With<Shutter>>, pipeline: Option<Res<ShutterPipeline>>, cache: Res<PipelineCache>, views: Res<ViewUniforms>, mut ctx: RenderContext) {
     let Some(p) = pipeline else { return };
-    let (camera, target, prepass, f, msaa, cut) = view.into_inner();
+    let (camera, target, prepass, offset, f, msaa, cut) = view.into_inner();
     // a cut's motion is the jump, not anything the shutter saw (cut.rs)
     if cut.is_some_and(|c| c.0) {
         return;
     }
     let r = if msaa.samples() > 1 { &p.multi } else { &p.single };
     let id = if target.main_texture_format() == super::bevy_api::HDR_FORMAT { r.hdr } else { r.ldr };
-    let (Some(rows), Some(longest), Some(near), Some(gather), Some(motion), Some(depth)) = (
+    let (Some(view), Some(rows), Some(longest), Some(near), Some(gather), Some(motion), Some(depth)) = (
+        views.uniforms.binding(),
         cache.get_render_pipeline(r.rows),
         cache.get_render_pipeline(p.longest),
         cache.get_render_pipeline(p.near),
@@ -186,18 +187,18 @@ fn draw(view: ViewQuery<(&ExtractedCamera, &ViewTarget, &ViewPrepassTextures, &S
     };
     let device = ctx.render_device().clone();
     let g = device.create_bind_group("shutter_rows_group", &cache.get_bind_group_layout(&r.tiles_layout), &BindGroupEntries::sequential((motion, f.params.as_entire_binding())));
-    pass(&mut ctx, "shutter_rows", &f.rows.default_view, rows, &g, None);
+    pass(&mut ctx, "shutter_rows", &f.rows.default_view, rows, &g, &[], None);
     let g = device.create_bind_group("shutter_longest_group", &cache.get_bind_group_layout(&p.near_layout), &BindGroupEntries::sequential((&f.rows.default_view, f.params.as_entire_binding())));
-    pass(&mut ctx, "shutter_longest", &f.longest.default_view, longest, &g, None);
+    pass(&mut ctx, "shutter_longest", &f.longest.default_view, longest, &g, &[], None);
     let g = device.create_bind_group("shutter_near_group", &cache.get_bind_group_layout(&p.near_layout), &BindGroupEntries::sequential((&f.longest.default_view, f.params.as_entire_binding())));
-    pass(&mut ctx, "shutter_near", &f.near.default_view, near, &g, None);
+    pass(&mut ctx, "shutter_near", &f.near.default_view, near, &g, &[], None);
     let post = target.post_process_write();
     let g = device.create_bind_group(
         "shutter_group",
         &cache.get_bind_group_layout(&r.gather_layout),
-        &BindGroupEntries::sequential((post.source, motion, depth, &f.near.default_view, f.params.as_entire_binding())),
+        &BindGroupEntries::sequential((post.source, motion, depth, &f.near.default_view, f.params.as_entire_binding(), view)),
     );
-    pass(&mut ctx, "shutter", post.destination, gather, &g, camera.viewport.as_ref());
+    pass(&mut ctx, "shutter", post.destination, gather, &g, &[offset.offset], camera.viewport.as_ref());
 }
 
 #[cfg(test)]

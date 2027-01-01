@@ -113,6 +113,15 @@ impl ShaderExt {
         };
         Ok((slots != self.slots).then_some(slots))
     }
+
+    /// This frame's uniforms packed into its slots; whether they changed.
+    pub fn follow(&mut self, given: &serde_json::Map<String, Value>) -> Result<bool, String> {
+        let new = self.slots_for(given)?;
+        if let Some(s) = new {
+            self.slots = s;
+        }
+        Ok(new.is_some())
+    }
 }
 
 /// What picks a ShaderExt's pipeline: its shader's uuid.

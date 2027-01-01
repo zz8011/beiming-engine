@@ -76,7 +76,7 @@ export function openRawVideoMux(opts) {
       accepting = false;
       child.stdin.end();
       const { code, signal } = await closed;
-      if (timer) clearTimeout(timer);
+      clearTimeout(timer);
       if (failure) throw failure;
       if (code !== 0) throw new Error(`流式封装失败：ffmpeg 退出码 ${code ?? signal}：${stderr.trim().split('\n').slice(-3).join(' | ')}`);
       return code;
@@ -84,8 +84,8 @@ export function openRawVideoMux(opts) {
     async abort(reason) {
       accepting = false;
       failure ??= reason ?? new Error('流式封装已中止');
-      if (timer) clearTimeout(timer);
-      child.kill('SIGKILL');
+      clearTimeout(timer);
+      if (child.pid) child.kill('SIGKILL');   // 没启动起来时没有进程号，叫停会停掉自己这一整组进程
       await closed;
     },
   };

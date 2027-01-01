@@ -129,6 +129,15 @@ pub fn instance_mesh(world: &mut World, e: Entity, t: &Tup) -> Result<(), String
     if t.vals.contains_key("shader") {
         return Err(format!("mesh {}: instances take a standard surface (a shader over them isn't instanced yet)", t.id));
     }
+    // the set's own material, not one another part holds too (share.rs): sync_meshes recolours it where it is, which every
+    // copy follows; swapped for a new one on the row alone, the copies kept the first colour
+    if world.entity_mut(e).take::<SharedMaterial>().is_some() {
+        let own = world.get::<MeshMaterial3d<StandardMaterial>>(e).and_then(|m| world.resource::<Assets<StandardMaterial>>().get(&m.0).cloned());
+        if let Some(own) = own {
+            let own = world.resource_mut::<Assets<StandardMaterial>>().add(own);
+            world.entity_mut(e).insert(MeshMaterial3d(own));
+        }
+    }
     let mats = materials_of(world, e);
     if mats.is_empty() {
         return Err(format!("mesh {}: instances take a mesh material: standard, physical, basic, procedural, worn or grid (not toon)", t.id));

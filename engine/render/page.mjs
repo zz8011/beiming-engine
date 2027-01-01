@@ -35,7 +35,7 @@ import { createServer } from './lib/server.mjs';
 import { RenderError, EXIT } from './lib/errors.mjs';
 import { faultWatch, renderInfo } from './lib/inject.mjs';
 import { patchMiss, patchCheck, watchPatchModules, PATCH_TAG } from './lib/patch-check.mjs';
-import { errorWhere, pageHint } from './lib/page-probe.mjs';
+import { errorWhere, pageHint, syntaxWhere } from './lib/page-probe.mjs';
 import {
   chromeArgs, chromeExecutable, defaultAngle, isSoftwareRenderer, SOFTWARE_RENDERER,
   resolveAngle, resolveGpuPolicy, launchBrowser, probeGpu, enforceGpu, contextLostHint,
@@ -332,11 +332,15 @@ export async function openFilm(dir, {
       timeoutMs: readyMs, signal, where: dir || '页面', action: '初始化页面', code: 'timeout.page',
       hint: '浏览器新建页面或注入探针卡住：减少 --workers 或检查无头浏览器进程状态',
     });
+    // 语法错要过一会儿才问得到位置：几条错误排着说，别让它引出来的下一条抢了先
+    let told = Promise.resolve();
     page.on('pageerror', e => {
-      const where = errorWhere(e.stack);
-      note(`[页面错误] ${e.message}`);
-      log.error(`[页面错误] ${e.message}${where ? `（${where}）` : ''}`);
-      fail(patchMiss(e.message) ?? new RenderError('failure.page-error', `页面错误：${e.message}${where ? `（${where}）` : ''}`, { hint: '页面脚本抛了未捕获的异常：按位置修好页面代码；用 node engine/render/still.mjs <目录> 0 单独复现' }));
+      told = told.then(async () => {
+        const where = e.name === 'SyntaxError' ? await syntaxWhere(page, e.stack) : errorWhere(e.stack);
+        note(`[页面错误] ${e.message}`);
+        log.error(`[页面错误] ${e.message}${where ? `（${where}）` : ''}`);
+        fail(patchMiss(e.message) ?? new RenderError('failure.page-error', `页面错误：${e.message}${where ? `（${where}）` : ''}`, { hint: '页面脚本抛了未捕获的异常：按位置修好页面代码；用 node engine/render/still.mjs <目录> 0 单独复现' }));
+      });
     });
     page.on('crash', () => {
       note('[页面崩溃]');
@@ -377,7 +381,8 @@ export async function openFilm(dir, {
       note(`[页面] ${msg}`);
       if (lenientAssets && !['script', 'document', 'stylesheet'].includes(type)) { warn(`${msg}：--lenient-assets 放行（页面自己有回退）`, 'asset-missing-allowed'); return; }
       fail(new RenderError('failure.asset-missing', msg, {
-        hint: r.status() === 404 ? `检查路径（页面里用相对路径或 /assets/… 这样的仓库绝对路径）；素材没下载就先准备素材；确属可选文件加 --lenient-assets`
+        hint: r.status() === 404 ? p.startsWith('assets/plates/') ? `共享底板不随作品走，取回来就行：beiming plates fetch ${p.split('/').pop().replace(/\.\w+$/, '')}（别的图也缺的话，取回后再跑会接着说）`
+          : `检查路径（页面里用相对路径或 /assets/… 这样的仓库绝对路径）；素材没下载就先准备素材；确属可选文件加 --lenient-assets`
           : r.status() === 403 ? '这个文件在允许的根外面（链接逃逸）或是点文件：把素材放进仓库或作品目录' : '静态服务器拒绝了这个请求',
       }));
     });

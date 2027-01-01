@@ -141,20 +141,36 @@ export async function extractFrames(exec, file, frames, dir, { logFile, color = 
   return out;
 }
 
-/** 每一帧和前一帧差多少（缩成 64×36 的灰度图，逐点差的平均）：第 0 帧是 0。用来找动作最大的那一刻。两帧先折算到一样亮：整幅画面一起变亮变暗（淡入、淡出）不算动作。 */
+/** 量画面变化时画面分成几块。 */
+export const CHANGE_GRID = Object.freeze({ cols: 16, rows: 9 });
+
+/**
+ * 量画面变化（缩成 64×36 来量）：all[f] 是第 f 帧和前一帧整幅逐点灰度差的平均（第 0 帧是 0）；between(i, j) 是两帧分块后每一块平均颜色的差——
+ * 草叶、颗粒自己晃不改一块的平均色，东西进出、光色转暖才改。比之前都先折算到一样亮：整幅画面一起变亮变暗（淡入、淡出）不算动作。
+ */
 export async function frameChanges(exec, file, dir, { logFile } = {}) {
-  const size = 64 * 36, raw = path.join(dir, 'changes.gray');
+  const W = 64, H = 36, size = W * H, { cols, rows } = CHANGE_GRID, raw = path.join(dir, 'changes.rgb');
   fs.mkdirSync(dir, { recursive: true });
-  await exec(FFMPEG(), ['-hide_banner', '-loglevel', 'error', '-y', '-i', file, '-map', '0:v:0', '-vf', 'scale=64:36:flags=area,format=gray', '-fps_mode', 'passthrough', '-f', 'rawvideo', raw], { label: '量画面变化', quiet: true, timeoutSec: 1800, logFile, sweep: false });
-  const px = fs.readFileSync(raw);
-  const mean = Array.from({ length: Math.floor(px.length / size) }, (_, f) => px.subarray(f * size, (f + 1) * size).reduce((s, v) => s + v, 0) / size);
-  return mean.map((now, f) => {
-    if (!f) return 0;
-    const was = mean[f - 1], top = Math.max(now, was, 1);
-    let sum = 0;
-    for (let i = f * size; i < (f + 1) * size; i++) sum += Math.abs(px[i] * was - px[i - size] * now) / top;
-    return sum / size;
-  });
+  await exec(FFMPEG(), ['-hide_banner', '-loglevel', 'error', '-y', '-i', file, '-map', '0:v:0', '-vf', `scale=${W}:${H}:flags=area,format=rgb24`, '-fps_mode', 'passthrough', '-f', 'rawvideo', raw], { label: '量画面变化', quiet: true, timeoutSec: 1800, logFile, sweep: false });
+  const px = fs.readFileSync(raw), all = [], lights = [], means = [];
+  const diff = (x, y, a, b) => Math.abs(x * b - y * a) / Math.max(a, b, 1);   // 两帧整幅亮度是 a、b
+  let gray = null;
+  for (let f = 0; f < Math.floor(px.length / (size * 3)); f++) {
+    const now = new Float32Array(size), mean = new Float32Array(cols * rows * 3);
+    let light = 0;
+    for (let i = 0; i < size; i++) {
+      const k = (f * size + i) * 3, q = Math.floor(Math.floor(i / W) * rows / H) * cols + Math.floor((i % W) * cols / W);
+      now[i] = 0.299 * px[k] + 0.587 * px[k + 1] + 0.114 * px[k + 2];
+      light += now[i];
+      for (let c = 0; c < 3; c++) mean[q * 3 + c] += px[k + c] * cols * rows / size;
+    }
+    light /= size;
+    all.push(f ? now.reduce((s, v, i) => s + diff(v, gray[i], light, lights[f - 1]), 0) / size : 0);
+    lights.push(light); means.push(mean); gray = now;
+  }
+  const between = (i, j) => (means[i] && means[j]
+    ? Float32Array.from({ length: cols * rows }, (_, q) => [0, 1, 2].reduce((s, c) => s + diff(means[j][q * 3 + c], means[i][q * 3 + c], lights[j], lights[i]), 0) / 3) : null);
+  return { all, between };
 }
 
 const COLOR_IN = { range: { pc: 'pc', jpeg: 'pc', tv: 'tv', mpeg: 'tv' }, space: { bt470bg: 'bt470bg', smpte170m: 'smpte170m', bt709: 'bt709' } };

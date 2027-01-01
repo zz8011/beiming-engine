@@ -145,22 +145,30 @@ fn srgb_to_linear(c: f32) -> f32 {
     if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
 }
 
-/// A panorama file decoded: Radiance HDR and 8-bit pictures through `image`, OpenEXR through ffmpeg (as a PFM, so
-/// the engine needs no EXR decoder of its own).
+/// Explicit upper bounds for equirectangular panorama decoding: generous enough for 16K+ HDRIs while
+/// rejecting malformed/adversarial headers with `Err` instead of aborting on OOM.
+const MAX_PANORAMA_DIM: u32 = 32_768;
+const MAX_PANORAMA_ALLOC: u64 = 4 * 1024 * 1024 * 1024;
+
+fn panorama_limits() -> image::Limits {
+    let mut limits = image::Limits::no_limits();
+    limits.max_image_width = Some(MAX_PANORAMA_DIM);
+    limits.max_image_height = Some(MAX_PANORAMA_DIM);
+    limits.max_alloc = Some(MAX_PANORAMA_ALLOC);
+    limits
+}
+
+/// A panorama file decoded by `image` (Radiance HDR, OpenEXR, 8-bit pictures). Not ffmpeg: it fails every block of
+/// some PIZ .exr files and still exits 0, so the sky came out black with nothing said.
 fn equirect(path: &Path) -> Result<Equirect, String> {
-    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-    if ext == "exr" {
-        let out = std::process::Command::new("ffmpeg")
-            .args(["-v", "error", "-i"]).arg(path)
-            .args(["-frames:v", "1", "-c:v", "pfm", "-pix_fmt", "gbrpf32le", "-f", "image2pipe", "-"])
-            .output()
-            .map_err(|e| format!("{}: an .exr is read with ffmpeg, which didn't run ({e}); give an .hdr instead", path.display()))?;
-        if !out.status.success() {
-            return Err(format!("{}: ffmpeg couldn't read it: {}", path.display(), String::from_utf8_lossy(&out.stderr).trim()));
-        }
-        return pfm(&out.stdout).ok_or_else(|| format!("{}: ffmpeg's PFM didn't parse", path.display()));
-    }
-    let img = image::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    // default `image` limits stop at 512 MiB, which a 16K panorama exceeds; raise them explicitly rather than removing all bounds
+    let read = || {
+        let mut r = image::ImageReader::open(path)?;
+        r.limits(panorama_limits());
+        r.decode()
+    };
+    // a grey (luminance-only) .exr is the one kind this reader has no colours for
+    let img = read().map_err(|e| format!("{}: {e}{}", path.display(), if e.to_string().contains("rgb channels") { " (save it as an RGB .exr, or as .hdr)" } else { "" }))?;
     let hdr = matches!(img, image::DynamicImage::ImageRgb32F(_) | image::DynamicImage::ImageRgba32F(_));
     let rgb = img.to_rgb32f();
     let (w, h) = (rgb.width() as usize, rgb.height() as usize);
@@ -177,41 +185,6 @@ fn source(inserted: &[Tup], src: &str, dir: &Path) -> Result<Equirect, String> {
     }
     let path = resolve_src(inserted, src, dir).map_err(|e| format!("Environment: {e}"))?;
     equirect(&path).map_err(|e| format!("Environment: {e}"))
-}
-
-/// A PFM (colour, "PF"): its header, then RGB floats row by row from the bottom; a negative scale is little-endian.
-fn pfm(b: &[u8]) -> Option<Equirect> {
-    let mut fields = Vec::new();
-    let mut i = 0;
-    while fields.len() < 4 {
-        while i < b.len() && b[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        let s = i;
-        while i < b.len() && !b[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        fields.push(std::str::from_utf8(&b[s..i]).ok()?.to_string());
-    }
-    i += 1;
-    if fields[0] != "PF" {
-        return None;
-    }
-    let (w, h): (usize, usize) = (fields[1].parse().ok()?, fields[2].parse().ok()?);
-    let le = fields[3].parse::<f32>().ok()? < 0.0;
-    let data = b.get(i..i + w * h * 12)?;
-    let f = |k: usize| {
-        let x = [data[k * 4], data[k * 4 + 1], data[k * 4 + 2], data[k * 4 + 3]];
-        if le { f32::from_le_bytes(x) } else { f32::from_be_bytes(x) }
-    };
-    let mut px = vec![[0.0f32; 3]; w * h];
-    for y in 0..h {
-        for x in 0..w {
-            let k = ((h - 1 - y) * w + x) * 3;
-            px[y * w + x] = [f(k), f(k + 1), f(k + 2)];
-        }
-    }
-    Some(Equirect { w, h, px })
 }
 
 impl Equirect {
@@ -328,11 +301,21 @@ pub fn environment(world: &mut World, e: Entity, vals: &BTreeMap<String, V>, ins
     let i = num(vals, "env_i", 0.0).round().max(0.0) as usize;
     let rot = Quat::from_rotation_y(num(vals, "env_rot", 0.0));
     let at = &lights[i.min(lights.len() - 1)];
+    let atmo_light = world.get::<bevy::light::AtmosphereEnvironmentMapLight>(e).is_some()
+        || (vals.get("atmosphere").is_some_and(V::truthy) && vals.get("atmo_light").is_some_and(V::truthy));
     world.entity_mut(e).insert((
-        EnvironmentMapLight { diffuse_map: at.diffuse_map.clone(), specular_map: at.specular_map.clone(), intensity: if num(vals, "env_i", 0.0) < -0.5 { 0.0 } else { num(vals, "env_k", 1000.0) }, rotation: rot, ..default() },
         EnvMaps(maps.clone(), bakes),
         Suns(eqs.iter().map(Equirect::sun).collect()),
     ));
+    if !atmo_light {
+        world.entity_mut(e).insert(EnvironmentMapLight {
+            diffuse_map: at.diffuse_map.clone(),
+            specular_map: at.specular_map.clone(),
+            intensity: if num(vals, "env_i", 0.0) < -0.5 { 0.0 } else { num(vals, "env_k", 1000.0) },
+            rotation: rot,
+            ..default()
+        });
+    }
     if let Some(V::S(list)) = vals.get("env_portals") {
         let portals: Vec<[[f32; 3]; 3]> = serde_json::from_str(list).map_err(|e| format!("camera: env_portals: {e}"))?;
         world.entity_mut(e).insert(bevy::solari::scene::SkyPortals(portals.iter().map(|q| q.map(Vec3::from)).collect()));
@@ -415,9 +398,26 @@ pub fn live_rows(app: &mut App, rows: &[Tup], dir: &Path) -> Result<(), String> 
 }
 
 /// Each frame's panorama, light, turn and sky: the camera's light points at the targets of the panorama's bake, so
-/// switching the source switches the light that frame.
-pub fn sync_environment(frame: Res<FrameRows>, mut q: Query<(Entity, &EnvMaps, &mut EnvironmentMapLight, Option<&mut Skybox>), Without<EnvBake>>, bakes: Query<&EnvironmentMapLight, With<EnvBake>>) {
-    for (e, maps, mut light, sky) in &mut q {
+/// switching the source switches the light that frame. While `<Atmosphere light/>` is active on the camera, the
+/// resident panorama `EnvironmentMapLight` is removed so Bevy's atmosphere IBL generator is not blocked by
+/// `Without<EnvironmentMapLight>`, without disturbing the atmosphere's own generated light, and restored on cut-back.
+#[allow(clippy::type_complexity)]
+pub fn sync_environment(
+    mut commands: Commands,
+    frame: Res<FrameRows>,
+    mut q: Query<
+        (
+            Entity,
+            &EnvMaps,
+            Option<&mut EnvironmentMapLight>,
+            Option<&mut Skybox>,
+            Has<bevy::light::AtmosphereEnvironmentMapLight>,
+        ),
+        Without<EnvBake>,
+    >,
+    bakes: Query<&EnvironmentMapLight, With<EnvBake>>,
+) {
+    for (e, maps, light, sky, has_atmo_light) in &mut q {
         let Some(v) = frame.vals(e) else { continue };
         let v = &v;
         let at = num(v, "env_i", 0.0).round();
@@ -426,15 +426,38 @@ pub fn sync_environment(frame: Res<FrameRows>, mut q: Query<(Entity, &EnvMaps, &
         let handle = &maps.0[idx];
         let k = if on { num(v, "env_k", 1000.0) } else { 0.0 };
         let rot = Quat::from_rotation_y(num(v, "env_rot", 0.0));
-        if let Some(b) = maps.1.get(idx).and_then(|b| bakes.get(*b).ok()) {
-            if light.diffuse_map != b.diffuse_map || light.specular_map != b.specular_map {
+        let atmo_active = has_atmo_light
+            || (v.get("atmosphere").is_some_and(V::truthy) && v.get("atmo_light").is_some_and(V::truthy));
+        if atmo_active {
+            if let Some(light) = light {
+                let is_resident_bake = maps
+                    .1
+                    .iter()
+                    .filter_map(|b| bakes.get(*b).ok())
+                    .any(|b| b.diffuse_map == light.diffuse_map && b.specular_map == light.specular_map);
+                if is_resident_bake {
+                    commands.entity(e).remove::<EnvironmentMapLight>();
+                }
+            }
+        } else if let Some(mut light) = light {
+            if let Some(b) = maps.1.get(idx).and_then(|b| bakes.get(*b).ok())
+                && (light.diffuse_map != b.diffuse_map || light.specular_map != b.specular_map)
+            {
                 light.diffuse_map = b.diffuse_map.clone();
                 light.specular_map = b.specular_map.clone();
             }
-        }
-        if light.intensity != k || light.rotation != rot {
-            light.intensity = k;
-            light.rotation = rot;
+            if light.intensity != k || light.rotation != rot {
+                light.intensity = k;
+                light.rotation = rot;
+            }
+        } else if on && let Some(b) = maps.1.get(idx).and_then(|b| bakes.get(*b).ok()) {
+            commands.entity(e).insert(EnvironmentMapLight {
+                diffuse_map: b.diffuse_map.clone(),
+                specular_map: b.specular_map.clone(),
+                intensity: k,
+                rotation: rot,
+                ..default()
+            });
         }
         if let Some(mut s) = sky {
             let b = num(v, "sky_k", 0.0);
@@ -445,5 +468,111 @@ pub fn sync_environment(frame: Res<FrameRows>, mut q: Query<(Entity, &EnvMaps, &
                 s.rotation = rot;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(cols: &[(&str, V)]) -> BTreeMap<String, V> {
+        cols.iter().map(|(k, v)| (k.to_string(), v.clone())).collect()
+    }
+
+    /// Blocker #6: Cutting from a regular `<Environment>` shot to an `<Atmosphere light/>` shot must remove the
+    /// resident panorama `EnvironmentMapLight` (so Bevy's `generate_environment_map_light` can run without being
+    /// blocked by `Without<EnvironmentMapLight>`), leave the atmosphere's own generated light untouched on later
+    /// frames, and restore the panorama `EnvironmentMapLight` when cutting back to a regular shot.
+    #[test]
+    fn atmosphere_light_cut_suppresses_resident_env_map_and_restores_on_cut_back() {
+        let mut world = World::new();
+        let mut images = Assets::<Image>::default();
+        let (bake_diff, bake_spec) = filter_targets(&mut images, 64);
+        let sky_img = images.add(Image::default());
+        let (atmo_diff, atmo_spec) = filter_targets(&mut images, 64);
+        world.insert_resource(images);
+
+        let bake = world
+            .spawn((
+                EnvBake,
+                EnvironmentMapLight { diffuse_map: bake_diff.clone(), specular_map: bake_spec.clone(), intensity: 0.0, ..default() },
+            ))
+            .id();
+        let cam = world
+            .spawn((
+                EnvMaps(vec![sky_img], vec![bake]),
+                EnvironmentMapLight { diffuse_map: bake_diff.clone(), specular_map: bake_spec.clone(), intensity: 1000.0, ..default() },
+            ))
+            .id();
+
+        let mut frame = FrameRows::new([(cam, 0)].into_iter().collect());
+        frame.live = Some(vec![row(&[("env_i", V::N(0.0)), ("env_k", V::N(1000.0))])]);
+        world.insert_resource(frame);
+
+        let mut sched = Schedule::default();
+        sched.add_systems(sync_environment);
+
+        // Shot 1 (regular <Environment>): resident light active at 1000
+        sched.run(&mut world);
+        let l1 = world.get::<EnvironmentMapLight>(cam).expect("shot 1 has panorama EnvironmentMapLight");
+        assert_eq!(l1.intensity, 1000.0);
+        assert_eq!(l1.diffuse_map, bake_diff);
+
+        // Shot 2 (cut to <Atmosphere light/>): resident EnvironmentMapLight must be removed, not kept at 0
+        world.entity_mut(cam).insert(bevy::light::AtmosphereEnvironmentMapLight::default());
+        world.resource_mut::<FrameRows>().live = Some(vec![row(&[("atmosphere", V::N(1.0)), ("atmo_light", V::N(1.0)), ("env_i", V::N(-1.0))])]);
+        sched.run(&mut world);
+        assert!(
+            world.get::<EnvironmentMapLight>(cam).is_none(),
+            "shot 2 (<Atmosphere light/>) must remove resident EnvironmentMapLight so atmosphere IBL can generate"
+        );
+
+        // Simulate Bevy's generate_environment_map_light inserting the atmosphere's own EnvironmentMapLight
+        world.entity_mut(cam).insert(EnvironmentMapLight {
+            diffuse_map: atmo_diff.clone(),
+            specular_map: atmo_spec.clone(),
+            intensity: 1.0,
+            ..default()
+        });
+        // Subsequent frame of Shot 2: sync_environment must NOT strip or overwrite atmosphere's EnvironmentMapLight
+        sched.run(&mut world);
+        let l2 = world.get::<EnvironmentMapLight>(cam).expect("atmosphere's generated EnvironmentMapLight must stay intact");
+        assert_eq!(l2.diffuse_map, atmo_diff);
+        assert_eq!(l2.intensity, 1.0);
+
+        // Shot 3 (cut back to regular <Environment>): Bevy's remove observer strips AtmosphereEnvironmentMapLight + EnvironmentMapLight
+        world.entity_mut(cam).remove::<(bevy::light::AtmosphereEnvironmentMapLight, EnvironmentMapLight)>();
+        world.resource_mut::<FrameRows>().live = Some(vec![row(&[("env_i", V::N(0.0)), ("env_k", V::N(750.0))])]);
+        sched.run(&mut world);
+        let l3 = world.get::<EnvironmentMapLight>(cam).expect("shot 3 must restore panorama EnvironmentMapLight");
+        assert_eq!(l3.diffuse_map, bake_diff);
+        assert_eq!(l3.specular_map, bake_spec);
+        assert_eq!(l3.intensity, 750.0);
+    }
+
+    /// Hardening BE-PR422-P2-2: `equirect` enforces explicit dimension/allocation caps so a malformed header
+    /// claiming absurd dimensions returns `Err` instead of OOM-aborting, while normal panoramas still decode.
+    #[test]
+    fn equirect_enforces_explicit_limits_on_oversized_header() {
+        let lim = panorama_limits();
+        assert_eq!(lim.max_image_width, Some(MAX_PANORAMA_DIM));
+        assert_eq!(lim.max_image_height, Some(MAX_PANORAMA_DIM));
+        assert_eq!(lim.max_alloc, Some(MAX_PANORAMA_ALLOC));
+
+        let dir = std::env::temp_dir();
+        let pid = std::process::id();
+        let bad = dir.join(format!("beiming-r3d-oversized-{pid}.hdr"));
+        std::fs::write(&bad, b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 100000 +X 100000\n").unwrap();
+        let err = equirect(&bad).err().expect("oversized panorama header must fail with Err");
+        let _ = std::fs::remove_file(&bad);
+        assert!(!err.is_empty());
+
+        let good = dir.join(format!("beiming-r3d-valid-2x2-{pid}.hdr"));
+        let mut bytes = b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 2 +X 2\n".to_vec();
+        bytes.extend_from_slice(&[128u8; 16]);
+        std::fs::write(&good, &bytes).unwrap();
+        let eq = equirect(&good).expect("small valid HDR panorama must decode");
+        let _ = std::fs::remove_file(&good);
+        assert_eq!((eq.w, eq.h), (2, 2));
     }
 }

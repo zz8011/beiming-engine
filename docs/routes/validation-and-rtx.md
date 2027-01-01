@@ -237,7 +237,7 @@ node engine/render/still.mjs . 3.5 --size 1920x1040 --out (Join-Path $qa 'three-
 
 ## 6. GPU、CPU、图形与编码分开测
 
-Windows 默认编码链为 `media_backend() → soft → OpenH264`；设置 `R3D_MEDIA` 或调用方 codec 可以改变选择，因此每次仍需查日志。[默认选择][r3d-media]、[编码线程][r3d-encode]、[OpenH264 push_nv12/push_i420][r3d-h264]可核对这一链路。Vulkan 既不是 NVENC，也不证明 DLSS 或光追正在启用。
+渲染程序自己的默认编码链是 `media_backend() → soft → OpenH264`，由 `BEIMING_R3D_MEDIA` 改变；北冥出片固定设成 `ffmpeg`（libx264 CRF 14），直接调渲染程序时仍是默认链，因此每次仍需查日志。[默认选择][r3d-media]、[编码线程][r3d-encode]、[OpenH264 push_nv12/push_i420][r3d-h264]可核对这一链路。Vulkan 既不是 NVENC，也不证明 DLSS 或光追正在启用。
 
 | 测量项 | 可执行办法/源码入口 | 输出与解释边界 |
 |---|---|---|
@@ -384,7 +384,7 @@ if ($LASTEXITCODE -ne 0) { throw '切点抽帧失败' }
 - 已知限制、复现失败命令、最小失败帧、下一步责任人：待填
 ```
 
-环境只记录 `R3D_BIN` 的包内位置、`WGPU_BACKEND`、`BEIMING_ANGLE`、`R3D_MEDIA`、相关缓存/诊断开关与自定义工具版本等必要项；公开副本不导出整套环境或机器私人路径。实际地址、共享机进程详情和调试日志留在本地证据包；公开摘要保留复现所需参数与相对引用。
+环境只记录 `R3D_BIN` 的包内位置、`WGPU_BACKEND`、`BEIMING_ANGLE`、`BEIMING_R3D_MEDIA`、相关缓存/诊断开关与自定义工具版本等必要项；公开副本不导出整套环境或机器私人路径。实际地址、共享机进程详情和调试日志留在本地证据包；公开摘要保留复现所需参数与相对引用。
 
 ## 10. 可分派实施步骤 V01–V06
 

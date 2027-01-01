@@ -66,6 +66,22 @@ pub fn base_ident(it: &Item) -> &str {
 /// ShaderExtension that reads them lost: gambit previz v4, act 3); two shaders are now two parts.
 fn surface_ident(it: &Item) -> String {
     use std::hash::{Hash, Hasher};
+    // a pass, compute, scene shader or grass field is what its source says: two sources in turn are two rows, each on for its own frames
+    if matches!(it.kind, "frame_pass" | "compute" | "surface_shader" | "grass") {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        let sh = it.props.get("shader");
+        for k in ["wgsl", "wesl", "fragment", "file"] {
+            sh.and_then(|s| s.get(k)).and_then(Value::as_str).hash(&mut h);
+        }
+        it.props.get("spec").map(Value::to_string).hash(&mut h);
+        // where a pass runs, its entry and what it reads are set when it's built: one with others is another pass
+        if it.kind == "frame_pass" {
+            for k in ["at", "prepass", "entry", "frame", "defs"] {
+                sh.and_then(|s| s.get(k)).map(Value::to_string).hash(&mut h);
+            }
+        }
+        return format!("|{:016x}", h.finish());
+    }
     let Some(m) = it.material.as_ref().filter(|_| it.kind == "mesh") else { return String::new() };
     let mut h = std::collections::hash_map::DefaultHasher::new();
     let mut any = false;

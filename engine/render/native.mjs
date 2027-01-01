@@ -13,6 +13,7 @@
 //   2 GPU 守卫 复用 lib/slots.mjs：ComfyUI 队列（COMFY_URL）有任务、nvidia-smi 利用率超限或空闲显存不足 → exit 5；查不到队列只记录（--require-idle-check 时也 exit 5）。
 //              草图帧（--at / --frame）同样要过这一关；从不终止别人的进程。
 //   3 原生渲染 beiming-r3d render（流式转发日志、超时 exit 124，默认静音与关闭中间帧 goal 检查）；日志里出现 ERROR 一律判失败。
+//              视频轨交给 FFmpeg 的 libx264 压（CRF 14，和网页路线的母版同一档），读视频素材和声音也用 FFmpeg。
 //   4 母版     原生视频轨逐位复制 + 混音 PCM 按 BS.1770 实测线性增益编 AAC 48 kHz → master.mp4（母版不二次有损）；
 //   5 网页版   由母版编码 H.264 High / yuv420p / BT.709 有限范围（四个色彩标签写全）+ AAC 48 kHz → web.mp4（交付档位见
 //              engine/native/delivery.mjs，默认 D07 的 web-1080p24）；两份成片都对最终 AAC 复测响度与真峰值，超了自动减增益重编。
@@ -26,11 +27,11 @@
 //       run-id = YYYYMMDD-HHMMSS-<短提交>[-dirty]；<作品>/out/latest 是写着最近一次成功 run-id 的指针文件。草图帧在 <run>/stills/f<帧号>.png。
 //       编排器（beiming film）用 --run-dir <目录> 指定运行目录、--json 读信封里的 outputs 与 runJson。运行目录建好之后的失败
 //       （QA 门不通过、成片检查 P0 / P1、编码失败、中断）信封里照样有 runJson 与已经产出的文件（含 render.log），按 kind 取用。
-// 环境变量：R3D_BIN（可选，未设时自动发现默认缓存中的预编译运行时）、FFMPEG、FFPROBE、WGPU_BACKEND（Windows 默认 vulkan）、COMFY_URL、BEIMING_R3D_AUDIO_MUTE（默认 1）、BEIMING_R3D_GOAL_RENDER（默认 0）。超时用 --timeout（秒）。
+// 环境变量：R3D_BIN（可选，未设时自动发现默认缓存中的预编译运行时）、FFMPEG、FFPROBE、WGPU_BACKEND（Windows 默认 vulkan）、COMFY_URL、BEIMING_R3D_AUDIO_MUTE（默认 1）、BEIMING_R3D_GOAL_RENDER（默认 0）；BEIMING_R3D_MEDIA 固定为 ffmpeg。超时用 --timeout（秒）。
 import { mkdir, readFile, rename, rm, writeFile, readdir } from 'node:fs/promises';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { cpus, release, totalmem } from 'node:os';
-import { dirname, join, relative, resolve, sep } from 'node:path';
+import { delimiter, dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { CliError, EXIT, bind, cleanupAll, exitWith, fail, getWarnings, log, onCleanup, offCleanup, runQuick, sha256File, spawnStream, warn } from '../native/cli.mjs';
 import { defineCommand, isMain, OUTPUTS_MANIFEST_ENV, runCli } from '../../core/foundation/cli.mjs';
@@ -49,6 +50,8 @@ export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 // tools/env/spec.json 的 r3d.versionSource 按正则读这一行（env:doctor、env:preflight 用）。
 export const VALIDATED = '0.1.0-checkout';
 const BIN = () => ffmpegBins(process.env);
+// 渲染程序的画质数字，CRF = 30 − 20×q：和网页路线的母版同一档 CRF 14。小样也用这一档，用时几乎一样，暗部不出色块
+const RATE = '0.8';
 const posix = p => p.split(sep).join('/');
 const repoRel = p => { const r = relative(ROOT, p); return r.startsWith('..') ? p : posix(r) || '.'; };
 const now = () => performance.now() / 1000;
@@ -252,8 +255,8 @@ export function runtimeExecutable(rt) {
 }
 
 export async function r3dRender(rt, spec, args, { label, logFile, timeoutMs, env, onStats = null, spawnFn = spawnStream }) {
-  const errors = [];
-  let errorTail = 0, stats = null, applied = null, sysinfo = null, backendSeen = null, encoderSeen = null, softwareSeen = false;
+  const errors = [], notes = new Set(), noGlyph = new Set(), noFamily = new Set();
+  let errorTail = 0, stats = null, applied = null, sysinfo = null, backendSeen = null, softwareSeen = false;
   const r = await spawnFn(runtimeExecutable(rt), args, {
     cwd: spec.dir, env, timeoutMs, logFile, quiet: true, label,
     onLine: raw => {
@@ -270,15 +273,22 @@ export async function r3dRender(rt, spec, args, { label, logFile, timeoutMs, env
           }
         } catch { /* 不是统计行 */ }
       }
+      // 页面和三维里的字由 packages/r3d/systems/fonts/src/lib.rs 的 missing() 说，每个字一次；SVG 里的 <text> 是 usvg 自己排的，说法不同
+      const lacks = /no font has '.+?' \(U\+([0-9A-F]+)\)|No fonts with a .+?\/U\+([0-9A-F]+) character/.exec(l);
+      const glyph = lacks && String.fromCodePoint(parseInt(lacks[1] ?? lacks[2], 16));
+      if (glyph && !/[\p{Default_Ignorable_Code_Point}\p{White_Space}\p{Cc}]/u.test(glyph)) noGlyph.add(glyph);   // 看不见的选择符、连接符、空格不算缺字
+      const family = /No match for '(.+)' font-family/.exec(l);
+      if (family) noFamily.add(family[1]);
       if (/\bERROR\b/.test(l) || /^beiming_r3d(?:\s+render)?:\s*(?:error\b|[1-9]\d*\s+errors?\b)/i.test(trimmed)) { errors.push(trimmed); errorTail = 8; log(`  │ ${l}`); return; }
       if (errorTail > 0 && trimmed && !/^APPLIED\b/.test(l)) { errors[errors.length - 1] += `\n${trimmed}`; errorTail--; return; }
+      // 渲染程序自己的提醒（画面照出，但多半不是想要的样子），同一句只收一次；它渲完自查的那几条由 floor 一步说
+      const note = /^(?:WARN {2}(?!render )|beiming_r3d: (?:warn {2}|frame \d+: the 3D: |(?=no sound file )))(.+)/.exec(trimmed);
+      if (note) notes.add(note[1]);
       if (/^APPLIED\b/.test(l)) { applied = trimmed; log(`  │ ${trimmed}`); }
       if (/REFUSED/.test(l)) log(`  │ ${trimmed}`);
       if (/SystemInfo/.test(l) && !sysinfo) sysinfo = trimmed;
       const gb = /\b(metal|vulkan|dx12|direct3d ?12|opengl|gles)\b/i.exec(l);
       if (gb && !backendSeen) backendSeen = gb[1].toLowerCase();
-      if (/\[OpenH264\]/i.test(l) && !encoderSeen) encoderSeen = 'OpenH264';
-      else if (/videotoolbox/i.test(l) && !encoderSeen) encoderSeen = 'VideoToolbox';
       if (/llvmpipe|swiftshader|software rasterizer|Microsoft Basic Render/i.test(l)) softwareSeen = true;
     },
   });
@@ -288,7 +298,15 @@ export async function r3dRender(rt, spec, args, { label, logFile, timeoutMs, env
     throw fail(EXIT.FAIL, 'native-render', `${label}失败（运行时退出码 ${r.code ?? r.signal}）${refused ? `：${refused[0].trim()}` : errors[0] ? `：${errors[0].split('\n').slice(0, 4).join(' ')}` : ''}`, `完整日志：${repoRel(logFile)}`);
   }
   if (errors.length) throw fail(EXIT.FAIL, 'native-error', `${label}日志里有 ERROR（运行时仍返回 0，画面可能缺了一层）：${errors[0].split('\n').slice(0, 6).join(' ⏎ ')}`, `完整日志：${repoRel(logFile)}；着色器报错先修对应的 WESL`);
-  return { stats, applied, sysinfo, backend: backendSeen, encoder: stats?.video ?? encoderSeen, software: softwareSeen };
+  if (noGlyph.size) {
+    throw fail(EXIT.CONTRACT, 'missing-glyphs', `${label}：这台机器上没有字体能画「${[...noGlyph].join('')}」，画面上会变成方框`,
+      '把有这几个字的字体放进作品的 media/fonts/，用 <FontFace> 声明，写字的地方写上它的 fontFamily（写法见 engine/native/title.tsx 开头）；只在这台机器上出片，装一款有这几个字的字体也行');
+  }
+  if (noFamily.size) {
+    throw fail(EXIT.CONTRACT, 'missing-glyphs', `${label}：这台机器上没有这款字体（${[...noFamily].join('；')}），用它写的 SVG 字、画布字画不出来，measureText 量出来的宽度是 0`,
+      '在 fontFamily 或 ctx.font 里补一个这台机器装着的字体名；或者把字写在页面里（<div>），用 <FontFace> 带上字体（measureText 量不到这样带的字体）');
+  }
+  return { stats, applied, sysinfo, backend: backendSeen, software: softwareSeen, notes: [...notes] };
 }
 
 async function ffmpegRun(args, label, timeoutMs) {
@@ -369,7 +387,7 @@ export const command = defineCommand({
     'check-only': { type: 'boolean', describe: '只预检（运行时版本与哈希、FFmpeg、素材与 prepared.json 哈希），不启动 GPU' },
     at: { type: 'string', arg: '<帧,帧,…>', describe: '只渲这几帧草图 PNG（<运行目录>/stills/f<帧号>.png），同样要过 GPU 守卫' },
     frame: { type: 'integer', arg: '<帧>', min: 0, describe: '只渲一帧草图 PNG' },
-    quality: { type: 'string', arg: '<档>', choices: ['master', 'high', 'draft'], default: 'master', describe: '原生编码质量（draft 用于快速迭代）' },
+    quality: { type: 'string', arg: '<档>', choices: ['master', 'high', 'draft'], default: 'master', describe: '已停用：母版和小样都按 libx264 CRF 14 压（三档照样接受，结果一样）' },
     profile: { type: 'string', arg: '<档位>', choices: Object.keys(D.PROFILES), describe: '交付档位（覆盖 film.json）' },
     'no-web': { type: 'boolean', describe: '只出母版，不出网页版' },
     'skip-check': { type: 'boolean', describe: '不跑运行时自带的成片检查（run.json 记 not-run）' },
@@ -406,7 +424,6 @@ async function run(ctx) {
   if (a.at !== null && a.frame !== null) throw fail(EXIT.USAGE, 'conflicting-options', '--at 与 --frame 只能用一个', '多帧用 --at 0,36,71');
   const stillFrames = a.at !== null ? parseFrames(a.at) : a.frame !== null ? [a.frame] : null;
   const timeoutS = a.timeout ?? 0;
-  const quality = a.quality;
 
   const spec = await readFilmSpec(ctx.args.film);
   if (stillFrames) for (const f of stillFrames) if (f >= spec.frames) throw fail(EXIT.USAGE, 'frame-range', `帧号 ${f} 超出范围（共 ${spec.frames} 帧，最后一帧是 ${spec.frames - 1}）`);
@@ -443,11 +460,21 @@ async function run(ctx) {
   const guard = await gpuGuard(a);
   const git = gitInfo();
   const { runDir, runId } = await makeRunDir(spec, a, git);
+  if (a['run-id'] && runId !== a['run-id']) log(`提示：运行编号 ${a['run-id']} 用过了，这次写在 out/${runId}/`);
   const rel = f => posix(relative(spec.dir, join(runDir, f)));
   const env = runtimeExecEnv(process.env);
   if (process.platform === 'win32' && !env.WGPU_BACKEND) env.WGPU_BACKEND = 'vulkan';
   if (env.BEIMING_R3D_AUDIO_MUTE === undefined) env.BEIMING_R3D_AUDIO_MUTE = '1';
   if (env.BEIMING_R3D_GOAL_RENDER === undefined) env.BEIMING_R3D_GOAL_RENDER = '0';
+  // 压视频用 FFmpeg 的 libx264：渲染程序自带的编码器按固定码率压，暗画面出色块
+  env.BEIMING_R3D_MEDIA = 'ffmpeg';
+  delete env.BEIMING_R3D_NV;   // 设了它会换成 NVENC
+  // 渲染程序只按 PATH 找 ffmpeg / ffprobe：FFMPEG、FFPROBE 指到别处时把它们的目录排到最前
+  const ffDirs = [...new Set(Object.values(ffmpegBins(env)).filter(b => /[\\/]/.test(b)).map(b => dirname(resolve(b))))];
+  if (ffDirs.length) {
+    const key = Object.keys(env).find(k => k.toUpperCase() === 'PATH') ?? 'PATH';
+    env[key] = [...ffDirs, env[key]].filter(Boolean).join(delimiter);
+  }
   const gpus = gpuNames();
   const record = {
     schemaVersion: 1, kind: stillFrames ? 'stills' : 'render-run', command: 'native', status: 'running',
@@ -525,6 +552,8 @@ async function run(ctx) {
     record.actualGraphicsBackend = r.backend || env.WGPU_BACKEND || defaultBackend;
     record.softwareFallback = r.software ? true : (r.backend || defaultBackend) ? false : null;
     if (r.software) warn('运行时日志显示用的是软件渲染（llvmpipe / SwiftShader 等）：速度与画面都不代表 GPU 结果');
+    record.notes = r.notes.map(n => `渲染程序提醒：${n}`);
+    record.notes.forEach(n => warn(n));
   };
 
   try {
@@ -570,9 +599,9 @@ async function run(ctx) {
     t = now();
     const native = join(runDir, 'native.mp4');
     parts.push(native);
-    log(`原生渲染：${spec.width}×${spec.height} ${spec.fps}fps ${spec.frames} 帧，质量 ${quality}，后端 ${env.WGPU_BACKEND || '运行时默认'}`);
+    log(`原生渲染：${spec.width}×${spec.height} ${spec.fps}fps ${spec.frames} 帧，后端 ${env.WGPU_BACKEND || '运行时默认'}`);
     renderState = 'running';
-    const r = await r3dRender(rt, spec, ['render', spec.native.entry, '-o', rel('native.mp4'), '--quality', quality, '--manifest', rel('render.json')],
+    const r = await r3dRender(rt, spec, ['render', spec.native.entry, '-o', rel('native.mp4'), '--quality', RATE, '--manifest', rel('render.json')],
       { label: '原生渲染', logFile: join(runDir, 'render.log'), timeoutMs, env, onStats });
     measuredUsage = nativeUsageFromStats(r.stats) ?? { gpuSeconds: null, renderedFrames: null, unmetered: 'native-no-frame-timings' };
     renderState = 'done';
@@ -582,7 +611,7 @@ async function run(ctx) {
     }
     timing.render = now() - t;
     noteDevice(r);
-    record.encoders.master = r.encoder ?? (r.applied && process.platform === 'darwin' ? 'VideoToolbox' : null);
+    record.encoders.master = 'libx264';
     const appliedMatch = !r.stats && r.applied ? /^APPLIED\s+(\d+)\s+frames\b.*?\(([\d.]+)\s*ms a frame/i.exec(r.applied) : null;
     record.nativeStats = r.stats
       ? { frames: r.stats.frames, fpsInclEncode: r.stats.fps_incl_encode, bytes: r.stats.bytes, video: r.stats.video }
@@ -618,7 +647,7 @@ async function run(ctx) {
     const md = D.describeVideo(probe(master));
     const masterProblems = D.judgeVideo(md, spec, { audio: Boolean(pcm) });
     if (pcm) { const j = D.judgeLoudness(m.loudness, audioTarget); masterProblems.push(...j.problems.map(x => `母版${x}`)); record.audio.master = { ...m.loudness, gainDb: m.gainDb }; }
-    record.outputs.master = { path: repoRel(master), sha256: await sha256File(master), encoder: `${record.encoders.master || '原生编码器'}（逐位复制）`, ...md };
+    record.outputs.master = { path: repoRel(master), sha256: await sha256File(master), encoder: `${record.encoders.master}（逐位复制）`, ...md };
     timing.master = now() - t;
     if (masterProblems.length) throw fail(EXIT.CONTRACT, 'master-contract', `母版不合格：${masterProblems.join('；')}`);
     await rm(native, { force: true });

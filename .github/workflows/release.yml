@@ -1,8 +1,8 @@
 # 北冥仓库 · 两段式 PR 发版（只能手动触发）：Actions → release → 分支选 main → Run workflow，选执行模式（默认 dry-run 演练）。
-# 设计原则：main 保持 Classic Branch Protection 必走 PR，任何路径绝不向 main 推送提交；正式发版由 GitHub Environment (production-release) 审批门控。
+# 设计原则：main 保持 Classic Branch Protection 必走 PR，任何路径绝不向 main 推送提交；正式发版只在 GitHub Environment (production-release) 里读得到 npm 令牌；启动 publish 就会一路发完，不再等人批准。
 #   - mode=dry-run     演练路径（默认）：不挂 production-release 环境，复用 ci / build-for3d-wasm / 按需 build-r3d → 本地模拟升版、组装、校验、打包、出片冒烟，零远端写操作。
 #   - mode=prepare-pr  阶段 A（提 Release PR）：不挂 production-release 环境，不触发耗时构建；升版本号、同步插件清单与技能、汇总并切分 CHANGELOG.md，推送独立分支 release/v<版本> 并创建/更新 Release PR。
-#   - mode=publish     阶段 B（正式发布）：guard 先在 10 秒内完成无密钥前置 Fail-Fast 校验 → 复用 ci / build-for3d-wasm / 按需 build-r3d → publish-release 挂 environment: production-release 等待维护者审批 → 核验环境密钥 NPM_TOKEN 非空 → 在 runner 本地组装预编译资产（不改版本、不推 main）→ 打包冒烟 → 打 v<版本> 标签、建 Draft Release 上传资产与 SHA256SUMS 转正式 → 临时去掉 private 后 npm publish --provenance。
+#   - mode=publish     阶段 B（正式发布）：guard 先在 10 秒内完成无密钥前置 Fail-Fast 校验 → 复用 ci / build-for3d-wasm / 按需 build-r3d → publish-release 挂 environment: production-release → 核验环境密钥 NPM_TOKEN 非空 → 在 runner 本地组装预编译资产（不改版本、不推 main）→ 打包冒烟 → 打 v<版本> 标签、建 Draft Release 上传资产与 SHA256SUMS 转正式 → 临时去掉 private 后 npm publish --provenance。
 # 原生运行时 r3d 说明：历史 r3d-v0.1.0 归档已撤除；当 runtime-release.json 未就绪、packages/r3d 源码变化或勾选 rebuild_r3d 时，publish / dry-run 会自动触发 build-r3d 并在 runner 本地组装 runtime-release.json（不推回 main），同时将三平台归档与 SHA256SUMS 随 v<版本> Release 一起上传。
 # 令牌只从 production-release 环境的密钥 NPM_TOKEN 读取（guard 与演练/prepare-pr 绝不触碰），绝不打印。完整操作手册见 docs/RELEASING.md。
 name: release
@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: 执行模式（dry-run 演练 / prepare-pr 提 Release PR / publish 正式发布，需 production-release 环境审批）
+        description: 执行模式（dry-run 演练 / prepare-pr 提 Release PR / publish 正式发布，启动后一路发到 npm）
         type: choice
         options: [dry-run, prepare-pr, publish]
         default: dry-run
@@ -138,6 +138,7 @@ jobs:
           if [ "$MODE" = "publish" ]; then
             assert_clean_worktree
             version=$(node -p 'require("./package.json").version')
+            node tools/ci/not-on-npm.mjs "$version"
             assert_publish_tag_reusable "$version"
             if ! has_changelog_section "$version"; then
               echo "::error title=更新日志未切段::CHANGELOG.md 缺少 ## [$version] 切段；请先运行 mode=prepare-pr 提 Release PR 并合入 main"
@@ -306,7 +307,7 @@ jobs:
               "1. 核对本 PR 的版本号、插件清单、`CHANGELOG.md` 切段与更新说明。",
               "2. 在维护者的 Mac（Apple 芯片）上测这一版：检出本 PR 的分支，运行 `npm ci` 和 `node tools/smoke-packed-packages.mjs --install`，退出码 0 才算过，结果写进下面的「Mac 实测」。流水线只测 Linux 和 Windows，没测过不要合入。",
               "3. 通过评审与 CI 后合入 `main`（若因 `GITHUB_TOKEN` 建 PR 未自动触发 CI，请关闭后重新打开 PR 触发检查）。",
-              "4. 前往 Actions → **release** → **Run workflow**，分支选 `main`、执行模式选 `publish`，在 `production-release` 环境审批后完成正式发布。发布的是 `main` 当时的最新提交，先核对它就是测过的内容：`git fetch origin main` 后运行 `git diff --stat <实测的提交号> origin/main`，没有输出才能发布；有差别就检出 `origin/main` 重测一遍。",
+              "4. 前往 Actions → **release** → **Run workflow**，分支选 `main`、执行模式选 `publish`，启动后会一路发到 npm，不再等人批准。发布的是 `main` 当时的最新提交，先核对它就是测过的内容：`git fetch origin main` 后运行 `git diff --stat <实测的提交号> origin/main`，没有输出才能发布；有差别就检出 `origin/main` 重测一遍。",
               "",
               "### Mac 实测",
               "",
@@ -330,7 +331,7 @@ jobs:
             echo
             echo "- Release PR：$pr_url"
             echo "- 分支：\`$BRANCH\`（目标 \`main\`，未直推 \`main\`）"
-            echo "- 合并后请以 \`mode=publish\` 触发阶段 B，并在 \`production-release\` 环境审批放行。"
+            echo "- 合并后请以 \`mode=publish\` 触发阶段 B，启动后会一路发到 npm。"
           } >> "$GITHUB_STEP_SUMMARY"
 
   ci:
@@ -705,7 +706,7 @@ jobs:
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
-          echo "演练完成（零远端写入）：未推送任何分支、未打标签、未建 Release、未发 npm。正式发 v$VERSION 请按两段式流程：先跑 mode=prepare-pr 合入 Release PR，再跑 mode=publish 并由维护者在 production-release 环境审批。" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "演练完成（零远端写入）：未推送任何分支、未打标签、未建 Release、未发 npm。正式发 v$VERSION 请按两段式流程：先跑 mode=prepare-pr 合入 Release PR，再跑 mode=publish（启动后会一路发到 npm）。" | tee -a "$GITHUB_STEP_SUMMARY"
 
   publish-release:
     name: 阶段 B：正式发布（v${{ needs.guard.outputs.version }}）
@@ -910,6 +911,7 @@ jobs:
             echo "::error title=缺少发布资产::out/release/assets/ 为空，拒绝建 Release"
             exit 4
           fi
+          node tools/ci/not-on-npm.mjs "$VERSION"   # 同一版被启动两次时，前一次刚发完，开头那次查不到；这里再查
           if git rev-parse -q --verify "refs/tags/v$VERSION" >/dev/null; then
             if [ "$(git rev-parse "refs/tags/v$VERSION^{commit}")" != "$(git rev-parse HEAD)" ]; then
               echo "::error title=标签指向不一致::本地标签 v$VERSION 未指向当前 HEAD，拒绝打标签"

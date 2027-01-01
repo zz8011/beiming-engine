@@ -447,7 +447,7 @@ fn draw(
 /// floor (`falloff`; 0: even); the share of the box's half-size over which its density ramps in from every face
 /// (`soft`, 0 to 1; 0: a hard box); how much narrower its floor is than its top (`taper`, 0 to 1; a plume). Only the
 /// froxel grid draws it (froxel.rs); Bevy's march fills the box evenly.
-#[derive(Component, Clone, Copy, Default)]
+#[derive(Component, Clone, Copy, Default, PartialEq)]
 pub struct FogShape {
     pub falloff: f32,
     pub soft: f32,

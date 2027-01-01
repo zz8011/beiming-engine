@@ -668,6 +668,8 @@ async function makeFilms({ step, said, beiming, dir, phaseSet }) {
   };
 
   await ok('beiming setup 建做片目录', ['setup']);
+  const rerun = await run(['setup', '--json']);
+  step('再跑一次 setup：渲染程序也管到，已经有的不重装', rerun.status === 0 && /^engine skipped，browser skipped，python skipped，git skipped，renderer (skipped|missing)$/.test(JSON.parse(rerun.stdout).steps.map((s) => `${s.id} ${s.status}`).join('，')), said(rerun));   // 这一版还没发布时下不到渲染程序，是 missing
   await ok('做片目录里体检 C 路线合格', ['doctor', '--route', 'c']);
 
   const runCPrevis = phaseSet.has('c-previs');

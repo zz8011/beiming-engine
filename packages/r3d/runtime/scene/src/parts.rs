@@ -2,26 +2,64 @@ use super::*;
 
 /// the scene's <SurfaceShader>, from the first frame: its spec as JSON (beiming_r3d-runtime-scene3d's shaded.rs)
 pub(crate) fn surface_shader_rows(all: &[Vec<Item>], p: &mut Program) {
-    let Some(f0) = all.first() else { return };
-    let Some(it) = f0.iter().find(|it| matches!(&*it.kind, "surface_shader")) else { return };
-    p.spawns.push(("surface_shader".into(), vec![shader_row("surface_shader0".into(), it)]));
+    for (i, track) in shader_tracks(all, "surface_shader").iter().enumerate() {
+        let its = filled(track);
+        let id = format!("surface_shader{i}");
+        let mut row = shader_row(id.clone(), &its[0]);
+        shown(p, &mut row, &id, track);
+        let uniforms: Vec<String> = its.iter().map(|it| it.props.get("shader").and_then(|s| s.get("uniforms")).map_or_else(String::new, Value::to_string)).collect();
+        if uniforms.iter().any(|u| *u != uniforms[0]) {
+            keyed_strings(p, &mut row, &id, "uniforms", &uniforms);
+        }
+        p.spawns.push(("surface_shader".into(), vec![row]));
+    }
 }
 
-/// the scene's <FramePass>es or <Compute>s (`kind` frame_pass or compute), from the first frame, in the order written:
+/// the scene's <FramePass>es or <Compute>s (`kind` frame_pass or compute) over the whole run, in the order written:
 /// frame_pass0, frame_pass1, …; a compute or pass as written's `entry`, `bind` and `uniforms`, and three's compute's
 /// `kernels`, `shared` and `runs` (docs/r3f.feature R3F22), keyed (strings that change frame by frame)
 pub(crate) fn ordered_shader_rows(all: &[Vec<Item>], p: &mut Program, kind: &str) {
-    let Some(f0) = all.first() else { return };
-    let mut rows: Vec<_> = f0.iter().filter(|it| *it.kind == *kind).enumerate().map(|(i, it)| shader_row(format!("{kind}{i}"), it)).collect();
-    for (i, row) in rows.iter_mut().enumerate() {
+    let mut rows = Vec::new();
+    for (i, track) in shader_tracks(all, kind).iter().enumerate() {
+        let its = filled(track);
         let id = format!("{kind}{i}");
-        for prop in ["entry", "bind", "uniforms", "kernels", "shared", "runs"].into_iter().filter(|k| f0.iter().filter(|it| *it.kind == *kind).nth(i).is_some_and(|it| it.props.contains_key(*k))) {
-            let vals: Vec<String> = all.iter().map(|f| f.iter().filter(|it| *it.kind == *kind).nth(i).and_then(|it| it.props.get(prop)?.as_str()).unwrap_or("").to_string()).collect();
-            keyed_strings(p, row, &id, prop, &vals);
+        let mut row = shader_row(id.clone(), &its[0]);
+        shown(p, &mut row, &id, track);
+        for prop in ["entry", "bind", "uniforms", "kernels", "shared", "runs"].into_iter().filter(|k| its[0].props.contains_key(*k)) {
+            let vals: Vec<String> = its.iter().map(|it| it.props.get(prop).and_then(Value::as_str).unwrap_or("").to_string()).collect();
+            keyed_strings(p, &mut row, &id, prop, &vals);
         }
+        rows.push(row);
     }
     if !rows.is_empty() {
         p.spawns.push((kind.into(), rows));
+    }
+}
+
+/// Each source's track over every frame (tracks_of), ordered as the frames write them (one that comes later but is
+/// written first runs first).
+fn shader_tracks(all: &[Vec<Item>], kind: &str) -> Vec<Vec<Option<Item>>> {
+    let mut by: std::collections::HashMap<String, Vec<Option<Item>>> = tracks_of(all, &[kind]).into_iter().collect();
+    let mut order: Vec<String> = Vec::new();
+    for f in all {
+        let mut at = 0;
+        for (id, _) in ids_of(f, &[kind]) {
+            match order.iter().position(|o| *o == id) {
+                Some(i) => at = at.max(i + 1),
+                None => {
+                    order.insert(at, id);
+                    at += 1;
+                }
+            }
+        }
+    }
+    order.iter().filter_map(|id| by.remove(id)).collect()
+}
+
+/// `on`: 0 on the frames a shader's part isn't in the scene.
+fn shown(p: &mut Program, row: &mut BTreeMap<String, V>, id: &str, track: &[Option<Item>]) {
+    if track.iter().any(Option::is_none) {
+        column(p, row, id, "on", &track.iter().map(|t| t.is_some() as u8 as f64).collect::<Vec<_>>());
     }
 }
 
@@ -31,6 +69,29 @@ fn shader_row(id: String, it: &Item) -> BTreeMap<String, V> {
     row.insert("id".into(), V::S(id));
     row.insert("shader".into(), V::S(it.props.get("shader").cloned().unwrap_or(Value::Null).to_string()));
     row
+}
+
+/// How soft a light's shadows are, how far it reaches and how big it is, each a column every frame takes (parts.rs keys
+/// them, fast.rs sends them).
+pub(crate) fn light_size(kind: &str, m: &Map<String, Value>) -> impl Iterator<Item = (&'static str, f64)> {
+    let (sun, rect) = (kind == "directional", kind == "rect");
+    // soft shadows (PCSS): `true` for the default size (a sun's 0.5, a bulb's 0.25 m), or the size
+    let soft = match m.get("softShadow") {
+        Some(Value::Bool(true)) => if sun { 0.5 } else { 0.25 },
+        Some(Value::Number(x)) => x.as_f64().unwrap_or(0.0),
+        _ => n(m, "softness", 0.0),
+    };
+    [
+        ("soft", soft.max(0.0), !rect),
+        ("range", num(m, "distance").filter(|d| *d > 0.0).unwrap_or(20.0), !sun),
+        // Bevy's radius: a spherical area light's highlight (3d/spherical_area_lights)
+        ("radius", n(m, "radius", 0.0).max(0.0), !sun && !rect),
+        ("width", n(m, "width", 1.0), rect),
+        ("height", n(m, "height", 1.0), rect),
+    ]
+    .into_iter()
+    .filter(|c| c.2)
+    .map(|c| (c.0, c.1))
 }
 
 /// lights: directional (towards its target, the origin by default), point, spot
@@ -83,33 +144,11 @@ pub(crate) fn lights_rows(all: &[Vec<Item>], tr: &Tracks, p: &mut Program) {
         if kind != "directional" && first.get("paint") == Some(&Value::Bool(true)) {
             row.insert("paint".into(), V::N(1.0));
         }
-        // soft shadows (PCSS): `true` for the default size (a sun's 0.5, a bulb's 0.25 m), or the size
-        let soft = match first.get("softShadow") {
-            Some(Value::Bool(true)) => Some(if kind == "directional" { 0.5 } else { 0.25 }),
-            Some(Value::Number(x)) => x.as_f64(),
-            _ => num(first, "softness"),
-        };
-        if let Some(r) = soft.filter(|r| *r > 0.0) {
-            row.insert("soft".into(), V::N(r));
-        }
-        // each frame's <Shadows>' cascades (the sun's) and biases (every light's), RR1
-        shadows.light(p, &mut row, &id, kind, first);
-        // the light's own biases (Bevy's shadow_depth_bias, shadow_normal_bias), over a <Shadows>'
-        for (prop, col) in [("shadow_depth_bias", "shadow_bias"), ("shadow_normal_bias", "shadow_nbias")] {
-            if let Some(x) = num(first, prop) {
-                row.insert(col.into(), V::N(x));
-            }
-        }
-        // a bulb's or spot's reach, and its size (Bevy's radius: a spherical area light's highlight, 3d/spherical_area_lights)
-        for (prop, col) in [("distance", "range"), ("radius", "radius")].iter().filter(|_| kind != "directional") {
-            if let Some(d) = num(first, prop).filter(|d| *d > 0.0) {
-                row.insert(col.to_string(), V::N(d));
-            }
-        }
-        // a rectangle of light: its face's size
-        if kind == "rect" {
-            row.insert("width".into(), V::N(r6(n(first, "width", 1.0))));
-            row.insert("height".into(), V::N(r6(n(first, "height", 1.0))));
+        // each frame's <Shadows>' cascades (the sun's) and biases (every light's, or the light's own), RR1
+        shadows.light(p, &mut row, &id, kind, &its);
+        let sizes: Vec<Vec<(&'static str, f64)>> = its.iter().map(|i| light_size(kind, &i.props).collect()).collect();
+        for (k, (col, _)) in sizes[0].iter().enumerate() {
+            column(p, &mut row, &id, col, &sizes.iter().map(|s| s[k].1).collect::<Vec<_>>());
         }
         if kind == "spot" { // its cone, keyed: spotlight.rs's light_sway widens it every frame
             let outer: Vec<f64> = its.iter().map(|i| n(&i.props, "angle", std::f64::consts::FRAC_PI_3).clamp(0.0, std::f64::consts::FRAC_PI_2)).collect();
@@ -153,9 +192,16 @@ pub(crate) fn meshes_rows(tr: &Tracks, names: &[String], p: &mut Program) {
         let metal0 = if has("metalnessMap") || has("metallicRoughnessMap") { 1.0 } else { 0.0 };
         column(p, &mut row, &id, "rough", &mats.iter().map(|m| n(m, "roughness", rough0)).collect::<Vec<_>>());
         column(p, &mut row, &id, "metal", &mats.iter().map(|m| n(m, "metalness", metal0)).collect::<Vec<_>>());
-        if let Some(e) = hex(m0.get("emissive")).filter(|e| e != "#000000") {
-            row.insert("emissive".into(), V::S(e));
+        let glows: Vec<String> = mats.iter().map(|m| hex(m.get("emissive")).unwrap_or("#000000".into())).collect();
+        if glows.iter().any(|e| e != "#000000") {
+            row.insert("emissive".into(), V::S(glows[0].clone()));
             column(p, &mut row, &id, "emissive_k", &mats.iter().map(|m| emissive_power(m)).collect::<Vec<_>>());
+            if glows.iter().any(|e| *e != glows[0]) {
+                let c: Vec<[f64; 3]> = glows.iter().map(|c| rgb(c)).collect();
+                for (k, name) in ["em_r", "em_g", "em_b"].iter().enumerate() {
+                    beiming_r3d_runtime_look::exact(p, &mut row, &id, name, &c.iter().map(|v| v[k]).collect::<Vec<_>>());
+                }
+            }
         }
         let see_through = mats.iter().any(|m| m.get("transparent") == Some(&Value::Bool(true)) || num(m, "opacity").is_some_and(|o| o < 1.0));
         if see_through {

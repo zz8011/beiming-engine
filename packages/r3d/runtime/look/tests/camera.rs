@@ -21,8 +21,8 @@ fn each_camera_after_the_first_is_a_row_with_its_order_clear_and_viewport() {
         cam(json!({ "position": [0, 200, -150], "lookAt": [0, 0, 0], "viewport": vp(0, 0) })),
         cam(json!({ "position": [150, 150, 50], "lookAt": [0, 0, 0], "order": 1, "clear": "none", "viewport": vp(640, 360) })),
     ];
-    let mut first: BTreeMap<String, V> = [("id".to_string(), V::S("cam".into())), ("bg".to_string(), V::S("#2B2C2F".into()))].into();
-    let more = camera(&[items], &mut Program::default(), &mut first);
+    let mut first: BTreeMap<String, V> = [("id".to_string(), V::S("cam".into()))].into();
+    let more = camera(&[items], &["#2B2C2F".into()], &mut Program::default(), &mut first);
     assert_eq!(more.len(), 1);
     let n = |r: &BTreeMap<String, V>, k: &str| r.get(k).map(V::num);
     assert_eq!([n(&first, "vp_x"), n(&first, "vp_y"), n(&first, "vp_w"), n(&first, "vp_h")], [Some(0.0), Some(0.0), Some(640.0), Some(360.0)]);
@@ -35,17 +35,50 @@ fn each_camera_after_the_first_is_a_row_with_its_order_clear_and_viewport() {
     assert_eq!(n(second, "x"), Some(150.0));
 }
 
+/// A row's string on each frame: `{col}s`' line by its key, else the one it has.
+fn word(p: &Program, r: &BTreeMap<String, V>, col: &str, frames: i64) -> Vec<String> {
+    let s = |k: &str| match r.get(k) { Some(V::S(s)) => s.clone(), _ => String::new() };
+    let Some(V::S(id)) = r.get("id") else { panic!("no id") };
+    let keys = p.keys.get(&(id.clone(), format!("{col}_k")));
+    (0..frames).map(|f| keys.and_then(|k| k.iter().rev().find(|k| k.0 <= f)).map_or(s(col), |k| s(&format!("{col}s")).split('\n').nth(k.1 as usize).unwrap().into())).collect()
+}
+
+#[test]
+fn what_a_camera_clears_to_and_the_ambient_light_s_colour_are_each_frame_s_own() {
+    let row = |frames: &[Vec<Item>], page: &[&str]| {
+        let (mut p, mut row) = (Program::default(), BTreeMap::from([("id".to_string(), V::S("cam".into()))]));
+        let more = camera(frames, &page.iter().map(|s| s.to_string()).collect::<Vec<_>>(), &mut p, &mut row);
+        (p, row, more)
+    };
+    let lit = |bg: Option<&str>, light: &str| {
+        let mut c = json!({ "position": [0, 0, 5] });
+        if let Some(bg) = bg { c["bg"] = bg.into(); }
+        vec![cam(c), Item { kind: "ambient", ..cam(json!({ "color": light, "nits": 80 })) }]
+    };
+    // its own colour over the page's; a frame with nothing 3D holds the one before
+    let (p, r, _) = row(&[lit(None, "#ff0000"), lit(Some("#112233"), "#0000ff"), vec![], lit(None, "#ffffff")], &["#aaaaaa", "#aaaaaa", "#000000", "#bbbbbb"]);
+    assert_eq!(word(&p, &r, "bg", 4), ["#aaaaaa", "#112233", "#112233", "#bbbbbb"]);
+    assert_eq!(word(&p, &r, "ambient_color", 4)[..2], ["#ff0000", "#0000ff"]);
+    // nothing to say where neither gives a colour: Bevy's ClearColor
+    assert!(!row(&[lit(None, "#ffffff")], &[""]).1.contains_key("bg"));
+    // a split screen on the second frame alone: its second camera is off on the others, and clears as the first does
+    let half = |x: u32| cam(json!({ "position": [x, 0, 5], "order": x, "viewport": { "physical_position": [x * 8, 0], "physical_size": [8, 16] } }));
+    let (p, _, more) = row(&[vec![half(0)], vec![half(0), half(1)], vec![half(0)]], &["#102030", "#102030", "#405060"]);
+    assert_eq!(p.keys[&("cam1".to_string(), "on".to_string())].iter().map(|k| (k.0, k.1)).collect::<Vec<_>>(), [(0, 0.0), (1, 1.0), (2, 0.0)]);
+    assert_eq!(word(&p, &more[0], "bg", 3), ["#102030", "#102030", "#405060"]);
+}
+
 #[test]
 fn a_camera_with_a_rotation_keeps_it_exactly_and_one_without_has_none() {
     // a Camera3d's quaternion as glam made it (Transform::looking_at from (4, 3, 6) to (0, 0.2, 0)), unrounded: the
     // engine places the camera by it, not by its look-at point turned back into a rotation in f32
     let q = [-0.17622831463813782, 0.28482943773269653, 0.05335763469338417, 0.9407277703285217];
     let mut row: BTreeMap<String, V> = [("id".to_string(), V::S("cam".into()))].into();
-    camera(&[vec![cam(json!({ "position": [4, 3, 6], "lookAt": [0, 0.2, 0], "rotation": q }))]], &mut Program::default(), &mut row);
+    camera(&[vec![cam(json!({ "position": [4, 3, 6], "lookAt": [0, 0.2, 0], "rotation": q }))]], &[], &mut Program::default(), &mut row);
     let got: Vec<Option<f64>> = ["rot_qx", "rot_qy", "rot_qz", "rot_qw"].iter().map(|k| row.get(*k).map(V::num)).collect();
     assert_eq!(got, q.map(Some));
     let mut plain: BTreeMap<String, V> = [("id".to_string(), V::S("cam".into()))].into();
-    camera(&[vec![cam(json!({ "position": [4, 3, 6], "lookAt": [0, 0.2, 0], "rotation": [0.1, 0.2, 0.3] }))]], &mut Program::default(), &mut plain);
+    camera(&[vec![cam(json!({ "position": [4, 3, 6], "lookAt": [0, 0.2, 0], "rotation": [0.1, 0.2, 0.3] }))]], &[], &mut Program::default(), &mut plain);
     assert!(!plain.contains_key("rot_qw"), "a rotation that isn't a quaternion places nothing");
 }
 
@@ -61,7 +94,7 @@ fn an_environment_room_is_a_source_of_its_own_by_its_blur() {
         vec![cam(json!({ "position": [0, 0, 5] })), env(json!({ "room": true }))],
     ];
     let mut row: BTreeMap<String, V> = [("id".to_string(), V::S("cam".into()))].into();
-    camera(&frames, &mut Program::default(), &mut row);
+    camera(&frames, &[], &mut Program::default(), &mut row);
     let srcs: Vec<String> = match row.get("env_srcs") {
         Some(V::S(s)) => serde_json::from_str(s).unwrap(),
         other => panic!("no env_srcs: {other:?}"),

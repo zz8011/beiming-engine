@@ -5,7 +5,7 @@ import { toHex } from "./colour";
 
 /** graph paper over the surface (greybox levels): lines every `cell` world units (fixed in the world, so they run on
  * across shapes), a heavier one every `major` cells (4), in `color`, and each face of a Box outlined in `edge`
- * ("" for no outlines). Its colours are the first frame's. */
+ * ("" for no outlines). */
 export interface GridOverlay { cell: number; major?: number; color?: string; edge?: string }
 
 /** under a paint look: the surface broken up by world-space noise of `scale` metres (1): its tone boundaries wander

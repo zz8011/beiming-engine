@@ -26,12 +26,12 @@ use bevy::{
         camera::{ExtractedCamera, TemporalJitter},
         extract_component::{ExtractComponent, ExtractComponentPlugin},
         render_resource::{
-            binding_types::{sampler, texture_2d, texture_depth_2d, uniform_buffer_sized},
+            binding_types::{sampler, texture_2d, texture_depth_2d, uniform_buffer, uniform_buffer_sized},
             *,
         },
         renderer::{RenderContext, RenderDevice, ViewQuery},
         texture::{CachedTexture, TextureCache},
-        view::ViewTarget,
+        view::{ViewTarget, ViewUniform, ViewUniformOffset, ViewUniforms},
         Render, RenderApp, RenderStartup, RenderSystems,
     },
 };
@@ -162,6 +162,7 @@ fn init_pipeline(mut commands: Commands, device: Res<RenderDevice>, assets: Res<
                 texture_depth_2d(),
                 sampler(SamplerBindingType::Filtering),
                 uniform_buffer_sized(false, core::num::NonZero::new(16)),
+                uniform_buffer::<ViewUniform>(true),
             ),
         ),
     );
@@ -182,22 +183,23 @@ fn init_pipeline(mut commands: Commands, device: Res<RenderDevice>, assets: Res<
 }
 
 fn draw(
-    view: ViewQuery<(&ExtractedCamera, &ViewTarget, &ViewPrepassTextures, &SteadyFrame)>,
+    view: ViewQuery<(&ExtractedCamera, &ViewTarget, &ViewPrepassTextures, &ViewUniformOffset, &SteadyFrame)>,
     pipeline: Option<Res<SteadyPipeline>>,
     cache: Res<PipelineCache>,
+    views: Res<ViewUniforms>,
     mut ctx: RenderContext,
 ) {
     let Some(p) = pipeline else { return };
-    let (camera, target, prepass, f) = view.into_inner();
+    let (camera, target, prepass, offset, f) = view.into_inner();
     let id = if target.main_texture_format() == super::bevy_api::HDR_FORMAT { p.hdr } else { p.ldr };
-    let (Some(rp), Some(motion), Some(depth)) = (cache.get_render_pipeline(id), prepass.motion_vectors_view(), prepass.depth_only_view()) else {
+    let (Some(rp), Some(view), Some(motion), Some(depth)) = (cache.get_render_pipeline(id), views.uniforms.binding(), prepass.motion_vectors_view(), prepass.depth_only_view()) else {
         return;
     };
     let post = target.post_process_write();
     let group = ctx.render_device().create_bind_group(
         "steady_group",
         &cache.get_bind_group_layout(&p.layout),
-        &BindGroupEntries::sequential((post.source, &f.read.default_view, motion, depth, &p.linear, f.params.as_entire_binding())),
+        &BindGroupEntries::sequential((post.source, &f.read.default_view, motion, depth, &p.linear, f.params.as_entire_binding(), view)),
     );
     let attach = |view| Some(RenderPassColorAttachment { view, depth_slice: None, resolve_target: None, ops: Operations::default() });
     let mut pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
@@ -209,7 +211,7 @@ fn draw(
         multiview_mask: None,
     });
     pass.set_pipeline(rp);
-    pass.set_bind_group(0, &group, &[]);
+    pass.set_bind_group(0, &group, &[offset.offset]);
     if let Some(v) = camera.viewport.as_ref() {
         pass.set_viewport(v.physical_position.x as f32, v.physical_position.y as f32, v.physical_size.x as f32, v.physical_size.y as f32, v.depth.start, v.depth.end);
     }

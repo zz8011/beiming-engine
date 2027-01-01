@@ -1,5 +1,6 @@
 // Ink outlines (outline.rs): the frame as drawn, with a line where the depth steps or the surface turns.
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
+import bevy_render::view::View;
 
 struct InkOutline {
     color: vec4<f32>,
@@ -15,17 +16,23 @@ struct InkOutline {
 @group(0) @binding(2) var<uniform> p: InkOutline;
 @group(0) @binding(3) var depth_tex: texture_depth_2d;
 @group(0) @binding(4) var normal_tex: texture_2d<f32>;
+@group(0) @binding(5) var<uniform> view: View;
+
+// a pixel kept inside the view: a render's target has one more row under the frame (its tag), where nothing is drawn,
+// so the frame's bottom row stood before it as a silhouette: an ink line along the bottom edge
+fn inside(c: vec2<i32>) -> vec2<i32> {
+    let v = vec4<i32>(view.viewport);
+    return clamp(c, v.xy, v.xy + v.zw - vec2<i32>(1));
+}
 
 // distance from the camera, up to a factor (Bevy's reverse-Z: depth is near / distance; nothing drawn is 0, far away)
 fn dist(c: vec2<i32>) -> f32 {
-    let s = vec2<i32>(textureDimensions(depth_tex));
-    let d = textureLoad(depth_tex, clamp(c, vec2<i32>(0), s - vec2<i32>(1)), 0);
+    let d = textureLoad(depth_tex, inside(c), 0);
     return 1.0 / max(d, 1e-7);
 }
 
 fn normal_at(c: vec2<i32>) -> vec3<f32> {
-    let s = vec2<i32>(textureDimensions(normal_tex));
-    return normalize(textureLoad(normal_tex, clamp(c, vec2<i32>(0), s - vec2<i32>(1)), 0).xyz * 2.0 - 1.0);
+    return normalize(textureLoad(normal_tex, inside(c), 0).xyz * 2.0 - 1.0);
 }
 
 // a pixel in a composition pass the line skips (compose.rs: the pass is in the normal's alpha)
@@ -33,8 +40,7 @@ fn skipped(c: vec2<i32>) -> bool {
     if p.skip == 0u {
         return false;
     }
-    let s = vec2<i32>(textureDimensions(normal_tex));
-    let k = (u32(round(textureLoad(normal_tex, clamp(c, vec2<i32>(0), s - vec2<i32>(1)), 0).a * 3.0)) + 1u) % 4u;
+    let k = (u32(round(textureLoad(normal_tex, inside(c), 0).a * 3.0)) + 1u) % 4u;
     return ((p.skip >> k) & 1u) == 1u;
 }
 

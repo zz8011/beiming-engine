@@ -36,6 +36,7 @@ pub struct LiveScene {
     /// what the lights' sets and the parts' components were made from when the full path last made them (scene_sig):
     /// the fast path, which doesn't make them, goes the full way when it differs
     pub(crate) light_sig: String,
+    opened_with: String,
 }
 
 #[derive(Clone)]
@@ -61,19 +62,10 @@ impl LiveScene {
     pub(crate) fn camera_row(&self, all: &[Vec<Item>], clear: Option<&str>, p: &mut Program) -> BTreeMap<String, V> {
         let mut cam = BTreeMap::new();
         cam.insert("id".into(), V::S("cam".into()));
-        // the holder's background as the clear colour; with none, Bevy's ClearColor resource (srgb 43, 44, 47 unless a
-        // <BevyResource type="bevy_camera::clear_color::ClearColor"> sets it), not black (docs/control conventions C17)
-        if let Some(bg) = clear.and_then(hex_of) {
-            // and keyed frame by frame (bg_r..bg_a, sRGB), as a render keys a holder's background that changes: each
-            // frame's own, where play held the first frame's (RR1: render = play)
-            if let Some(c) = rgba_of(&bg) {
-                for (k, name) in ["bg_r", "bg_g", "bg_b", "bg_a"].into_iter().enumerate() {
-                    cam.insert(name.into(), V::N(r6(c[k])));
-                }
-            }
-            cam.insert("bg".into(), V::S(bg));
-        }
-        camera(all, p, &mut cam);
+        // the holder's background as the clear colour, each frame's own as a render keys it (RR1: render = play); with
+        // none, Bevy's ClearColor resource (srgb 43, 44, 47 unless a <BevyResource type="bevy_camera::clear_color::ClearColor">
+        // sets it), not black (docs/control conventions C17)
+        camera(all, &[clear.and_then(hex_of).unwrap_or_default()], p, &mut cam);
         // its post-processing as a table, so a frame's sky, fog, grade or depth of field replaces the last whole
         // (as_table; depth of field's aperture and focus stay keyed columns, so a pull doesn't change the set)
         let set = frame_post(&all[0]);
@@ -81,29 +73,39 @@ impl LiveScene {
         // an <Environment>'s panoramas: every one shown so far, as a render's row lists them all (#38)
         env_shown(self.cam.get("env_srcs"), &mut cam);
         if !all[0].iter().any(|i| i.kind == "camera") {
-            // no camera this frame: a render holds the one before (filled)
-            for k in ["x", "y", "z", "look_x", "look_y", "look_z", "fov", "focus"] {
-                if let Some(v) = self.cam.get(k) {
-                    cam.insert(k.into(), v.clone());
-                }
+            // no camera this frame: a render holds the one before (filled), and its clear colour under a page alone
+            let place = |k: &str| matches!(k, "x" | "y" | "z" | "fov" | "focus" | "ortho" | "shot") || ["look_", "up_", "view_", "rot_"].iter().any(|p| k.starts_with(p)) || (k == "bg" && all[0].is_empty());
+            for (k, v) in self.cam.iter().filter(|(k, _)| place(k)) {
+                cam.insert(k.clone(), v.clone());
             }
         }
         cam
     }
 
+    /// What a render keys on the camera row for a frame without the part a column comes from: no light, no sky, no lens.
+    fn gone(k: &str) -> Option<V> {
+        Some(V::N(match k {
+            "ambient" | "env_i" => -1.0,
+            "up_y" | "lens_zoom" => 1.0,
+            "shot" | "env_k" | "sky_k" | "skybox_k" | "aberration" | "ortho" | "mb_on" | "up_x" | "up_z" => 0.0,
+            _ if k.starts_with("lens_") || k.starts_with("view_") => 0.0,
+            "ambient_color" => return Some(V::S("#ffffff".into())),
+            "bg" => return Some(V::S(String::new())),
+            _ => return None,
+        }))
+    }
+
     /// What the camera row changes, of the columns a render keys (cam_keyed): the camera's tuple, or None.
     pub(crate) fn camera_diff(sent: &mut BTreeMap<String, V>, cam: &BTreeMap<String, V>) -> Option<beiming_r3d_core_program::eval::Tup> {
         let mut vals = BTreeMap::new();
-        // and each frame's post-processing table and page background (RR1: render = play), and its shot (RR2)
-        let keyed = |k: &str| cam_keyed(k) || matches!(k, "frame_sets" | "frame_set_i" | "bg_r" | "bg_g" | "bg_b" | "bg_a" | "shot");
-        // the ambient and the shot back to 0 when the row stops holding them (no light; the first camera's shot again)
-        for k in cam.keys().map(String::as_str).filter(|k| keyed(k)).chain(["ambient", "shot"]) {
-            let v = cam.get(k).cloned().or_else(|| (matches!(k, "ambient" | "shot") && sent.contains_key(k)).then_some(V::N(0.0)));
-            if let Some(v) = v {
-                if sent.get(k) != Some(&v) {
-                    sent.insert(k.into(), v.clone());
-                    vals.insert(k.to_string(), v);
-                }
+        // and each frame's post-processing table (RR1: render = play), and its shot (RR2)
+        let keyed = |k: &str| cam_keyed(k) || matches!(k, "frame_sets" | "frame_set_i" | "shot");
+        // a column the row stops holding goes back to what it is without its part
+        let off: Vec<(String, V)> = sent.keys().filter(|k| !cam.contains_key(*k)).filter_map(|k| Some((k.clone(), Self::gone(k)?))).collect();
+        for (k, v) in cam.iter().filter(|(k, _)| keyed(k)).map(|(k, v)| (k.clone(), v.clone())).chain(off) {
+            if sent.get(&k) != Some(&v) {
+                sent.insert(k.clone(), v.clone());
+                vals.insert(k, v);
             }
         }
         (!vals.is_empty()).then(|| beiming_r3d_core_program::eval::Tup { kind: "camera".into(), id: "cam".into(), vals })
@@ -193,7 +195,15 @@ impl LiveScene {
             let Some(V::S(mut id)) = row.get("id").cloned() else { continue };
             if let Some(V::S(t)) = row.get("target").cloned() {
                 let Some(to) = (if t.starts_with("ent") || t == "cam" || kept.contains(&t) { Some(t.clone()) } else { live_id.get(&t).cloned() }) else { continue };
-                id = id.replacen(&t, &to, 1);
+                // key component rows by (target, type) so unmounting one sibling never shifts another's row id
+                id = if kind == "component" {
+                    match row.get("type") {
+                        Some(V::S(ty)) => format!("{to}-c:{ty}"),
+                        _ => id.replacen(&t, &to, 1),
+                    }
+                } else {
+                    id.replacen(&t, &to, 1)
+                };
                 row.insert("id".into(), V::S(id.clone()));
                 row.insert("target".into(), V::S(to));
             }
@@ -205,11 +215,12 @@ impl LiveScene {
     /// The program the live engine opens with: this frame's camera and parts (a render's rows at this frame).
     pub fn open(&mut self, f: Shot, w: u32, h: u32, fps: f64) -> Program {
         self.reset();
+        self.opened_with = opening_only(&items_of(f.scene));
         let (cam, rows) = self.current(f);
         let mut p = Program { fps, width: w, height: h, frames: 1, ..Default::default() };
         self.cam = cam.clone();
         // the cameras after the first (two_passes' second pass), as this frame places them: they hold that place in play
-        let more = camera(&[items_of(f.scene)], &mut Program::default(), &mut cam.clone());
+        let more = camera(&[items_of(f.scene)], &[f.clear.and_then(hex_of).unwrap_or_default()], &mut Program::default(), &mut cam.clone());
         p.spawns.push(("camera".into(), std::iter::once(cam).chain(more).collect()));
         for (kind, id, row) in rows {
             let first = row.clone();
@@ -218,6 +229,17 @@ impl LiveScene {
             p.spawns.push((kind, vec![row]));
         }
         p
+    }
+
+    /// Whether `scene` holds what this live engine can't take up since it opened (opening_only). A frame with nothing 3D
+    /// on it (a title card) is still drawn over the last 3D: only what would show there by itself counts.
+    pub fn outgrown(&self, scene: &[Node3]) -> bool {
+        let its = items_of(scene);
+        if its.is_empty() {
+            let quiet = ["camera ", "resource ", "environment ", "skybox ", "fisheye ", "distortion ", "mblur ", "outline ", "surface_shader ", "grass "];
+            return self.opened_with.lines().any(|l| !quiet.iter().any(|q| l.starts_with(q)));
+        }
+        self.opened_with != opening_only(&its)
     }
 
     /// What this frame changes: the rows to set (a new part's whole row; for one seen before, only the columns whose
@@ -254,13 +276,22 @@ impl LiveScene {
         out.extend(Self::camera_diff(&mut self.cam, &cam));
         let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut dropped = Vec::new();
+        // a kept column changed (its shape, its words, a map, a model's clip): dropped with the rows under it and spawned
+        // again with this frame's values, which the engine would otherwise never read (SG1). A model fixed to one that
+        // is (a hat on its head) goes with it, the hat first
+        let mut again: Vec<&String> = rows.iter().filter(|(kind, id, row)| self.rows.get(id).is_some_and(|r| respawns(kind, &r.first, row) || (kind == "model" && r.kept.as_ref().map(KeptInputs::sig) != self.kept_now.get(id).map(KeptInputs::sig)))).map(|(_, id, _)| id).collect();
+        let mut k = 0;
+        while let Some(on) = again.get(k).copied() {
+            let fixed = |row: &BTreeMap<String, V>| ["attach_to", "bone_rows"].iter().any(|c| matches!(row.get(*c), Some(V::S(s)) if s.split(',').any(|i| i == on)));
+            let worn: Vec<&String> = rows.iter().filter(|(_, id, row)| fixed(row) && self.rows.contains_key(id) && !again.contains(&id)).map(|(_, id, _)| id).collect();
+            again.extend(worn);
+            k += 1;
+        }
+        for id in again.into_iter().rev().cloned().collect::<Vec<_>>() {
+            self.drop_with_under(&id, &mut dropped);
+        }
         for (kind, id, row) in rows {
             seen.insert(id.clone());
-            // a kept column changed (its shape, its words, a map): dropped with the rows under it and spawned again with
-            // this frame's values, which the engine would otherwise never read (SG1)
-            if self.rows.get(&id).is_some_and(|r| respawns(&kind, &r.first, &row)) {
-                self.drop_with_under(&id, &mut dropped);
-            }
             let kept = self.kept_now.remove(&id);
             let Some(r) = self.rows.get_mut(&id) else {
                 // first seen: its whole row, spawned with these values
@@ -281,6 +312,10 @@ impl LiveScene {
                 if let Some(v) = row.get(*k) {
                     want.insert(k.to_string(), v.clone());
                 }
+            }
+            // a <Model nodes>' joints, each frame's pose
+            if kind == "model" {
+                want.extend(row.iter().filter(|(k, _)| k.starts_with("node")).map(|(k, v)| (k.clone(), v.clone())));
             }
             // a glyph's too: its `color` is read only at spawn
             if matches!(kind.as_str(), "mesh" | "glyph") {
@@ -343,8 +378,21 @@ impl LiveScene {
             }
             let off: Vec<(&str, V)> = match r.kind.as_str() {
                 "light" => vec![(if r.first.contains_key("lux") { "lux" } else { "lumens" }, V::N(0.0))],
-                // a component or resource row stays as last set (its part's own visibility hides it)
-                "component" | "resource" => vec![],
+                // an unmounted <BevyComponent> on a still-live host emits $gone (matching program mode's components());
+                // material/uniform patches and components whose host went away stay as last set
+                "component" => {
+                    let is_patch = matches!(
+                        r.first.get("type"),
+                        Some(V::S(ty)) if ty.starts_with("material:") || ty == "three:uniforms" || ty == "own:uniforms"
+                    );
+                    let host_alive = matches!(r.first.get("target"), Some(V::S(t)) if t == "cam" || seen.contains(t));
+                    if !is_patch && host_alive {
+                        vec![("value", V::S("{\"$gone\":true}".into()))]
+                    } else {
+                        vec![]
+                    }
+                }
+                "resource" => vec![],
                 _ => vec![("visible", V::N(0.0))],
             };
             let mut vals = BTreeMap::new();
@@ -415,6 +463,49 @@ mod tests {
         ls.open(Shot { scene: &text(0.5), clear: None }, 64, 64, 30.0);
         let (set, _) = ls.frame(Shot { scene: &text(1.0), clear: None });
         assert_eq!(set.iter().find(|t| t.kind == "glyph").and_then(|t| t.vals.get("opacity")), Some(&V::N(1.0)));
+    }
+
+    /// What a frame sends for the row whose name (or kind, for a row with none) is `who`.
+    fn sent(set: &[beiming_r3d_core_program::eval::Tup], who: &str) -> BTreeMap<String, V> {
+        set.iter().filter(|t| t.kind == who || t.vals.get("name") == Some(&V::S(who.into()))).flat_map(|t| t.vals.clone()).collect()
+    }
+
+    /// A clip by another name spawns the model again (its row whole), and what it wears with it, dropped first; a colour
+    /// laid on its materials is the one column sent.
+    #[test]
+    fn a_model_s_other_clip_spawns_it_again_and_a_colour_doesn_t() {
+        let scene = |clip: &str, colour: &str| {
+            let mut head = model(json!({"name": "head", "src": "/media/h.glb", "animation": clip}));
+            head.kids = vec![Node3 { kind: "MeshStandardMaterial".into(), props: std::sync::Arc::new(json!({"color": colour}).as_object().unwrap().clone()), shape: None, at: None, kids: Vec::new().into() }].into();
+            vec![head, model(json!({"name": "hat", "src": "/media/c.glb", "attach": {"to": "head", "bone": "top"}}))]
+        };
+        let mut ls = LiveScene::default();
+        ls.open(Shot { scene: &scene("nod", "#ff0000"), clear: None }, 64, 64, 30.0);
+        for _ in 0..2 {
+            assert!(ls.frame(Shot { scene: &scene("nod", "#ff0000"), clear: None }).1.is_empty());
+        }
+        let (set, gone) = ls.frame(Shot { scene: &scene("nod", "#00ff00"), clear: None });
+        assert!(gone.is_empty() && set.len() == 1 && set[0].vals.keys().eq(["surfaces"]), "{set:?} {gone:?}");
+        let (set, gone) = ls.frame(Shot { scene: &scene("shake", "#00ff00"), clear: None });
+        assert_eq!(gone.iter().map(|g| g.1.as_str()).collect::<Vec<_>>(), ["model1", "model0"], "the hat goes first");
+        assert_eq!((sent(&set, "head").get("anim"), sent(&set, "hat").get("attach_to")), (Some(&V::S("shake".into())), Some(&V::S("model0".into()))));
+    }
+
+    /// A frame that stops giving a camera column sends what the column is without it; a card with no 3D on it sends nothing.
+    #[test]
+    fn what_a_frame_stops_giving_goes_back() {
+        let cam = |more: Value| {
+            let mut p = json!({"position": [0, 1, 5]});
+            p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            vec![Node3 { kind: "PerspectiveCamera".into(), props: std::sync::Arc::new(p.as_object().unwrap().clone()), shape: None, at: None, kids: Vec::new().into() }]
+        };
+        let mut ls = LiveScene::default();
+        ls.open(Shot { scene: &cam(json!({"up": [1, 0, 0], "bg": "#ff0000"})), clear: None }, 64, 64, 30.0);
+        let (set, _) = ls.frame(Shot { scene: &cam(json!({})), clear: Some("#00ff00") });
+        let v = sent(&set, "camera");
+        assert_eq!((v.get("bg"), v.get("up_x"), v.get("up_y")), (Some(&V::S("#00ff00".into())), Some(&V::N(0.0)), Some(&V::N(1.0))), "{v:?}");
+        assert!(ls.frame(Shot { scene: &[], clear: None }).0.is_empty());
+        assert_eq!(sent(&ls.frame(Shot { scene: &cam(json!({})), clear: None }).0, "camera").get("bg"), Some(&V::S(String::new())));
     }
 
     /// Two cameras cut between (<Camera3d is_active>): the camera row's shot is sent the frame it changes, and 0 when

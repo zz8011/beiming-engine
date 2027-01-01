@@ -42,7 +42,7 @@ export async function runSync({ input, profile, film = null, events, probe = nul
       rows.push({ id: e.id, frame: at, t, onset: null, deltaMs: null });
       finding(c, { key: `none@${e.id}`, target: e.id, frames: fr, status: 'warn',
         message: `事件 ${e.id}（第 ${at} 帧，${t.toFixed(3)} 秒）前 ${Math.round(early * 1000)}–后 ${Math.round(late * 1000)} ms 内没有检出起音（可能被混音盖住，或这一声没进混音）`,
-        hint: '带声看这一处：真没有声音就查声音表的引用；声音太轻听不出就调混音；声音是缓起的（弦乐、铺底）就在事件上写 sync: "soft"' });
+        hint: `带声看这一处：真没有声音就查声音表的引用；声音太轻听不出就调混音；起得慢也检不出，要在 20 ms 内比前面响出 ${searchOpts.minRiseDb} dB 才算，本来就该缓起的（弦乐、铺底）在事件上写 sync: "soft"` });
       continue;
     }
     const d = (on.t - t) * 1000;
@@ -61,7 +61,7 @@ export async function runSync({ input, profile, film = null, events, probe = nul
     if (d < -earlyTol - 1e-6) {
       finding(c, { key: `early@${e.id}`, target: e.id, frames: fr, status: e.soft ? 'warn' : undefined,
         message: `事件 ${e.id}：声音比结果帧早 ${(-d).toFixed(1)} ms（${(-d / fd).toFixed(2)} 帧），超过容许的 ${earlyTol.toFixed(1)} ms`,
-        hint: `声音超前最容易被察觉：把声音挪到结果帧上或稍后；拍点不落整帧时画面结果帧取 floor、声音留在网格原位（animation.md §5.7）。${MASKED}` });
+        hint: `声音超前最容易被察觉：把声音挪到结果帧上或稍后；声音是缓缓起来的（如弦乐），就在这个事件上写 sync: "soft"，一直铺着的写 "none"；拍点不落整帧时画面结果帧取 floor、声音留在网格原位（animation.md §5.7）。${MASKED}` });
     } else if (d > lateTol + 1e-6) {
       finding(c, { key: `late@${e.id}`, target: e.id, frames: fr, status: e.soft ? 'warn' : undefined,
         message: `事件 ${e.id}：声音比结果帧晚 ${d.toFixed(1)} ms（${(d / fd).toFixed(2)} 帧），超过容许的 ${lateTol.toFixed(1)} ms`,

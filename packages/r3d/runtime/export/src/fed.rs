@@ -163,6 +163,8 @@ pub fn live_scene(world: &mut World, ls: &mut LiveScene, engine: &mut Option<bei
         return Ok(());
     }
     edit_dir(dir);
+    let two = beiming_r3d_runtime_scene::refusals(std::iter::once((0, &beiming_r3d_runtime_scene::items_of(&scene)[..])));
+    two.map_err(|e| e.replace(" on frame 0", ""))?;
     match engine {
         None => {
             let clear = scene_clear(world);
@@ -172,6 +174,9 @@ pub fn live_scene(world: &mut World, ls: &mut LiveScene, engine: &mut Option<bei
             e.set_rows(&[])?;
         }
         Some(e) => {
+            if crate::render::RESTARTABLE.load(std::sync::atomic::Ordering::Relaxed) && ls.outgrown(&scene) {
+                return Err(crate::render::OUTGROWN.into());
+            }
             // the frame's own clear, keyed as a render keys a background that changes (RR1)
             let clear = scene_clear(world);
             let (rows, gone) = ls.frame(Shot { scene: &scene, clear: clear.as_deref() });

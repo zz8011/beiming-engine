@@ -213,3 +213,74 @@ fn an_engine_makes_no_event_loop() {
     assert!(b.contains::<bevy::winit::WinitPlugin>(), "bevy_winit is compiled in on the desktop (Cargo.toml)");
     assert!(!b.enabled::<bevy::winit::WinitPlugin>(), "WinitPlugin left in: a second App in the process panics RecreationAttempt");
 }
+
+#[derive(Component, Reflect, Default)]
+#[reflect(Component)]
+struct UncloneableExisting {
+    val: u32,
+    #[reflect(ignore)]
+    _non_clone: std::sync::Mutex<()>,
+}
+
+#[derive(Component, Reflect, Default, Clone)]
+#[reflect(Component)]
+#[require(bevy::camera::Hdr)]
+struct NeedsHdrA;
+
+#[derive(Component, Reflect, Default, Clone)]
+#[reflect(Component)]
+#[require(bevy::camera::Hdr)]
+struct NeedsHdrB;
+
+/// Blocker #9: `$gone` in `insert_reflect` must (1) never remove a pre-existing component whose `reflect_clone` fails,
+/// and (2) never strip a shared required component (`Hdr`) while another component or `<Grade>` on the entity needs it.
+#[test]
+fn gone_preserves_uncloneable_existing_component_and_shared_hdr() {
+    let mut app = app();
+    app.register_type::<UncloneableExisting>()
+        .register_type::<NeedsHdrA>()
+        .register_type::<NeedsHdrB>();
+    let w = app.world_mut();
+
+    // 1) Pre-existing non-cloneable component updated via insert_reflect, then `$gone`: must NOT be removed
+    let e1 = w.spawn(UncloneableExisting { val: 42, _non_clone: std::sync::Mutex::new(()) }).id();
+    let ty_unclone = std::any::type_name::<UncloneableExisting>();
+    // Confirm the test fixture genuinely fails reflect_clone()
+    {
+        let reg = w.resource::<AppTypeRegistry>().read();
+        let rc = registration(&reg, ty_unclone).unwrap().data::<ReflectComponent>().unwrap();
+        assert!(rc.reflect(w.entity(e1)).unwrap().reflect_clone().is_err(), "fixture must be non-cloneable");
+    }
+    insert_reflect(w, e1, ty_unclone, &json!({"val": 99})).unwrap();
+    assert_eq!(w.get::<UncloneableExisting>(e1).map(|c| c.val), Some(99));
+    insert_reflect(w, e1, ty_unclone, &json!({"$gone": true})).unwrap();
+    assert!(
+        w.get::<UncloneableExisting>(e1).is_some(),
+        "pre-existing non-cloneable component must not be deleted on $gone"
+    );
+
+    // 2) Two components sharing required `Hdr`: removing the first must keep `Hdr` for the second
+    let e2 = w.spawn_empty().id();
+    let ty_a = std::any::type_name::<NeedsHdrA>();
+    let ty_b = std::any::type_name::<NeedsHdrB>();
+    insert_reflect(w, e2, ty_a, &json!({})).unwrap();
+    assert!(w.get::<bevy::camera::Hdr>(e2).is_some(), "NeedsHdrA should bring Hdr");
+    insert_reflect(w, e2, ty_b, &json!({})).unwrap();
+    insert_reflect(w, e2, ty_a, &json!({"$gone": true})).unwrap();
+    assert!(w.get::<NeedsHdrA>(e2).is_none());
+    assert!(w.get::<NeedsHdrB>(e2).is_some());
+    assert!(w.get::<bevy::camera::Hdr>(e2).is_some(), "Hdr must stay while NeedsHdrB still requires it");
+    insert_reflect(w, e2, ty_b, &json!({"$gone": true})).unwrap();
+    assert!(w.get::<NeedsHdrB>(e2).is_none());
+    assert!(w.get::<bevy::camera::Hdr>(e2).is_none(), "Hdr should be removed once no component requires it");
+
+    // 3) Camera with `<Grade>` (non-default ColorGrading): removing NeedsHdrA must keep `Hdr`
+    let e3 = w.spawn_empty().id();
+    insert_reflect(w, e3, ty_a, &json!({})).unwrap();
+    let mut cg = bevy::render::view::ColorGrading::default();
+    cg.global.temperature = 0.25;
+    w.entity_mut(e3).insert(cg);
+    insert_reflect(w, e3, ty_a, &json!({"$gone": true})).unwrap();
+    assert!(w.get::<NeedsHdrA>(e3).is_none());
+    assert!(w.get::<bevy::camera::Hdr>(e3).is_some(), "Hdr must stay while <Grade> (ColorGrading) needs it");
+}

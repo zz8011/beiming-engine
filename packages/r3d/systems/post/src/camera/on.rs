@@ -130,7 +130,18 @@ pub fn grading(world: &mut World, e: Entity, vals: &Vals) {
             lift: num(vals, &format!("{pre}lift"), d.lift),
         };
     }
+    // a camera without Hdr tone-maps in its materials' shader, which has no white balance and no sections and leaves the
+    // sky out: written without <Bloom> (which brings Hdr) those did nothing, and saturation and exposure missed the sky
     world.entity_mut(e).insert(cg);
+    if wants_hdr(vals) {
+        world.entity_mut(e).insert(bevy::camera::Hdr);
+    }
+}
+
+/// Whether a <Grade> colours the frame, which wants an Hdr camera. By what it names, not its values: a temperature
+/// moving up from 0 would switch the camera on the way, and the sky would jump a tone on that frame.
+pub fn wants_hdr(vals: &Vals) -> bool {
+    vals.keys().any(|k| k.starts_with("grade_") && k != "grade_passes")
 }
 
 /// A <Grade>'s vignette (sync_frame_look moves it to the composite camera under a frame look).

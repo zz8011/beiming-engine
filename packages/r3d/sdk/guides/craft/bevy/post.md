@@ -53,8 +53,8 @@ Put these beside the camera, once each:
   `"reinhard"` and `"none"` are there too. `exposure` is in stops: `+1` twice as bright, `-1` half.
 - `<DepthOfField focal_distance aperture_f_stops mode max_circle_of_confusion_diameter />` inside the
   `<Camera3d>`, as Bevy has it, a component on the camera: a lens's depth of field. What's nearer or farther than
-  `focal_distance` (metres, 10 by default) blurs. `aperture_f_stops` is the f-number: 1.4 dreamy, 2.8 cinematic, 8
-  nearly sharp. Pull focus by animating `focal_distance`: it changes every frame, as the fov does.
+  `focal_distance` (metres, 10 by default) blurs. `aperture_f_stops` is the f-number on a real 18.66 mm-high
+  sensor, so in a scene a few metres deep 1.4 to 8 all look sharp: 0.1 to 0.5 is where a soft background shows. Pull focus by animating `focal_distance`: it changes every frame, as the fov does.
 - `<Look mode pixelSize theme color lift gain />`: the whole frame in a model look's grain (`bevy/assets`): `"site"`
   (beiming-r3d.io's six greys, Bayer-dithered) or `"pixel"`, a cell to `pixelSize` pixels. Bloom, fog and depth of field
   happen inside the grain. `color` (0..1, 1 by default) is how much of each cell's hue its grey keeps, so emissive
@@ -67,8 +67,8 @@ Put these beside the camera, once each:
   the lit side. Cast shadows are cut hard, so they read as shapes: give it one sun and a tight `<Shadows distance
   firstCascade cascades={1} />`. Then every edge wanders `rag` pixels (`ragScale` across; `boil` frames re-seeds it),
   a fixed paper `grain` lies over it, `sky` (one colour or `[top, bottom]`) fills wherever nothing's drawn, and
-  `palette` (up to 16 colours) snaps every pixel to the nearest. `bands`, `grain`, `rag` and the seed are keyed per
-  frame; the rest is the first frame's, so it's one painting a composition. Light colours: a white surface takes
+  `palette` (up to 16 colours) snaps every pixel to the nearest. Every prop is each frame's own. Light colours: a white
+  surface takes
   exactly `mid`/`shadow` (`shadow="#b4b6bc" mid="#cfa7a2"` is ref-4's cool grey and warm pink).
   A PointLight or SpotLight with `paint` paints a band of its own colour where it reaches (a CRT's glow on a face):
   out to about `6 * sqrt(intensity / 900000)` metres on a surface facing it (`intensity={45000}` about 1.3 m; `range`

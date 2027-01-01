@@ -108,7 +108,7 @@ export const ANIMATIC_DOC = {
   usage: ['beiming film animatic <作品目录> [选项]'],
   description: [
     '时长、切点全部取自正片时间轴；临时声用作品混音，没有声音就按 film.json 的事件与切点生成提示音。',
-    'A / C 半分辨率，页面加 previs=1（作品自己决定关掉哪些后期）；D 半分辨率、低采样；B 用原生 --quality draft，画幅和正片一样。',
+    'A / C 半分辨率，页面加 previs=1（作品自己决定关掉哪些后期）；D 半分辨率、低采样；B 的画幅和压法都和正片一样。',
     '产物：<作品>/out/<run-id>/animatic.mp4 contact.jpg player.html run.json；更新 out/latest-animatic。',
     '新片出完，另找一个没参与制作的 agent 看：beiming film review watch <作品目录>。',
     '用户自己看过的，按原话记：beiming film review approve animatic <作品目录> --quote "…" --source "…" --reviewer "…"',
@@ -241,7 +241,7 @@ export async function runBuild(kind, opts, positionals, command = kind) {
         const what = kind === 'animatic' ? '预演' : `改画幅的工作版（--size ${ctx.width}x${ctx.height}）`;
         ctx.specCheck = { status: 'passed', evidence: [rel(path.join(ctx.run.dir, 'checks', 'output.json'))], by: `tools/film ${kind === 'animatic' ? '预演' : '工作版'}规格核对（帧数、画幅、帧率、音轨；不是交付 QA）`, summary: `${what} ${output.frames} 帧 ${output.width}×${output.height}` };
       } else if (ctx.qa?.status === 'failed') {
-        error = new FilmError(EXIT.CONTRACT, 'qa-failed', ctx.qa.message, `逐项见 ${rel(ctx.qa.reportPath || path.join(ctx.run.dir, 'qa'))}；改完重跑 ${rebuildCommand(ctx.film, ctx)}（输入没变的步骤会复用）`);
+        error = new FilmError(EXIT.CONTRACT, 'qa-failed', ctx.qa.message, `${ctx.qa.fix ? `${ctx.qa.fix}。` : ''}逐项见 ${rel(ctx.qa.reportPath || path.join(ctx.run.dir, 'qa'))}；改完重跑 ${rebuildCommand(ctx.film, ctx)}（输入没变的步骤会复用）`);
       }
     }
   } catch (e) { error = e; }

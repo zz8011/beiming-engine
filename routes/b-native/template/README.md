@@ -1,6 +1,6 @@
 # {{TITLE}}（北冥原生 · BNE）
 
-- 渲染程序：装 npm 包时已自动装过，没装上就补跑一次 `beiming install r3d`；装好自动找到，不用设环境变量。只有改 `packages/r3d/` 源码的才自己编译（引擎仓库里，需 Cargo 与 Bun）：`beiming b build-runtime`，再按输出设 `R3D_BIN`。
+- 渲染程序：装 npm 包或 `beiming setup` 时已自动装过，没装上就补跑一次 `beiming install r3d`；装好自动找到，不用设环境变量。只有改 `packages/r3d/` 源码的才自己编译（引擎仓库里，需 Cargo 与 Bun）：`beiming b build-runtime`，再按输出设 `R3D_BIN`。
 - 准备素材（在做片目录或仓库根目录里；先 `beiming setup` 建好 `.venv`，声音脚本用它；要用别的解释器设 `BEIMING_PYTHON`）：`beiming b prepare films/{{NAME}}`
 - 新片要先走完看片流程才放行正式版：走到哪一步、下一步敲什么，随时用 `beiming film status films/{{NAME}}` 看；规矩见 [审片总页](../../docs/creative-review/README.md)「新片的看片流程」。
 - 先看几帧，也是给用户看的样张：`beiming film stills films/{{NAME}} --frames 0,40,107`，PNG 在 `films/{{NAME}}/out/<run-id>/stills/f<帧号>.png`，拼在一起的联系表是同一目录的 `contact.jpg`。

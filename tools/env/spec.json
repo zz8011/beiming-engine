@@ -988,7 +988,7 @@
     {
       "name": "BEIMING_R3D_MIRROR",
       "group": "B 路线（北冥原生 · BNE）",
-      "purpose": "预编译原生运行时（beiming-r3d）归档的镜像基址覆写；beiming install r3d 与 postinstall 从该地址拉取并仍按 runtime-release.json 严格核验 SHA-256",
+      "purpose": "预编译原生运行时（beiming-r3d）归档的镜像基址覆写；beiming install r3d、beiming setup 与 postinstall 从该地址拉取并仍按 runtime-release.json 严格核验 SHA-256",
       "default": "不设（默认使用 engine/native/runtime-release.json 的 GitHub Releases 基址 releaseBase）",
       "readBy": [
         "engine/native/install.mjs"
@@ -997,8 +997,8 @@
     {
       "name": "BEIMING_SKIP_R3D_INSTALL",
       "group": "B 路线（北冥原生 · BNE）",
-      "purpose": "设为 1 / true 时，npm postinstall 阶段跳过自动拉取预编译 beiming-r3d（不影响之后手动执行 beiming install r3d）",
-      "default": "不设（仅 postinstall 在非 CI 且锁清单已填正式 SHA 时自动拉取）",
+      "purpose": "设为 1 / true 时，npm postinstall 和 beiming setup 跳过自动拉取预编译 beiming-r3d（不影响之后手动执行 beiming install r3d）",
+      "default": "不设（锁清单已填正式 SHA 时，beiming setup 自动拉取；postinstall 还要求不在 CI 里）",
       "readBy": [
         "engine/native/install.mjs"
       ]
@@ -1017,6 +1017,24 @@
       "group": "B 路线（北冥原生 · BNE）",
       "purpose": "原生运行时 render 结束后的自动 goal 检查开关；native.mjs 默认注入 0（改在母版与网页版封装完成后统一用 floor 检查最终成片）",
       "default": "0（由 native.mjs 默认注入）",
+      "readBy": [
+        "engine/render/native.mjs"
+      ]
+    },
+    {
+      "name": "BEIMING_R3D_MEDIA",
+      "group": "B 路线（北冥原生 · BNE）",
+      "purpose": "渲染程序的编解码后端；native.mjs 固定设为 ffmpeg（libx264 编码、FFmpeg 解码），环境里写的值不生效",
+      "default": "ffmpeg（由 native.mjs 固定）",
+      "readBy": [
+        "engine/render/native.mjs"
+      ]
+    },
+    {
+      "name": "BEIMING_R3D_NV",
+      "group": "B 路线（北冥原生 · BNE）",
+      "purpose": "渲染程序改用 NVENC 的开关；native.mjs 启动渲染程序前删掉它，出片固定用 libx264",
+      "default": "不设（native.mjs 会删掉）",
       "readBy": [
         "engine/render/native.mjs"
       ]

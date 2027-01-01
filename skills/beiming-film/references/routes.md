@@ -27,7 +27,7 @@ beiming film stills films/my-film         # 样张，给用户看
 
 **B**
 ```sh
-beiming install r3d                       # 渲染程序：装 npm 包时已自动装过，没装上才要补跑；装好自动找到
+beiming install r3d                       # 渲染程序：装 npm 包或 beiming setup 时已自动装过，没装上才要补跑；装好自动找到
 beiming new b my-film --title 我的片子
 beiming b prepare films/my-film           # 素材（底板、模型、声音）准备进作品的 media/
 beiming b preflight films/my-film         # 只预检，不启动 GPU

@@ -3,7 +3,7 @@
 //! {"stride":12,"at":[...]}), written as the row's `inst` column: 10 numbers a copy (position, rotation as a quaternion
 //! xyzw, scale), 13 with the colour (and `inst_tint` 1), space-separated. The engine draws one copy per placement,
 //! sharing the mesh and material (runtime/scene3d's instance.rs; rows from runtime/scene). Placements that change over
-//! the shot are keyed (inst_all, inst_k).
+//! the shot are keyed (inst_all, inst_k); another number of them (`inst_n`) is another row (core/scene's kept.rs).
 
 use super::*;
 use bevy::math::{EulerRot, Quat};
@@ -59,30 +59,26 @@ fn at_text(it: &Item) -> Option<std::borrow::Cow<'_, str>> {
 /// The `inst` column of a mesh or model row whose part is an <Instances>: its first frame's placements. When they change
 /// over the shot (#85), every list it shows goes in `inst_all` ("|" between lists) and which one each frame shows is keyed
 /// as `inst_k`, as a panel's pictures are (src_k): the engine moves its copies to the frame's (scene3d sync_instances).
-/// The count is the first frame's: a frame with another count holds the list before it.
+/// Its items all have as many copies: a track is cut where the number changes (kept.rs's copies_of).
 pub fn instances_column(p: &mut Program, row: &mut BTreeMap<String, V>, id: &str, its: &[Item]) {
     let Some(first_text) = at_text(&its[0]) else { return };
     let Some((stride, at)) = numbers(&first_text) else { return };
     let Some(first) = packed(stride, &at) else { return };
     // each frame's list against the one before it only, by its text (the same Arc when React kept it): parsed only
     // when it differs (a frame without one holds the one before)
-    let (mut lists, mut k, mut before, mut recounted) = (vec![first], Vec::with_capacity(its.len()), first_text, false);
+    let (mut lists, mut k, mut before) = (vec![first], Vec::with_capacity(its.len()), first_text);
     for it in its {
         if let Some(t) = at_text(it).filter(|t| *t != before) {
-            match numbers(&t).filter(|(s, a)| *s == stride && a.len() == at.len()).and_then(|(s, a)| packed(s, &a)) {
-                Some(s) => {
-                    lists.push(s);
-                    before = t;
-                }
-                None => recounted = true,
+            if let Some(s) = numbers(&t).filter(|(s, a)| *s == stride && a.len() == at.len()).and_then(|(s, a)| packed(s, &a)) {
+                lists.push(s);
+                before = t;
             }
         }
         k.push((lists.len() - 1) as f64);
     }
-    if recounted {
-        eprintln!("WARN  Instances {}: how many copies it has changes over the shot; a frame with another count holds the placements before it", its[0].props.get("name").and_then(Value::as_str).unwrap_or("?"));
-    }
     row.insert("inst".into(), V::S(lists[0].clone()));
+    // a live scene spawns a set again by this (`inst` itself is each frame's: kept_col)
+    row.insert("inst_n".into(), V::N((at.len() / stride) as f64));
     if stride == 12 {
         row.insert("inst_tint".into(), V::N(1.0));
     }

@@ -5,7 +5,7 @@
 // 假运行时的 render 用 FFmpeg 造一段 1 秒的纯色 H.264（BT.709 有限范围），floor 按环境变量写出结果；不启动 GPU、不需要真的运行时。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -14,6 +14,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { specHash } from '../../engine/native/prepare.mjs';
 import { INSTALL_MARK, bundleLibName, hashSdkTree, platformKey } from '../../engine/native/runtime.mjs';
+import { fsRetryRm } from '../../core/foundation/atomic-fs.mjs';
 
 const ENTRY = fileURLToPath(new URL('../../engine/render/native.mjs', import.meta.url));
 const LOCK = JSON.parse(readFileSync(new URL('../../engine/native/runtime.lock.json', import.meta.url), 'utf8'));
@@ -25,11 +26,12 @@ const sha = buf => createHash('sha256').update(buf).digest('hex');
 // 假运行时：render 按 -o 写一段 1920×1080、24 帧的纯色视频（BNE_TEST_RENDER_FAIL 时报 ERROR 并 exit 1）；floor 写 BNE_TEST_CHECK 给的 JSON
 const FAKE = `#!/bin/sh
 cmd="$1"; shift
-out=""; man=""
-while [ $# -gt 0 ]; do case "$1" in -o) out="$2"; shift 2;; --manifest) man="$2"; shift 2;; *) shift;; esac; done
+out=""; man=""; q=""
+while [ $# -gt 0 ]; do case "$1" in -o) out="$2"; shift 2;; --manifest) man="$2"; shift 2;; --quality) q="$2"; shift 2;; *) shift;; esac; done
 case "$cmd" in
   render)
     if [ -n "$BNE_TEST_ENV_OUT" ]; then printf '%s:%s:%s:%s\n' "$BEIMING_R3D_AUDIO_MUTE" "$BEIMING_R3D_GOAL_RENDER" "\${BEIMING_R3D_HOME:-UNSET}" "\${BEIMING_R3D_NO_TREE:-UNSET}" > "$BNE_TEST_ENV_OUT"; fi
+    if [ -n "$BNE_TEST_ENC_OUT" ]; then printf '%s:%s:%s\n' "$BEIMING_R3D_MEDIA" "$q" "\${PATH%%:*}" > "$BNE_TEST_ENC_OUT"; fi
     if [ -n "$BNE_TEST_RENDER_FAIL" ]; then echo "ERROR shader: 测试用的编译失败" >&2; exit 1; fi
     "$BNE_TEST_FFMPEG" -hide_banner -loglevel error -nostdin -y -f lavfi -i "color=c=0x334455:s=1920x1080:r=24" -frames:v 24 -c:v libx264 -preset ultrafast \\
       -pix_fmt yuv420p -color_primaries bt709 -color_trc bt709 -colorspace bt709 -color_range tv "$out" || exit 1
@@ -190,4 +192,18 @@ test('原生渲染失败（运行时报 ERROR、exit 1）：exit 1，信封仍�
     assert.deepEqual(e.outputs.map(o => o.kind).sort(), ['log', 'run-json']);
     assert.equal(JSON.parse(readFileSync(e.runJson, 'utf8')).status, 'failed');
   } finally { rmSync(s.root, { recursive: true, force: true }); }
+});
+
+test('原生出片一律交给 FFmpeg 压：母版 CRF 14，换不回自带编码器，FFMPEG 指到别处时渲染程序用的是同一个', { skip }, async () => {
+  const s = setup();
+  try {
+    const encOut = join(s.root, 'enc.txt');
+    const bin = join(s.root, 'ffbin');
+    mkdirSync(bin);
+    const real = spawnSync('sh', ['-c', `command -v "${ff}"`], { encoding: 'utf8' }).stdout.trim();
+    symlinkSync(real, join(bin, 'ffmpeg'));
+    const r = await runEntry([s.film, '--run-id', 'enc', '--skip-qa', '--json'], { ...s.env, BEIMING_R3D_MEDIA: 'soft', FFMPEG: join(bin, 'ffmpeg'), BNE_TEST_CHECK: '{"findings":[]}', BNE_TEST_ENC_OUT: encOut });
+    assert.equal(r.code, 0, r.err);
+    assert.equal(readFileSync(encOut, 'utf8').trim(), `ffmpeg:0.8:${bin}`);
+  } finally { await fsRetryRm(s.root, { recursive: true, force: true }); }
 });

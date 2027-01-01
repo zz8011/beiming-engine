@@ -38,7 +38,7 @@ beiming film build films/my-film --final                  # 正式出片：上�
 beiming film status films/my-film                         # 任何时候：走到哪一步、下一步做什么
 ```
 
-模版本身就是一部 8 秒、两个镜头的完整作品（见「参考作品」第一行）。**改片之前先原样出一组静帧**（`beiming film stills`，不用写任何说明），确认环境是好的；整片要等需求和每镜说明写好才出。
+模版本身就是一部 8 秒、两个镜头的完整作品（见「参考作品」第一行）。**改片之前先原样出一组静帧**（`beiming film stills`，不用写任何说明），确认环境是好的；整片要等需求和每镜说明写好才出。要自己定画风、画面从头写，用 [LOOKDEV「起手」](LOOKDEV.md#起手)那一套，不在模版上改。
 
 **从定调到交付：三道闸**（决定 D08：look → animatic → final）。新片的 look 每部都要用户点头；animatic 平时由另找的 agent 看片把关，用户认可或豁免了就不用再看；final 是用户看完成片。用户要逐步审阅的，出片加 `--final --delivery-mode review`，每道闸都停下来请用户看。用户的原话用 `beiming film review approve <闸> films/<名> --quote "<原话>" --source "<出处>" --reviewer "<审阅人>"` 记下。**agent 不得自己批准、不得替用户写原话**；用户说「不用看了」就按原话记豁免（`review waive`）。无论哪种走法，「已交付 / 用户已认可」只能由 final 闸认可后的 run.json（accepted）生成。
 

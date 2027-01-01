@@ -160,6 +160,9 @@ test('重出：上一版没人看过要先看片，助手的备注不算；看�
   assert.equal(line(), '这一版还没有人看过');
   s.watch('final', f);
   assert.equal(line(), '有人看过');
+  assert.match(s.status().next, /^把成片给负责人看/);
+  const later = s.run('animatic');
+  assert.match(s.status().next, new RegExp(`^正式版 ${f.runId} 之后又出过小样（${later}）：作品改过的，先重出正式版：beiming film build .* --final；没改过，就把成片给负责人看.*--run ${f.runId}`));
   writeFileSync(s.file, JSON.stringify(flowFilm({ shots: [{ ...flowFilm().shots[0], out: 40 }, { ...flowFilm().shots[1], in: 40 }] })));
   assert.equal(s.status().blocks.final, null);
   s.add({ gate: 'final', decision: 'reject', ...said('字太小'), reviewed: f.reviewed, issues: [{ id: 'H1', scope: 'film', problem: '字太小', priority: 'P1' }] });

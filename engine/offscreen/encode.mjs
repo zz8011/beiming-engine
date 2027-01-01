@@ -565,7 +565,7 @@ export function startEncoder(opts) {
   const abort = () => {
     if (!aborting) {
       ff.stdin.destroy();
-      ff.kill('SIGKILL');
+      if (ff.pid) ff.kill('SIGKILL');   // 没启动起来时没有进程号，叫停会停掉自己这一整组进程
       aborting = closed.then(removeOut);
     }
     return aborting;

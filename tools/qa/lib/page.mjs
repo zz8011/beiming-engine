@@ -3,13 +3,13 @@
 // 记录 FontFace 构造（字体来源），可按需「只关文字」重渲一帧（取文字背后的背景算对比度）。外网请求一律拦下并记录（附录 C5 禁止访问外网）。
 // 与 engine/render/page.mjs 的区别：出错不 process.exit，而是抛 QaError，由调用方收尾；P04 的 serve.mjs 合入后可改用它的服务部分。
 //
-//   openPage({ root, pageDir, width, height, fps, profileId, readyTimeoutMs }) → { page, info, externalRequests, pageErrors, close }
+//   openPage({ root, pageDir, width, height, fps, profileId, readyTimeoutMs, query }) → { page, info, externalRequests, pageErrors, close }
 //   sampleFrames(h, frames, { fps, dom })     → [{ f, texts, textsError, runs, dom }]（每批在页面里连续 render(t)，减少往返）
 //   fontInventory(h)                          → { faces, set }：FontFace 与 @font-face 的来源、描述符、加载状态
 //   screenshotSet(h, f, fps)                  → { on, text, layer }（PNG）：同一帧照常、只关文字、关文字并藏掉显示层各截一张无损图
 //   samplePlates(h, frames, { fps })          → [{ f, plates: [贴图面片] }]（openPage 要带 shimThree: true）
 /* global window, document, innerWidth, innerHeight */ // 只在 page.evaluate 传进浏览器的函数里用
-import { PROBE, THREE_MODULE, pageHint, threeShim } from '../../../engine/render/lib/page-probe.mjs';
+import { PROBE, NAN_WATCH, THREE_MODULE, pageHint, threeShim } from '../../../engine/render/lib/page-probe.mjs';
 export { PROBE, THREE_MODULE, threeShim, fontInventory } from '../../../engine/render/lib/page-probe.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
@@ -94,7 +94,7 @@ function resolveLaunchArgs() {
   return gpuChromeArgs(angle);
 }
 
-export async function openPage({ root, pageDir, width, height, fps, profileId, readyTimeoutMs = 120000, shimThree = false }) {
+export async function openPage({ root, pageDir, width, height, fps, profileId, readyTimeoutMs = 120000, shimThree = false, query = '' }) {
   let chromium;
   try { ({ chromium } = await import('playwright-core')); } catch {
     throw new QaError('env.playwright-missing', '缺少 playwright-core', { hint: '在仓库根运行 npm ci；从 npm 装的重装 beiming-engine-server，不要加 --omit=optional', exitCode: EXIT.ENV });
@@ -125,7 +125,7 @@ export async function openPage({ root, pageDir, width, height, fps, profileId, r
     page.on('console', m => {
       if (m.type() === 'error') consoleErrors.push(m.text().slice(0, 300));
       const hint = pageHint(m.type(), m.text());
-      if (hint) console.error(`[提醒] ${hint}`);   // film check 按这个开头收（tools/film/lib/early-checks.mjs）
+      if (hint && !query) console.error(`[提醒] ${hint}`);   // film check 按这个开头收（tools/film/lib/early-checks.mjs）；带参数另开的是同一部片，说过的不再说
     });
     await page.route('**/*', route => {
       const u = route.request().url();
@@ -135,7 +135,8 @@ export async function openPage({ root, pageDir, width, height, fps, profileId, r
     });
     await page.addInitScript(PROBE, { fps, width, height, profile: profileId });
     await page.addInitScript(COLOR_WATCH);
-    const url = `${origin}/${relDir ? relDir.split(path.sep).map(encodeURIComponent).join('/') + '/' : ''}index.html`;
+    await page.addInitScript(NAN_WATCH);
+    const url = `${origin}/${relDir ? relDir.split(path.sep).map(encodeURIComponent).join('/') + '/' : ''}index.html${query ? `?${query}` : ''}`;
     await page.goto(url, { timeout: readyTimeoutMs }).catch(e => { throw new QaError('page.load', `页面打不开：${e.message.split('\n')[0]}`, { exitCode: EXIT.RUNTIME }); });
     const t0 = Date.now();
     for (;;) {

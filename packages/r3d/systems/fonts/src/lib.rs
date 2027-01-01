@@ -136,7 +136,7 @@ pub fn missing(text: &str) {
     static SAID: std::sync::Mutex<Vec<char>> = std::sync::Mutex::new(Vec::new());
     let Ok(mut said) = SAID.lock() else { return };
     for c in text.chars() {
-        if c.is_whitespace() || c.is_control() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{fe00}'..='\u{fe0f}') || said.contains(&c) {
+        if c.is_whitespace() || c.is_control() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}') || said.contains(&c) {
             continue;
         }
         said.push(c);
@@ -330,6 +330,9 @@ mod tests {
         let mut cx = super::context(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../core/fonts"));
         shape(&mut cx, "Quick fox, é ñ");
         assert!(SEEN.lock().unwrap().is_empty(), "{:?}", SEEN.lock().unwrap());
+        // a base the face has, with a variation selector it doesn't: only the selector is told
+        shape(&mut cx, "A\u{fe0f}");
+        assert_eq!(std::mem::take(&mut *SEEN.lock().unwrap()), ["\u{fe0f}"]);
         shape(&mut cx, "a\u{e123}b");
         assert_eq!(SEEN.lock().unwrap().as_slice(), ["\u{e123}"]);
     }

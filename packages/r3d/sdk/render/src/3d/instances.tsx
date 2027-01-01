@@ -14,7 +14,7 @@ export interface Instance {
   /** its scale: one number, or x, y and z */
   scale?: number | Vec3;
   /** this copy's colour, multiplied with the material's (as three's instanceColor): "#rrggbb", or linear [r, g, b].
-   * When any copy has one, a copy without is white */
+   * When any copy has one, a copy without is white. The mesh form's: a glTF's copies (`src`) keep the file's colours */
   color?: string | Vec3;
 }
 
@@ -24,7 +24,8 @@ export interface InstancesProps {
   src?: string;
   /** where each copy stands, this frame: a list that changes moves the copies with it (each distinct list is kept, so a
    * set of thousands moving every frame costs a list a frame; moving the whole set by the Instances' own props costs
-   * nothing). How many copies is the first frame's: a frame with another count holds the list before it */
+   * nothing). A frame with another count sets the copies up again, so a count that changes every frame costs that
+   * every frame: scale the ones not wanted yet to 0 instead */
   at: Instance[];
   /** the entity's name, for picking, the inspector and world.* */
   name?: string;
@@ -80,7 +81,8 @@ export function packInstances(owner: string, at: Instance[]): number[] {
     checkVec(owner, `at[${i}].rotation`, rotation);
     const s: Vec3 = typeof scale === "number" ? [scale, scale, scale] : scale;
     checkVec(owner, `at[${i}].scale`, s);
-    if (!s.every((v) => v > 0)) throw new RangeError(`${owner}: at[${i}].scale must be positive, got ${JSON.stringify(scale)}`);
+    // 0: that copy isn't drawn on that frame
+    if (!s.every((v) => v >= 0)) throw new RangeError(`${owner}: at[${i}].scale must be 0 or positive, got ${JSON.stringify(scale)}`);
     const o = i * stride;
     for (let k = 0; k < 3; k++) {
       out[o + k] = r5(position[k]);

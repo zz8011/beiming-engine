@@ -60,20 +60,20 @@ pub fn sync_motion_blur(frame: Res<FrameRows>, mut commands: Commands, cams: Que
         if !has_blur(&v) {
             continue;
         }
-        if !bevy_blur(&v) {
-            match (blur_of(&v).map(|b| shutter_of(&b)), shutter) {
-                (Some(want), Some(s)) if *s == want => {}
-                (Some(want), _) => {
-                    commands.entity(e).insert(want);
-                }
-                (None, Some(_)) => {
-                    commands.entity(e).remove::<Shutter>();
-                }
-                (None, None) => {}
+        // the frame's kind on, the other off (a film may change from one to the other)
+        let (bevy, want) = (bevy_blur(&v), blur_of(&v));
+        let (as_bevy, as_shutter) = if bevy { (want, None) } else { (None, want.map(|b| shutter_of(&b))) };
+        match (as_shutter, shutter) {
+            (Some(want), Some(s)) if *s == want => {}
+            (Some(want), _) => {
+                commands.entity(e).insert(want);
             }
-            continue;
+            (None, Some(_)) => {
+                commands.entity(e).remove::<Shutter>();
+            }
+            (None, None) => {}
         }
-        match (blur_of(&v), mb) {
+        match (as_bevy, mb) {
             (Some(want), Some(m)) if m.shutter_angle == want.shutter_angle && m.samples == want.samples => {}
             (Some(want), _) => {
                 commands.entity(e).insert(want);

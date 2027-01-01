@@ -274,6 +274,10 @@ pub fn toon_models(world: &mut World) {
                     texs.push(t.clone());
                 }
             }
+            // a texture with another sampler is another one on the GPU, which a material is bound to only when it's made again
+            if let Some(m) = world.resource_mut::<Assets<StandardMaterial>>().get_mut(&h) {
+                m.into_inner();
+            }
         }
         for t in texs {
             beiming_r3d_sys_sampler::PendingSamplers::give(world, t, s.clone(), format!("model {src}"));

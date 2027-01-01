@@ -49,7 +49,9 @@ with `.lookingAt(point)`.
   touches and softens with distance, like a real one. Bevy dithers the penumbra in a fixed pattern (the same on every
   render, but visible at 1:1); a larger `<Shadows mapSize>` and a smaller size reduce it, and `<Shadows bias={0.2}
   distance={30} />` keeps a big soft sun from speckling the floor it falls on (`sdk/r3d/bench/bevy/studio` is a
-  high-key product shot lit so).
+  high-key product shot lit so). Only what's wide casts a soft edge (a wall, a column, a whole window frame): the sun
+  looks for what's in its way at 8 points across its size, so a twig, a leaf or a thin glazing bar, missed by most of
+  them, keeps a hard edge, and a larger size misses more. For a soft edge there, cut fine teeth along the caster's edge.
 - Light from a place: `<Environment src={staticFile("sky.hdr")} intensity rotation background />` lights the scene
   from an equirectangular panorama (Poly Haven's CC0 HDRIs, the 1k or 2k `.hdr`; `.exr`, `.png` and `.jpg` work too):
   soft light from every side, and the panorama reflected in every glossy and metal surface, which is what makes metal
