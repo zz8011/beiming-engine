@@ -12,6 +12,7 @@ import path from 'node:path';
 import test from 'node:test';
 import vm from 'node:vm';
 import { fsRetryRm } from '../../../core/foundation/atomic-fs.mjs';
+import { readProcStat } from '../../../core/foundation/proc.mjs';
 import { gateInspectWebgpuScene, parseUrl, shouldUseNoSandbox, stopTree } from '../webgpu-gate.mjs';
 
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
@@ -249,6 +250,60 @@ test('P1-2: CDP WebSocket disconnect during poll gap aborts fast without deadloc
   }
 });
 
+async function assertOrphanReaped(gcPid, pgid, {
+  platform = process.platform,
+  killFn = (pid, sig) => process.kill(pid, sig),
+  readStatFn = readProcStat,
+  maxWaitMs = 500,
+  pollIntervalMs = 10,
+  nowFn = Date.now,
+  // watchdog: 仅用于在 Linux 下确证目标已呈 Z/X 僵尸态后等待 PID 1 / subreaper 完成异步 waitpid 回收，非断言尺子
+  sleepFn = ms => new Promise(r => setTimeout(r, ms)),
+} = {}) {
+  const isProbeAlive = id => {
+    try {
+      killFn(id, 0);
+      return true;
+    } catch (err) {
+      if (err?.code === 'ESRCH') return false;
+      throw err;
+    }
+  };
+  const verifyZombieOrReaped = () => {
+    const stat = readStatFn(gcPid);
+    if (!stat) {
+      if (!isProbeAlive(gcPid)) return 'reaped';
+      assert.fail(`orphan grandchild PID ${gcPid} still alive after stopTree (unreadable /proc/${gcPid}/stat)`);
+    }
+    if (stat.state !== 'Z' && stat.state !== 'X') {
+      assert.fail(`orphan grandchild PID ${gcPid} still alive in state ${stat.state} after stopTree`);
+    }
+    return 'zombie';
+  };
+
+  if (platform === 'linux' && isProbeAlive(gcPid)) {
+    if (verifyZombieOrReaped() === 'zombie') {
+      // watchdog: 有界窗口（<=500ms）等待 PID 1 / subreaper 异步回收已确认呈 Z/X 僵尸态的进程与进程组
+      const reapDeadline = nowFn() + maxWaitMs;
+      while (nowFn() < reapDeadline && (isProbeAlive(gcPid) || isProbeAlive(-pgid))) {
+        if (isProbeAlive(gcPid)) verifyZombieOrReaped();
+        await sleepFn(pollIntervalMs);
+      }
+    }
+  }
+
+  assert.throws(
+    () => killFn(gcPid, 0),
+    err => err?.code === 'ESRCH',
+    `orphan grandchild PID ${gcPid} still alive after stopTree`,
+  );
+  assert.throws(
+    () => killFn(-pgid, 0),
+    err => err?.code === 'ESRCH',
+    `process group -${pgid} still alive after stopTree`,
+  );
+}
+
 test('P1-3: POSIX stopTree reaps orphan grandchildren in -pgid even after leader early exit and SIGTERM ignore', async () => {
   if (process.platform === 'win32') {
     assert.equal(await stopTree({ pid: null }, { done: true }), true);
@@ -301,16 +356,7 @@ test('P1-3: POSIX stopTree reaps orphan grandchildren in -pgid even after leader
 
       const reaped = await stopTree(leader, exited);
       assert.equal(reaped, true, 'stopTree did not confirm process group reap');
-      assert.throws(
-        () => process.kill(gcPid, 0),
-        err => err?.code === 'ESRCH',
-        `orphan grandchild PID ${gcPid} still alive after stopTree`,
-      );
-      assert.throws(
-        () => process.kill(-leader.pid, 0),
-        err => err?.code === 'ESRCH',
-        `process group -${leader.pid} still alive after stopTree`,
-      );
+      await assertOrphanReaped(gcPid, leader.pid);
     } finally {
       if (gcPid) {
         try { process.kill(gcPid, 'SIGKILL'); } catch { /* already reaped */ }
@@ -323,6 +369,91 @@ test('P1-3: POSIX stopTree reaps orphan grandchildren in -pgid even after leader
 
   await runOrphanCase(false);
   await runOrphanCase(true);
+});
+
+test('P1-3e: assertOrphanReaped fails immediately on live survivors or unreadable /proc stat and waits boundedly only for Z/X zombies', async () => {
+  // 1. Live non-zombie state (e.g. 'S') must fail immediately without waiting.
+  let sleeps = 0;
+  await assert.rejects(
+    () => assertOrphanReaped(51001, 51000, {
+      platform: 'linux',
+      killFn() {},
+      readStatFn() { return { state: 'S', pgrp: 51000 }; },
+      sleepFn: async () => { sleeps++; },
+    }),
+    /still alive in state S after stopTree/,
+  );
+  assert.equal(sleeps, 0, 'live survivor must fail immediately without polling sleep');
+
+  // 2. Unreadable /proc/<pid>/stat while kill(pid, 0) still succeeds must fail closed immediately.
+  sleeps = 0;
+  await assert.rejects(
+    () => assertOrphanReaped(51002, 51000, {
+      platform: 'linux',
+      killFn() {},
+      readStatFn() { return null; },
+      sleepFn: async () => { sleeps++; },
+    }),
+    /unreadable \/proc\/51002\/stat/,
+  );
+  assert.equal(sleeps, 0, 'unreadable stat with live kill probe must fail immediately');
+
+  // 3. Reaped between kill(0) and readProcStat (stat=null, subsequent kill(0)=>ESRCH) passes cleanly.
+  let probe51003 = 0;
+  sleeps = 0;
+  await assertOrphanReaped(51003, 51000, {
+    platform: 'linux',
+    killFn(id) {
+      if (id === 51003) {
+        probe51003++;
+        if (probe51003 === 1) return;
+      }
+      throw Object.assign(new Error('ESRCH'), { code: 'ESRCH' });
+    },
+    readStatFn() { return null; },
+    sleepFn: async () => { sleeps++; },
+  });
+  assert.equal(sleeps, 0);
+
+  // 4. Confirmed Z/X zombie waits within bounded window until both gcPid and -pgid return ESRCH.
+  let now = 1000;
+  let step = 0;
+  await assertOrphanReaped(51004, 51000, {
+    platform: 'linux',
+    maxWaitMs: 500,
+    nowFn: () => now,
+    sleepFn: async ms => { now += ms; step++; },
+    killFn(id) {
+      if (step < 3 && (id === 51004 || id === -51000)) return;
+      throw Object.assign(new Error('ESRCH'), { code: 'ESRCH' });
+    },
+    readStatFn() { return { state: step === 0 ? 'Z' : 'X', pgrp: 51000 }; },
+  });
+  assert.equal(step, 3);
+
+  // 5. Unreaped zombie exceeding bounded window must still fail closed.
+  let stalledNow = 1000;
+  await assert.rejects(
+    () => assertOrphanReaped(51005, 51000, {
+      platform: 'linux',
+      maxWaitMs: 50,
+      pollIntervalMs: 10,
+      nowFn: () => stalledNow,
+      sleepFn: async ms => { stalledNow += ms; },
+      killFn() {},
+      readStatFn() { return { state: 'Z', pgrp: 51000 }; },
+    }),
+    /orphan grandchild PID 51005 still alive after stopTree/,
+  );
+
+  // 6. Non-ESRCH errors (e.g. EPERM) fail closed immediately.
+  await assert.rejects(
+    () => assertOrphanReaped(51006, 51000, {
+      platform: 'linux',
+      killFn() { throw Object.assign(new Error('EPERM'), { code: 'EPERM' }); },
+    }),
+    err => err?.code === 'EPERM',
+  );
 });
 
 test('P1-3b: POSIX stopTree treats unreaped zombie-only -pgid as reaped after SIGKILL and fails closed on live survivors', async () => {
