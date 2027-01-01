@@ -1,1 +1,0 @@
-- 修复 `beiming/observe/compare-align.test.mjs` 中 `align.stretch` 防死循环单测使用 `spawnSync(..., { timeout: 1500 })` 将 Windows 冷启动及 ESM 导入耗时混入业务同步执行看门狗导致的偶发 `ETIMEDOUT` 假红：改用 `worker_threads.Worker` 就绪握手隔离（`READY` 信号后才启动 1500ms 单次同步调用看门狗并在超时时 `worker.terminate()` 终止隔离线程），对作品画面与运行时行为无影响。

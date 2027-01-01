@@ -54,6 +54,7 @@
 - 修复 `packages/beiming-3d-gate/test/webgpu-gate.test.mjs` 中 `P1-3` 在 Linux 高并发 CI 下因 `stopTree` 对仅剩 `Z`/`X` 僵尸态的 `-pgid` 立即返回 `reaped = true`、PID 1 尚未完成异步 `waitpid` 回收导致 `kill(gcPid, 0)` 暂返回 `0` 而非 `ESRCH` 的竞态假红：在 Linux 下若未立即返回 `ESRCH`，即刻读取 `/proc/<pid>/stat` 校验状态，非 `Z`/`X` 或不可读时立即失败（不弱化真存活检测），仅确证已为 `Z`/`X` 僵尸时在 `<=500ms` 有界窗口内等待 PID 1 回收直至 `gcPid` 与 `-pgid` 均返回 `ESRCH`，对作品画面无影响。 (#439)
 - 镜头时钟静态证明器升级为标准 `acorn` AST（`engine/production/shot-clock-audit.mjs`），拆除手写词法器与黑名单补丁，改为正向 `film.*` 安全白名单、全作用域污点传播（含属性/数组/集合写、逆序声明、形参默认值与 class 静态 getter）及调用图可达性判定，并将证明器彻底抽离浏览器模块图 `engine/production/timeline.js`。 (#433)
 - `clockOriginFrame` 校验升级为非负安全整数（`Number.isSafeInteger(v) && v >= 0`），覆盖 `film-core.js`、`timeline.js` 与 `incremental.js`；补齐 E1 基准 `corePassAll` 独立降级回归负测。 (#433)
+- 修复 `beiming/observe/compare-align.test.mjs` 中 `align.stretch` 防死循环单测使用 `spawnSync(..., { timeout: 1500 })` 将 Windows 冷启动及 ESM 导入耗时混入业务同步执行看门狗导致的偶发 `ETIMEDOUT` 假红：改用 `worker_threads.Worker` 就绪握手隔离（`READY` 信号后才启动 1500ms 单次同步调用看门狗并在超时时 `worker.terminate()` 终止隔离线程），对作品画面与运行时行为无影响。 (#441)
 
 ## [2.5.0] - 2026-12-29
 
