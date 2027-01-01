@@ -1389,6 +1389,9 @@ test('负测 31（必红）：缺 acorn 严格 fail-closed，URLSearchParams/add
     const auditCopy = path.join(tmp, 'shot-clock-audit.mjs');
     fs.copyFileSync(path.join(REPO, 'engine', 'production', 'shot-clock-audit.mjs'), auditCopy);
     const auditUrl = pathToFileURL(auditCopy).href;
+    const probeEnv = { ...process.env };
+    delete probeEnv.NODE_TEST_CONTEXT;
+    delete probeEnv.NODE_TEST_IPC;
     const probe = spawnSync(process.execPath, [
       '--input-type=module',
       '-e',
@@ -1396,7 +1399,7 @@ test('负测 31（必红）：缺 acorn 严格 fail-closed，URLSearchParams/add
        const a = auditShotSourceClock('function update(progress) { return progress; }');
        const p = proveShotLocalClock('const timing = pageTiming(film);');
        console.log(JSON.stringify({ a, p }));`,
-    ], { cwd: tmp, encoding: 'utf8', timeout: 15000 });
+    ], { cwd: tmp, env: probeEnv, encoding: 'utf8', timeout: 15000 });
     assert.equal(probe.status, 0, `无 node_modules 目录加载 shot-clock-audit.mjs 必须退出 0，收到: ${probe.stderr}`);
     const out = JSON.parse(probe.stdout.trim());
     assert.equal(out.a.usesGlobalTime, true, '缺 acorn 时 auditShotSourceClock 必须 fail-closed');
@@ -2092,7 +2095,7 @@ test('负测 34（必红）：动态不动点长链收敛与超限 fail-closed�
 });
 
 // 负测 35（必红）：页面入口形参的任何绑定形态都可能接住渲染器传入的全局时间；导入模块受污的绑定经任何导出形态都带污点
-test('负测 35（必红）：入口形参默认值 / rest / 解构 / arguments / 改名与解构、动态键调用 update 不得绕过证明；导入模块解构、别名、重赋值、default、重导出与动态 import 的时序污点一律 fail-closed', (t) => {
+test('负测 35（必红）：入口形参默认值 / rest / 解构 / arguments / 改名与解构、动态键调用 update 不得绕过证明；导入模块解构、别名、重赋值、default、重导出与动态 import 的时序污点一律 fail-closed', t => {
   const rippled = retimeShot(proofFilm(), 'S1', { out: 60 }, { mode: 'ripple' }).film;
   const ctxOf = source => ({ shotSources: { S2: source } });
   const assertGlobal = (name, source) => {
@@ -2230,7 +2233,7 @@ test('负测 35（必红）：入口形参默认值 / rest / 解构 / arguments 
 });
 
 // 负测 36（必红）：跨模块无头禁用守卫篡改（__RENDER / bench）与导入图 fail-closed 约束
-test('负测 36（必红）：跨模块篡改 __RENDER 或 bench 守卫、非法导入图（传递导入 / 副作用导入 / 协议与绝对导入 / 重导出 / 缺失模块源码）一律拒证判 global', (t) => {
+test('负测 36（必红）：跨模块篡改 __RENDER 或 bench 守卫、非法导入图（传递导入 / 副作用导入 / 协议与绝对导入 / 重导出 / 缺失模块源码）一律拒证判 global', t => {
   const rippled = retimeShot(proofFilm(), 'S1', { out: 60 }, { mode: 'ripple' }).film;
   const assertRejected = (name, source) => {
     const proof = proveShotLocalClock(source);
@@ -2357,7 +2360,7 @@ test('负测 36（必红）：跨模块篡改 __RENDER 或 bench 守卫、非法
 });
 
 // 负测 37（必红）：嵌套闭包挂载、window.render 绑定、import 内 update/pageTiming 调用与跨模块 TIMELINE/DOM/动态代码/入口传污
-test('负测 37（必红）：嵌套闭包挂载、window.render 绑定、import 内 update/pageTiming 调用及跨模块 TIMELINE/DOM 劫持/别名 Function 与 Proxy/入口向本地 import 传污一律拒证判 global', (t) => {
+test('负测 37（必红）：嵌套闭包挂载、window.render 绑定、import 内 update/pageTiming 调用及跨模块 TIMELINE/DOM 劫持/别名 Function 与 Proxy/入口向本地 import 传污一律拒证判 global', t => {
   const rippled = retimeShot(proofFilm(), 'S1', { out: 60 }, { mode: 'ripple' }).film;
   const assertRejected = (name, source) => {
     const proof = proveShotLocalClock(source);
@@ -2496,7 +2499,7 @@ test('负测 37（必红）：嵌套闭包挂载、window.render 绑定、import
 });
 
 // 负测 38（必红）：完整本地导入源码覆盖 + 全局对象逃逸撤销守卫豁免（正向白名单，不再追别名怎么流）
-test('负测 38（必红）：本地导入缺一份 / 传 1 冒 2 / 路径冒用 / 传递导入缺失，以及全局对象经 helper 实参、容器、返回值、call/apply/bind、计算键、this、取窗 getter 逃逸，一律拒证判 global', async (t) => {
+test('负测 38（必红）：本地导入缺一份 / 传 1 冒 2 / 路径冒用 / 传递导入缺失，以及全局对象经 helper 实参、容器、返回值、call/apply/bind、计算键、this、取窗 getter 逃逸，一律拒证判 global', async t => {
   const rippled = retimeShot(proofFilm(), 'S1', { out: 60 }, { mode: 'ripple' }).film;
   const assertRejected = (name, source) => {
     const proof = proveShotLocalClock(source);
@@ -2593,8 +2596,6 @@ test('负测 38（必红）：本地导入缺一份 / 传 1 冒 2 / 路径冒用
   // 3) 经真实生产采集器 collectShotSources() 的端到端链路：闭包采集、缺文件、越界都 fail-closed
   let closureCases;
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-shot-closure-'));
-  const filmDir = path.join(tmp, 'film');
-  fs.mkdirSync(filmDir, { recursive: true });
   try {
     const base = proofFilm();
     const film = { ...base, shots: [base.shots[0], { ...base.shots[1], module: 'main.js' }] };
@@ -2616,13 +2617,13 @@ test('负测 38（必红）：本地导入缺一份 / 传 1 冒 2 / 路径冒用
     ].join('\n');
     const write = files => {
       for (const [rel, code] of Object.entries(files)) {
-        const p = path.resolve(filmDir, rel);
+        const p = path.resolve(tmp, rel);
         fs.mkdirSync(path.dirname(p), { recursive: true });
         fs.writeFileSync(p, code);
       }
     };
     const run = () => {
-      const sources = collectShotSources({ film: { dir: filmDir, pageDir: filmDir, raw: film } });
+      const sources = collectShotSources({ film: { dir: tmp, pageDir: tmp, raw: film } });
       const ctx = { shotSources: sources };
       return { sources, deps: resolveShotDependencies(film, 'S2', ctx), plan: planIncrementalInvalidation(film, rippledPage, ctx, ctx) };
     };
@@ -2653,6 +2654,7 @@ test('负测 38（必红）：本地导入缺一份 / 传 1 冒 2 / 路径冒用
     assert.equal(control.deps.clockProof, 'shot-clock');
     assert.deepEqual(control.plan.reusedShots, ['S2']);
   } finally {
+    await fsRetryRm(path.resolve(tmp, '..', 'outside.js'), { force: true });
     await fsRetryRm(tmp, { recursive: true, force: true });
   }
 
@@ -2662,7 +2664,7 @@ test('负测 38（必红）：本地导入缺一份 / 传 1 冒 2 / 路径冒用
 
 // 负测 39（必红）：全局对象正向白名单（Strict Positive Global Allowlist）、与接收者无关的 __RENDER 写禁令、
 // 未知对象的动态键写 / 反射改写、与生产静态服务器同源的导入 URL 规范化——全部经真实采集器链路，一律判 global、ripple 后不复用
-test('负测 39（必红）：计算属性取窗、敏感根方法调用返回全局、任意接收者写 __RENDER、未知对象动态键写与反射改写、编码 / 查询串 / 畸形本地导入，一律撤销守卫豁免或拒证判 global；白名单内的正当用法仍判 local', async (t) => {
+test('负测 39（必红）：计算属性取窗、敏感根方法调用返回全局、任意接收者写 __RENDER、未知对象动态键写与反射改写、编码 / 查询串 / 畸形本地导入，一律撤销守卫豁免或拒证判 global；白名单内的正当用法仍判 local', async t => {
   const base = proofFilm();
   const film = { ...base, shots: [base.shots[0], { ...base.shots[1], module: 'main.js' }] };
   const rippledBase = retimeShot(base, 'S1', { out: 60 }, { mode: 'ripple' }).film;
@@ -2973,7 +2975,7 @@ const proveAll = (t, title, pages) => {
   t.diagnostic(`整树读禁令正对照 ${title}：${pages.length}/${pages.length} 证明成立`);
 };
 
-test('时间入口里的 arguments 一律拒证（嵌套箭头继承、解构、Array.from、转手都算），嵌套非箭头函数自带的 arguments 不受影响', (t) => {
+test('时间入口里的 arguments 一律拒证（嵌套箭头继承、解构、Array.from、转手都算），嵌套非箭头函数自带的 arguments 不受影响', t => {
   rejectAll(t, 'arguments', [
     ['arguments[0] 直接传给 update', proofPage('activeAct.update(progress, clockT, arguments[0])')],
     ['嵌套箭头里读 arguments', proofPage('activeAct.update(progress, clockT, [1].map(() => arguments[0])[0])')],
@@ -2988,7 +2990,7 @@ test('时间入口里的 arguments 一律拒证（嵌套箭头继承、解构、
   ]);
 });
 
-test('顶层 DOM / Canvas 副作用、控制流条件与 exotic callee 调用的辅助函数读 film：整树拒证，ripple 后不得复用', (t) => {
+test('顶层 DOM / Canvas 副作用、控制流条件与 exotic callee 调用的辅助函数读 film：整树拒证，ripple 后不得复用', t => {
   const readBack = key => `const total = Number(document.querySelector('#label').${key});\n  const progress = clamp(localFrame / Math.max(1, total), 0, 1);`;
   const modeProgress = 'const progress = clamp(localFrame / Math.max(1, 24), 0, 1) + mode;';
   const boxProgress = 'const progress = clamp(localFrame / Math.max(1, box.v), 0, 1);';
@@ -3021,7 +3023,7 @@ test('顶层 DOM / Canvas 副作用、控制流条件与 exotic callee 调用的
   ]);
 });
 
-test('对抗语法全部拒证：标签模板、可选链、私有字段、static 块、计算属性名、类字段、默认参数、generator / async、Object.values / JSON.stringify、展开、解构、动态键、非输入事件与微任务回调', (t) => {
+test('对抗语法全部拒证：标签模板、可选链、私有字段、static 块、计算属性名、类字段、默认参数、generator / async、Object.values / JSON.stringify、展开、解构、动态键、非输入事件与微任务回调', t => {
   const boxProgress = 'const progress = clamp(localFrame / Math.max(1, box.v), 0, 1);';
   rejectAll(t, '对抗语法', [
     ['标签模板', clockPage({ top: 'const box = {}; function tag(s, v) { box.v = v[0]; }', call: 'tag`x${film.output.frameCount}`;\n  activeAct.update(progress, clockT)', progress: boxProgress })],
@@ -3048,7 +3050,7 @@ test('对抗语法全部拒证：标签模板、可选链、私有字段、stati
   ]);
 });
 
-test('整树读禁令的放行面：无头守卫分支、只由真实输入触发的内联监听、DUR 导出与极小纯汇白名单照常证明，越出这几处就读回拒证', (t) => {
+test('整树读禁令的放行面：无头守卫分支、只由真实输入触发的内联监听、DUR 导出与极小纯汇白名单照常证明，越出这几处就读回拒证', t => {
   const engineImport = "import { pageTiming } from '../../engine/production/timeline.js';";
   const sinkPage = (top, call = 'activeAct.update(progress, clockT)', progress = 'const progress = clamp(localFrame / Math.max(1, 24), 0, 1);') => withEntry(
     e => e.replace(engineImport, `${engineImport}\nimport { createDeckModel, createDeck } from '../../engine/stage/deck.js';\nimport { createDeckUI } from '../../engine/stage/deck-ui.js';`).replace('const timing = pageTiming(film);', `const timing = pageTiming(film);\n${top}`),
@@ -3074,7 +3076,7 @@ test('整树读禁令的放行面：无头守卫分支、只由真实输入触�
   ]);
 });
 
-test('跨模块口径与采集器同源：子目录入口导入 ../engine/helper.js 这类落在作品目录内的模块照样进跨模块审计；engine/ 之后回跳、显式与编码越界都不是可信引擎', (t) => {
+test('跨模块口径与采集器同源：子目录入口导入 ../engine/helper.js 这类落在作品目录内的模块照样进跨模块审计；engine/ 之后回跳、显式与编码越界都不是可信引擎', t => {
   assert.equal(classifyImportSpec('../../engine/stage/deck.js'), 'engine');
   assert.equal(classifyImportSpec('../engine/sub/deck.js'), 'engine');
   assert.equal(classifyImportSpec('../engine/../secret.js'), 'local');
@@ -3109,7 +3111,7 @@ test('跨模块口径与采集器同源：子目录入口导入 ../engine/helper
   t.diagnostic('跨模块同源口径与导入越界：拒证 5 条、放行对照 1 条');
 });
 
-test('字符串动态代码执行通道拒证：字符串 / 模板 / 追不到的定时器回调、script 元素、on* 事件属性；函数字面量与具名回调、canvas 与普通属性照常放行', (t) => {
+test('字符串动态代码执行通道拒证：字符串 / 模板 / 追不到的定时器回调、script 元素、on* 事件属性；函数字面量与具名回调、canvas 与普通属性照常放行', t => {
   rejectAll(t, '动态代码执行通道', [
     ['字符串 setTimeout', clockPage({ top: 'setTimeout("1", 0);' })],
     ['模板字符串 setInterval', clockPage({ top: 'setInterval(`1`, 10);' })],
@@ -3138,7 +3140,7 @@ test('编码过的非 JS 资源路径也要源码：原样不带编码的静态�
   assert.equal(proveShotLocalClock(plain).proven, true, JSON.stringify(proveShotLocalClock(plain).reasons));
 });
 
-test('极小纯汇白名单与整树带污绑定终检：未列举引擎导出（aimCamera / setFog / setFilmFps）及返回值消费（隐式控制流 / DOM / Canvas / 回调）一律拒证且 ripple 后零复用', (t) => {
+test('极小纯汇白名单与整树带污绑定终检：未列举引擎导出（aimCamera / setFog / setFilmFps）及返回值消费（隐式控制流 / DOM / Canvas / 回调）一律拒证且 ripple 后零复用', t => {
   const engineImport = "import { pageTiming } from '../../engine/production/timeline.js';";
   const withEng = (impLine, top, call = 'activeAct.update(progress, clockT)', progress = 'const progress = clamp(localFrame / Math.max(1, 24), 0, 1);') => withEntry(
     e => e.replace(engineImport, `${engineImport}\n${impLine}`).replace('const timing = pageTiming(film);', `const timing = pageTiming(film);\n${top}`),
@@ -3244,7 +3246,7 @@ test('极小纯汇白名单与整树带污绑定终检：未列举引擎导出�
   ]);
 });
 
-test('成员链动态计算属性键不入汇：逗号副作用、IIFE 与变量索引一律交由整树终检拒证，静态字面量下标仍放行', (t) => {
+test('成员链动态计算属性键不入汇：逗号副作用、IIFE 与变量索引一律交由整树终检拒证，静态字面量下标仍放行', t => {
   const engineImport = "import { pageTiming } from '../../engine/production/timeline.js';";
   const withEng = (impLine, top, progress = 'const progress = clamp(localFrame / Math.max(1, 24), 0, 1) + mode;') => withEntry(
     e => e.replace(engineImport, `${engineImport}\n${impLine}`).replace('const timing = pageTiming(film);', `const timing = pageTiming(film);\n${top}`),
@@ -3281,7 +3283,7 @@ test('成员链动态计算属性键不入汇：逗号副作用、IIFE 与变量
   ]);
 });
 
-test('嵌套解构 curRhs 下钻、AssignmentPattern 与全局对象形参/实参别名全部追踪或拒证，不影响普通局部解构', (t) => {
+test('嵌套解构 curRhs 下钻、AssignmentPattern 与全局对象形参/实参别名全部追踪或拒证，不影响普通局部解构', t => {
   const durExport = 'Object.assign(window, { DUR: film.output.frameCount / timing.fps });';
   rejectAll(t, '嵌套解构与全局对象形参/实参别名', [
     ['嵌套对象解构 { w: { DUR: d } } = { w: window }', clockPage({
