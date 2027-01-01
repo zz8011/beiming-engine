@@ -16,7 +16,7 @@ import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { openFilm, renderFrame, finalFaultCheck, guardFilmOp, ROOT } from '../page.mjs';
 import { RenderError } from './errors.mjs';
-import { FFMPEG, probe, streamSignature, must } from './ffmpeg.mjs';
+import { FFMPEG, probe, streamSignature, must, attachFfmpegStderr } from './ffmpeg.mjs';
 import { sha256, sha256File } from './record.mjs';
 import { captureGpuFrame, createAdaptiveShutterStats, exposureTimes, rawYuvInputArgs, shotLock } from './yuv.mjs';
 import { telemetrySize, telemetryOutputArgs, createVisualCollector } from './visual-telemetry.mjs';
@@ -166,11 +166,15 @@ export function planChunks(a, b, { chunk = 'auto', fps = 24 } = {}) {
 const describeExit = r => (r.error ? `无法运行：${r.error.message}` : r.sig ? `被信号 ${r.sig} 终止` : `退出码 ${r.code}`);
 
 // 把一帧写进 FFmpeg 的 stdin；管道满了就等 drain，同时盯着 FFmpeg 退出和中止信号，绝不无限等待
-async function feed(ff, buf, exited, signal, where) {
+async function feed(ff, buf, exited, signal, where, ffStderr) {
   if (signal.aborted) throw signal.reason;
-  const gone = async () => new RenderError('failure.ffmpeg-exited', `FFmpeg 在${where}中途退出（${describeExit(await raceTimeout(exited, 5000, { code: '未知' }))}）`, {
-    hint: 'FFmpeg 自己的报错见上面；常见原因：磁盘满、编码参数不被这个 FFmpeg 支持',
-  });
+  const gone = async () => {
+    const r = await raceTimeout(exited, 5000, { code: '未知' });
+    const detail = ffStderr?.reportFailure();
+    return new RenderError('failure.ffmpeg-exited', `FFmpeg 在${where}中途退出（${describeExit(r)}）${detail ? `：${detail}` : ''}`, {
+      hint: 'FFmpeg 自己的报错见上面；常见原因：磁盘满、编码参数不被这个 FFmpeg 支持',
+    });
+  };
   if (ff.exitCode !== null || ff.signalCode !== null || ff.stdin.destroyed || !ff.stdin.writable) throw await gone();
   if (ff.stdin.write(buf)) return;
   if (signal.aborted) throw signal.reason;
@@ -303,13 +307,14 @@ export async function renderRange(o) {
     }
     const tempGray = qa && gray(i) + '.partial';
     if (qa) args.push(...telemetryOutputArgs(qa, tempGray));
-    let ws = null, wsError = null, ff = null, exited = null;
+    let ws = null, wsError = null, ff = null, ffStderr = null, exited = null;
     const stop = () => {
+      try { if (ff?.pid) ff.kill('SIGKILL'); } catch { /* 进程已退 */ }
       try { ff?.stdin?.destroy(); } catch { /* 通道已关 */ }
-      try { ff?.kill('SIGKILL'); } catch { /* 进程已退 */ }
     };
     const spawnFf = () => {
-      ff = spawn(FFMPEG(), args, { cwd: workDir, stdio: [spoolInput ? 'ignore' : 'pipe', 'ignore', 'inherit'], windowsHide: true });
+      ff = spawn(FFMPEG(), args, { cwd: workDir, stdio: [spoolInput ? 'ignore' : 'pipe', 'ignore', 'pipe'], windowsHide: true });
+      ffStderr = attachFfmpegStderr(ff, { log: openOptions?.log, signal });
       live.add(ff);
       exited = waitProcessExit(ff, { closeGraceMs });
       if (!spoolInput) ff.stdin.on('error', () => {});   // FFmpeg 中途退出时的 EPIPE：由 exited 报告
@@ -336,6 +341,8 @@ export async function renderRange(o) {
       if (ff) {
         if (ff.exitCode === null && ff.signalCode === null) stop();
         await raceTimeout(exited, 10000);
+        try { ff.stdin?.destroy(); } catch { /* 通道已关 */ }
+        try { ff.stderr?.destroy(); } catch { /* 通道已关 */ }
         live.delete(ff);
       }
       for (const p of [...partial, ...(qa ? [tempGray] : []), ...(spoolFile ? [spoolFile] : [])]) { try { fs.rmSync(p, { force: true, maxRetries: 5, retryDelay: 50 }); } catch { /* 尽力清理半成品 */ } }
@@ -360,7 +367,10 @@ export async function renderRange(o) {
       } finally {
         if (onAbort) signal.removeEventListener('abort', onAbort);
       }
-      if (r.code !== 0) throw new RenderError('failure.ffmpeg', `FFmpeg 编码第 ${a}–${b - 1} 帧时${describeExit(r)}`, { hint: 'FFmpeg 自己的报错见上面' });
+      if (r.code !== 0) {
+        const detail = ffStderr?.reportFailure();
+        throw new RenderError('failure.ffmpeg', `FFmpeg 编码第 ${a}–${b - 1} 帧时${describeExit(r)}${detail ? `：${detail}` : ''}`, { hint: 'FFmpeg 自己的报错见上面' });
+      }
       for (let j = 0; j < outputs.length; j++) {
         const n = (await probe(partial[j], { signal, live, closeGraceMs })).video?.frames;
         if (n !== b - a) throw new RenderError('contract.frame-count', `第 ${a}–${b - 1} 帧这一块编出来是 ${n} 帧，应为 ${b - a} 帧`, { hint: '编码器丢帧或重复帧：带上日志报告' });
@@ -424,7 +434,7 @@ export async function renderRange(o) {
         const digest = sha256(img), hsh = qa ? digest : digest.slice(0, 16);
         hashes.set(f, hsh); blockHashes.push(hsh);
         if (spoolInput) await writeSpoolFrame(ws, img, () => wsError, signal);
-        else await feed(ff, img, exited, signal, where);
+        else await feed(ff, img, exited, signal, where, ffStderr);
         perFrame.push(Date.now() - f0);
         done++; rendered++;
         onProgress?.({ done, total, reused });

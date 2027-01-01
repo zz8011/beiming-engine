@@ -1,0 +1,1 @@
+- 修复 `--progress ndjson` 下分块渲染（`engine/render/lib/chunks.mjs`）与 `--plan` 试编码（`engine/render/video.mjs`）直接继承 FFmpeg 子进程 `stderr` 导致 `SIGTERM` 中断或编码失败时原始非 JSON 文本污染 NDJSON 流的问题；改为统一经管道接管 `stderr`、`SIGKILL` 先于销毁 `stdin` 避免虚假 EOF 报错，并在非中止真实失败时保留完整错误诊断到 `log.error` 与 `RenderError`，对作品画面无影响。

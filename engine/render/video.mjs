@@ -26,7 +26,7 @@ import { openFilm, locateFilm, renderFrame, closeServer, ROOT } from './page.mjs
 import { RenderError } from './lib/errors.mjs';
 import { renderCommand, pickOptions, parseSize, parseFrames, positiveNumber, resolveCapture, resolveMotionBlur } from './lib/command.mjs';
 import { resolveAngle, resolveGpuPolicy } from './lib/gpu.mjs';
-import { preflight, COLOR, TAGS, x264Args, FFMPEG, must } from './lib/ffmpeg.mjs';
+import { preflight, COLOR, TAGS, x264Args, FFMPEG, must, attachFfmpegStderr } from './lib/ffmpeg.mjs';
 import { videoStreamSha256 } from './lib/video-stream-hash.mjs';
 import { captureGpuFrame, rawYuvInputArgs, shotLock } from './lib/yuv.mjs';
 import { acquireLock } from './lib/lock.mjs';
@@ -35,7 +35,7 @@ import { environment, baseRecord, writeRecord, writeLatest, sha256File, selfChec
 import { resolveProfile } from './lib/profiles.mjs';
 import { createGpuMeter, writeUsageReceipt } from './lib/usage.mjs';
 import { readFilm, pickShot } from './lib/film.mjs';
-import { planFilmChunks, renderRange, concatChunks, shouldSpoolChunkInput, estimateSpoolPeakBytes } from './lib/chunks.mjs';
+import { planFilmChunks, renderRange, concatChunks, shouldSpoolChunkInput, estimateSpoolPeakBytes, waitProcessExit } from './lib/chunks.mjs';
 import { aigcMetadata } from './lib/mux.mjs';
 import { loadProfiles as loadQaProfiles, resolveProfile as resolveQaProfile } from './lib/qa-profiles.mjs';
 
@@ -461,33 +461,54 @@ async function planMode({ dir, opts, log, signal, w, h, fpsReq, film, intermedia
         : ['-f', 'image2pipe', '-framerate', String(FPS), '-c:v', intermediate === 'png' ? 'png' : 'mjpeg', '-i', spool ?? '-'];
       const encodeArgs = ['-y', '-loglevel', 'error', ...inArgs,
         '-vf', COLOR[intermediate], ...x264Args({ crf, preset }), ...TAGS, '-frames:v', String(k), file];
-      const spawnLane = stdio => {
-        const proc = spawn(FFMPEG(), encodeArgs, { stdio, windowsHide: true });
+      const spawnLane = stdinMode => {
+        const proc = spawn(FFMPEG(), encodeArgs, { stdio: [stdinMode, 'ignore', 'pipe'], windowsHide: true });
+        const ffStderr = attachFfmpegStderr(proc, { log, signal });
         openOptions.life?.track(proc);
-        return { proc, done: new Promise(r => { proc.once('close', c => r(c)); proc.once('error', () => r(-1)); }) };
+        const onAbort = () => {
+          try { if (proc.pid) proc.kill('SIGKILL'); } catch { /* 进程已退 */ }
+          try { proc.stdin?.destroy(); } catch { /* 通道已关 */ }
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+        const done = waitProcessExit(proc).finally(() => {
+          signal.removeEventListener('abort', onAbort);
+          try { proc.stderr?.destroy(); } catch { /* 通道已关 */ }
+        });
+        return { proc, ffStderr, done };
       };
-      let p = null, exited = null;
-      if (!spool) {
-        ({ proc: p, done: exited } = spawnLane(['pipe', 'ignore', 'inherit']));
-        p.stdin.on('error', () => {});
+      let p = null, ffStderr = null, exited = null;
+      try {
+        if (!spool) {
+          ({ proc: p, ffStderr, done: exited } = spawnLane('pipe'));
+          p.stdin.on('error', () => {});
+        }
+        const frameBufs = [];
+        let capturedBytes = 0;
+        for (let j = 1; j <= k; j++) {
+          const s0 = Date.now();
+          const img = await grab(film_, Math.min(b - 1, Math.max(a, starts[i]) + j));
+          renderMs.push(Date.now() - s0);
+          capturedBytes += img.length;
+          if (spool) frameBufs.push(img);
+          else if (!p.stdin.write(img)) await Promise.race([new Promise(r => p.stdin.once('drain', r)), exited]);
+        }
+        if (spool) {
+          fs.writeFileSync(spool, Buffer.concat(frameBufs));
+          ({ proc: p, ffStderr, done: exited } = spawnLane('ignore'));
+        } else p.stdin.end();
+        const { code, sig, error } = await exited;
+        if (signal.aborted) throw signal.reason;
+        if (code !== 0) {
+          const detail = ffStderr?.reportFailure();
+          throw new RenderError('failure.ffmpeg', `试编码失败（${error ? error.message : sig ? `被信号 ${sig} 终止` : `退出码 ${code}`}）${detail ? `：${detail}` : ''}`, { hint: 'FFmpeg 自己的报错见上面' });
+        }
+        return { encodedBytes: fs.statSync(file).size, capturedBytes };
+      } finally {
+        if (p && p.exitCode === null && p.signalCode === null) {
+          try { if (p.pid) p.kill('SIGKILL'); } catch { /* 进程已退 */ }
+          try { p.stdin?.destroy(); } catch { /* 通道已关 */ }
+        }
       }
-      const frameBufs = [];
-      let capturedBytes = 0;
-      for (let j = 1; j <= k; j++) {
-        const s0 = Date.now();
-        const img = await grab(film_, Math.min(b - 1, Math.max(a, starts[i]) + j));
-        renderMs.push(Date.now() - s0);
-        capturedBytes += img.length;
-        if (spool) frameBufs.push(img);
-        else if (!p.stdin.write(img)) await Promise.race([new Promise(r => p.stdin.once('drain', r)), exited]);
-      }
-      if (spool) {
-        fs.writeFileSync(spool, Buffer.concat(frameBufs));
-        ({ proc: p, done: exited } = spawnLane(['ignore', 'ignore', 'inherit']));
-      } else p.stdin.end();
-      const code = await exited;
-      if (code !== 0) throw new RenderError('failure.ffmpeg', `试编码失败（退出码 ${code}）`, { hint: 'FFmpeg 自己的报错见上面' });
-      return { encodedBytes: fs.statSync(file).size, capturedBytes };
     };
     const laneResults = await Promise.all(films.map(lane));
     const calSeconds = (Date.now() - tc) / 1000;
