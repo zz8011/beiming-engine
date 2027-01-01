@@ -492,7 +492,7 @@ test('7. 源码契约：chunks.mjs 双输出分支 + Windows spool + video.mjs p
   samples++;
 
   assert.match(chunksSrc, /shouldSpoolChunkInput\s*=\s*\(platform = process\.platform\)\s*=>\s*platform === 'win32'/, 'win32 必须默认走临时文件缓冲模式');
-  assert.match(chunksSrc, /stdio:\s*\[spoolInput \? 'ignore' : 'pipe',\s*'ignore',\s*'inherit'\],\s*windowsHide:\s*true/, 'spool 模式必须使用 stdin:ignore 与 windowsHide:true');
+  assert.match(chunksSrc, /stdio:\s*\[spoolInput \? 'ignore' : 'pipe',\s*'ignore',\s*'pipe'\],\s*windowsHide:\s*true/, 'spool 模式必须使用 stdin:ignore、stderr:pipe 与 windowsHide:true');
   assert.match(chunksSrc, /export function waitProcessExit\(child,\s*\{\s*closeGraceMs/, 'chunks.mjs 必须用 waitProcessExit 守卫 exit-after-close 挂起');
   samples++;
 
@@ -761,5 +761,41 @@ test('FFmpeg 没启动起来、同一拍又叫停：质检、离屏编码、流�
     const r = spawnSync(process.execPath, ['--input-type=module', '-e', `const ac = new AbortController(), why = new Error('叫停'); let got; try { ${code}; } catch (e) { got = e; } setTimeout(() => console.log(got ? '还在' : '没报错'), 100);`],
       { detached: true, encoding: 'utf8', timeout: 30_000, env: { ...process.env, FFMPEG: none } });
     assert.deepEqual([r.status, r.signal, r.stdout.trim()], [0, null, '还在'], `${name}：${r.stderr}`);
+  }
+});
+
+test('chunks.mjs ndjson stderr 隔离与 Windows spool 跨平台管道清理', { skip: process.platform === 'win32' ? '假编码器是 node shebang 脚本' : false }, async () => {
+  const dir = mkTmp('bm-ndjson-stderr-');
+  const prevFfmpeg = process.env.FFMPEG;
+  try {
+    const fakeFail = writeExecutable(dir, 'fake-ff-fail.cjs', `#!/usr/bin/env node
+process.stderr.write('[out#0/mp4 @ 0x1] mock diagnostic line 1\\n');
+process.stderr.write('Error opening output files: Invalid argument\\n');
+process.exit(1);
+`);
+    process.env.FFMPEG = fakeFail;
+    for (const spoolInput of [false, true]) {
+      const errors = [];
+      const live = new Set();
+      const ac = new AbortController();
+      const film = makeMockFilm(async () => Buffer.alloc(FRAME_BYTES, 1));
+      await assert.rejects(
+        () => renderRange({
+          dir: '.', query: '', w: 16, h: 16, fps: 24, chunks: [[0, 2]], workers: 1,
+          intermediate: 'png', outputs: [{ kind: 'master', vf: 'format=yuv420p', args: ['-c:v', 'libx264'] }],
+          workDir: dir, openOptions: { log: { ndjson: true, info() {}, warn() {}, error: m => errors.push(m) } },
+          firstFilm: film, signal: ac.signal, live, frameTimeoutMs: 60_000, spoolInput,
+        }),
+        e => e instanceof RenderError && ['failure.ffmpeg', 'failure.ffmpeg-exited'].includes(e.code)
+          && /Invalid argument/.test(e.message),
+      );
+      assert.ok(errors.some(m => m.includes('mock diagnostic line 1')), `spoolInput=${spoolInput} 应路由 stderr 到 log.error`);
+      assert.ok(errors.some(m => m.includes('Invalid argument')), `spoolInput=${spoolInput} 应保留末行错误`);
+      assert.equal(live.size, 0);
+      assert.equal(getEventListeners(ac.signal, 'abort').length, 0);
+    }
+  } finally {
+    if (prevFfmpeg === undefined) delete process.env.FFMPEG; else process.env.FFMPEG = prevFfmpeg;
+    await rmDir(dir);
   }
 });

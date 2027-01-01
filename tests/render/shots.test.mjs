@@ -7,6 +7,7 @@
 //   node --test tests/render/shots.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { run, skip, frames, framemd5, miniRepo, segs, posix, ROOT } from './helpers.mjs';
@@ -252,4 +253,104 @@ test('镜头缓存命名契约：shots.mjs 文件头注释、README 与实际写
   assert.doesNotMatch(header, /<镜头>\.<键>\.mp4 与同名 \.json/);
   assert.match(readme, /`films\/<名>\/out\/cache\/shots\/<镜头>\.<键前12位>\.mp4` 与 `<镜头>\.json`/);
   assert.doesNotMatch(readme, /`films\/<名>\/out\/cache\/shots\/<镜头>\.<键>\.mp4` 与同名 `\.json`/);
+});
+
+test('FFmpeg stderr 隔离：--progress ndjson 下 SIGTERM / 编码失败 / --plan 不得泄漏非 JSON 原始 stderr，真实失败须保留诊断', { skip: skip || (!posix && '需要 POSIX 信号与可执行脚本'), timeout: 180000 }, async t => {
+  const realFfmpeg = process.env.FFMPEG || execFileSync('sh', ['-c', 'command -v ffmpeg'], { encoding: 'utf8' }).trim();
+  const checkNdjsonStderr = stderrText => {
+    const lines = stderrText.split('\n').filter(Boolean);
+    const nonJson = lines.filter(l => !l.startsWith('{'));
+    assert.ok(nonJson.every(l => /^(错误|提示)/.test(l)), `发现非 JSON 原始 stderr 泄漏：\n${nonJson.join('\n')}\n完整 stderr：\n${stderrText}`);
+    return lines.filter(l => l.startsWith('{')).map(l => JSON.parse(l));
+  };
+  const writeFakeFfmpeg = (dir, body) => {
+    const bin = join(dir, 'fake-ffmpeg');
+    writeFileSync(bin, `#!/usr/bin/env node\nconst { spawnSync } = require('node:child_process');\nconst args = process.argv.slice(2);\nif (args.includes('-version') || args.includes('-encoders')) { const r = spawnSync(${JSON.stringify(realFfmpeg)}, args, { stdio: 'inherit' }); process.exit(r.status ?? 1); }\n${body}\n`, { mode: 0o755 });
+    return bin;
+  };
+
+  await t.test('SIGTERM 中断正在编码的分块时不得泄漏 FFmpeg 原始 stderr（确定性复现）', async () => {
+    const m = miniRepo('page', 'slow');
+    try {
+      const readyFile = join(m.base, 'ffmpeg-ready');
+      const fake = writeFakeFfmpeg(m.base, `
+const fs = require('node:fs');
+process.stderr.write('[out#0/mp4 @ 0xdeadbeef] Output file does not contain any stream\\n');
+process.stderr.write('Error opening output file ' + args[args.length - 1] + '.\\n');
+process.stderr.write('Error opening output files: Invalid argument\\n');
+fs.writeFileSync(${JSON.stringify(readyFile)}, '1');
+process.stdin.resume();
+process.stdin.on('end', () => {
+  process.stderr.write('Error opening output files: Invalid argument\\n');
+  process.exit(1);
+});
+`);
+      const out = join(m.base, 'r.mp4');
+      let sent = false;
+      const r = await run(m.script('video.mjs'), [m.film, '--size', '64x64', '--chunk', '12', '--workers', '1', '--query', 'dur=1&slow=20', '--out', out, '--resume', '--json', '--progress', 'ndjson'], {
+        cwd: m.repo, timeout: 60000, env: { FFMPEG: fake },
+        onStart: p => {
+          // watchdog: 只为等外部假 FFmpeg 写出就绪标记后发 SIGTERM，轮询间隔不参与断言
+          const poll = setInterval(() => {
+            if (sent || p.exitCode !== null) return clearInterval(poll);
+            if (existsSync(readyFile)) { sent = true; clearInterval(poll); process.kill(p.pid, 'SIGTERM'); }
+          }, 25);
+        },
+      });
+      assert.equal(sent, true, `假 FFmpeg 未触发就绪标记\n${r.log}`);
+      assert.equal(r.code, 143, r.log);
+      assert.deepEqual(r.leftovers, [], '残留子进程');
+      const events = checkNdjsonStderr(r.stderr);
+      assert.ok(events.every(e => !String(e.message || '').includes('Output file does not contain any stream')), 'SIGTERM 清理期间不得把中止导致的 FFmpeg stderr 打成错误日志');
+    } finally { m.cleanup(); }
+  });
+
+  await t.test('非 SIGTERM 真实编码失败：不泄漏非 JSON 行，且保留 FFmpeg 错误诊断于日志与 --json 信封', async () => {
+    const m = miniRepo('page', 'slow');
+    try {
+      const fake = writeFakeFfmpeg(m.base, `
+process.stderr.write('[libx264 @ 0xbeef] invalid encoding option\\n');
+process.stderr.write('Conversion failed!\\n');
+process.exit(1);
+`);
+      const out = join(m.base, 'fail.mp4');
+      const r = await run(m.script('video.mjs'), [m.film, '--size', '64x64', '--chunk', '12', '--workers', '1', '--query', 'dur=1', '--out', out, '--json', '--progress', 'ndjson'], {
+        cwd: m.repo, timeout: 60000, env: { FFMPEG: fake },
+      });
+      assert.equal(r.code, 1, r.log);
+      assert.deepEqual(r.leftovers, [], '残留子进程');
+      assert.deepEqual(segs(m.base), [], '失败后不得残留临时目录、锁或半成品');
+      const events = checkNdjsonStderr(r.stderr);
+      const errLogs = events.filter(e => e.event === 'log' && e.level === 'error').map(e => e.message).join('\n');
+      assert.match(errLogs, /invalid encoding option/, 'ndjson 日志应保留 FFmpeg 报错详情');
+      assert.match(errLogs, /Conversion failed!/, 'ndjson 日志应保留 FFmpeg 末行报错');
+      const env = json(r);
+      assert.ok(['failure.ffmpeg', 'failure.ffmpeg-exited'].includes(env.error.code), r.stdout);
+      assert.match(env.error.message, /Conversion failed!/, '--json 信封应保留 FFmpeg 错误诊断');
+    } finally { m.cleanup(); }
+  });
+
+  await t.test('--plan --progress ndjson 试编码失败：不泄漏非 JSON 行，且保留 FFmpeg 错误诊断', async () => {
+    const m = miniRepo('page', 'slow');
+    try {
+      const fake = writeFakeFfmpeg(m.base, `
+process.stderr.write('[libx264 @ 0xcafe] plan encode unsupported\\n');
+process.stderr.write('Plan conversion failed!\\n');
+process.exit(1);
+`);
+      const out = join(m.base, 'plan.mp4');
+      const r = await run(m.script('video.mjs'), [m.film, '--size', '64x64', '--workers', '1', '--query', 'dur=1', '--out', out, '--plan', '--json', '--progress', 'ndjson'], {
+        cwd: m.repo, timeout: 60000, env: { FFMPEG: fake },
+      });
+      assert.equal(r.code, 1, r.log);
+      assert.deepEqual(r.leftovers, [], '残留子进程');
+      const events = checkNdjsonStderr(r.stderr);
+      const errLogs = events.filter(e => e.event === 'log' && e.level === 'error').map(e => e.message).join('\n');
+      assert.match(errLogs, /plan encode unsupported/, '--plan ndjson 日志应保留 FFmpeg 报错详情');
+      assert.match(errLogs, /Plan conversion failed!/, '--plan ndjson 日志应保留 FFmpeg 末行报错');
+      const env = json(r);
+      assert.equal(env.error.code, 'failure.ffmpeg');
+      assert.match(env.error.message, /Plan conversion failed!/, '--plan --json 信封应保留 FFmpeg 错误诊断');
+    } finally { m.cleanup(); }
+  });
 });
