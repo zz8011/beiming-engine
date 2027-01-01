@@ -23,7 +23,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { defineCommand, isMain, runCli } from '../../core/foundation/cli.mjs';
 import { filmForPicture } from '../../core/foundation/film-json.mjs';
-import { classifyImportSpec, filmIncrementalDigest, listStaticImportSpecifiers } from '../production/incremental.js';
+import { classifyImportSpec, classifyLocalImport, decodeImportPath, filmIncrementalDigest, listStaticImportSpecifiers } from '../production/incremental.js';
 import { resolveDaemonTarget } from '../offscreen/daemon.mjs';
 import { MASTER_CQ, startEncodeProbe } from '../offscreen/encode.mjs';
 
@@ -75,9 +75,6 @@ export function collectShotSources(ctx) {
   return sources;
 }
 
-// 非 JS 模块（css / json）不进源码审计，与审计器 requiredModuleKey 同一口径
-const SHOT_MODULE_SPEC = /\.(?:m?js|cjs|ts)$/i;
-
 function collectShotImportClosure(loaded, relSpec, engineDir) {
   const baseAbs = path.resolve(loaded.base);
   const baseReal = fs.existsSync(baseAbs) ? fs.realpathSync(baseAbs) : baseAbs;
@@ -89,11 +86,13 @@ function collectShotImportClosure(loaded, relSpec, engineDir) {
   while (queue.length) {
     const { lex, specs } = queue.shift();
     for (const raw of specs ?? []) {
-      const spec = raw.split(/[?#]/, 1)[0];
-      if (!spec.startsWith('.') || !SHOT_MODULE_SPEC.test(spec)) continue;
+      // 要不要源码、路径怎么解码，与证明器同一口径（classifyLocalImport）：服务器能当 JS 执行的导入都收，解码不了的直接拒
+      if (classifyLocalImport(raw) !== 'module') continue;
+      const spec = decodeImportPath(raw);
+      if (spec === null) return null;
       const cand = path.resolve(path.dirname(lex), spec);
       if (!isWithinDir(cand, baseAbs)) {
-        if (engineDir && classifyImportSpec(raw) === 'engine' && hasFile(cand) && isWithinDir(fs.realpathSync(cand), engineDir)) continue;
+        if (engineDir && spec === raw && classifyImportSpec(raw) === 'engine' && hasFile(cand) && isWithinDir(fs.realpathSync(cand), engineDir)) continue;
         return null;
       }
       if (!hasFile(cand)) return null;

@@ -15,6 +15,8 @@ import {
   proveShotLocalClock,
 } from '../../engine/production/shot-clock-audit.mjs';
 import {
+  classifyLocalImport,
+  decodeImportPath,
   filmIncrementalDigest,
   planIncrementalInvalidation,
   resolveShotDependencies,
@@ -28,6 +30,7 @@ import {
 import { validateFilm } from '../../engine/production/film.js';
 import { isCachedFrameValid, lookup, store } from '../../tools/film/lib/cache.mjs';
 import { collectShotSources, pageTrees } from '../../engine/render/build.mjs';
+import { MIME, resolveRequest } from '../../engine/render/lib/server.mjs';
 import { pageFrameCacheKey } from '../../tools/film/commands/frames.mjs';
 import { fileHash, hashJson, hashTree } from '../../tools/film/lib/repo.mjs';
 import { build30Edits, evaluateBenchmarkVerdict, runBenchmark } from '../../benchmarks/e1-incremental/run-e1-benchmark.mjs';
@@ -2653,4 +2656,277 @@ test('负测 38（必红）：本地导入缺一份 / 传 1 冒 2 / 路径冒用
 
   assert.ok(coverageCases.length > 0 && escapeCases.length > 0 && closureCases.length > 0, '样本分母不能为 0');
   console.log(`本地导入覆盖负样本 ${coverageCases.length} 条、全局对象逃逸负样本 ${escapeCases.length} 条、真实采集器链路负样本 ${closureCases.length} 条全部判 global`);
+});
+
+// 负测 39（必红）：全局对象正向白名单（Strict Positive Global Allowlist）、与接收者无关的 __RENDER 写禁令、
+// 未知对象的动态键写 / 反射改写、与生产静态服务器同源的导入 URL 规范化——全部经真实采集器链路，一律判 global、ripple 后不复用
+test('负测 39（必红）：计算属性取窗、敏感根方法调用返回全局、任意接收者写 __RENDER、未知对象动态键写与反射改写、编码 / 查询串 / 畸形本地导入，一律撤销守卫豁免或拒证判 global；白名单内的正当用法仍判 local', async () => {
+  const base = proofFilm();
+  const film = { ...base, shots: [base.shots[0], { ...base.shots[1], module: 'main.js' }] };
+  const rippledBase = retimeShot(base, 'S1', { out: 60 }, { mode: 'ripple' }).film;
+  const rippled = { ...rippledBase, shots: [rippledBase.shots[0], { ...rippledBase.shots[1], module: 'main.js' }] };
+  const pageEntry = (cfgSpec = './config.js') => [
+    "import { makeScene } from './scene2.js';",
+    `import { CFG } from '${cfgSpec}';`,
+    "const film = await (await fetch('./film.json')).json();",
+    'const timing = pageTiming(film);',
+    'const interactive = !window.__RENDER;',
+    'const activeAct = makeScene();',
+    'function render(t) {',
+    '  const { shot: id, localFrame, clockT } = timing.at(t);',
+    '  let total = 0;',
+    '  if (interactive) { total = film.output.frameCount; }',
+    '  activeAct.update(total, clockT);',
+    '}',
+    'void CFG;',
+  ].join('\n');
+  const sceneSrc = extra => ['export function makeScene() {', '  function update(progress, t) { mat.uniforms.uTime.value = t; return Math.sin(t * 0.4) + progress; }', '  return { update };', '}', extra].join('\n');
+  const benign = 'export const CFG = 1;';
+  const evil = 'window.__RENDER = false;\nexport const CFG = 1;';
+  // 片段写进已采集的 scene2.js：守卫豁免被撤销后，被守卫分支里的 film.output.frameCount 就会把 update 的实参污掉
+  const inScene = extra => ({ 'main.js': pageEntry(), 'scene2.js': sceneSrc(extra), 'config.js': benign });
+  const encoded = (spec, extra = {}) => ({ 'main.js': pageEntry(spec), 'scene2.js': sceneSrc(''), 'config.js': evil, ...extra });
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-shot-escape-'));
+  let cur = tmp;
+  try {
+    // 每个样本一个干净子目录：上一例的文件不会替下一例兜底
+    const write = files => {
+      cur = fs.mkdtempSync(path.join(tmp, 'case-'));
+      for (const [rel, code] of Object.entries(files)) {
+        const p = path.resolve(cur, rel);
+        fs.mkdirSync(path.dirname(p), { recursive: true });
+        fs.writeFileSync(p, code);
+      }
+    };
+    const run = () => {
+      const dir = cur;
+      const sources = collectShotSources({ film: { dir, pageDir: dir, raw: film } });
+      const ctx = { shotSources: sources };
+      return { sources, deps: resolveShotDependencies(film, 'S2', ctx), plan: planIncrementalInvalidation(film, rippled, ctx, ctx) };
+    };
+    // 采集器直接拒收（源码为 null）与证明器拒证（proven=false）都是合法的 fail-closed；样本自身语法错误不算数
+    const assertGlobal = (name, collectorRejects = false) => {
+      const { sources, deps, plan } = run();
+      assert.equal(deps.clock, 'global', `${name}：必须判 global，收到 ${JSON.stringify(deps.clockProof)}`);
+      assert.deepEqual(plan.reusedShots, [], `${name}：ripple 后不得复用`);
+      if (collectorRejects) assert.equal(sources.S2, null, `${name}：采集器应拒收`);
+      else {
+        assert.ok(sources.S2, `${name}：采集器应收到源码`);
+        const proof = proveShotLocalClock(sources.S2);
+        assert.equal(proof.proven, false, `${name}：proveShotLocalClock 必须拒证`);
+        assert.notEqual(proof.reasons[0], 'unbalanced-source', `${name}：样本必须是合法 JS`);
+      }
+    };
+    const assertLocal = name => {
+      const { deps, plan } = run();
+      assert.equal(deps.clock, 'local', `${name}：对照正测应判 local，收到 ${JSON.stringify(deps.clockProof)}`);
+      assert.equal(deps.clockProof, 'shot-clock', name);
+      assert.deepEqual(plan.reusedShots, ['S2'], `${name}：ripple 后 S2 应复用`);
+    };
+
+    // 1) 取窗 getter：字符串计算键、无插值模板、常量折叠 / join 拼键、可选链、iframe / opener、document 上的动态键
+    const windowGetterCases = [
+      ["document['defaultView']", "document['defaultView'].__RENDER = false;"],
+      ['document[`defaultView`]', 'document[`defaultView`].__RENDER = false;'],
+      ['常量折叠键', "const k = 'default' + 'View'; document[k].__RENDER = false;"],
+      ['join 拼键', "const k = ['default', 'View'].join(''); document[k].__RENDER = false;"],
+      ["document.body['defaultView']", "document.body['defaultView'].__RENDER = false;"],
+      ['document.createElement 结果.contentWindow', "document.createElement('iframe').contentWindow.__RENDER = false;"],
+      ["iframe['contentWindow']", "document.createElement('iframe')['contentWindow'].__RENDER = false;"],
+      ['iframe[`contentWindow`]', 'document.createElement(`iframe`)[`contentWindow`].__RENDER = false;'],
+      ['window.opener', 'window.opener.__RENDER = false;'],
+      ["document['defaultView'] 只取窗不写", "const w = document['defaultView']; void w;"],
+      ['document 动态键读取', 'const k = getKey(); document[k];'],
+      ['DOM 元素动态键写', "const el = document.querySelector('#a'); el[k] = 1;"],
+    ];
+    // 2) 敏感根当 callee：原生方法返回全局、构造器 / 模板标签 / new、白名单方法的调用结果被继续使用
+    const rootCallCases = [
+      ['window.valueOf()', 'window.valueOf().__RENDER = false;'],
+      ["window['valueOf']()", "window['valueOf']().__RENDER = false;"],
+      ['valueOf 别名 call(window)', 'const v = window.valueOf; v.call(window).__RENDER = false;'],
+      ['window.toString()', 'window.toString().__RENDER = false;'],
+      ['globalThis 可选链 valueOf', 'const g = globalThis?.valueOf(); g.__RENDER = false;'],
+      ["self['valueOf']()", "self['valueOf']().__RENDER = false;"],
+      ['window.open', 'const g = window.open() ?? window; g.__RENDER = false;'],
+      ["window['open']()", "const g = window['open'](); void g;"],
+      ['window.dispatchEvent', 'window.dispatchEvent(new Event("x"));'],
+      ['new window.Map()', 'const m = new window.Map();'],
+      ['模板标签 window.raw', 'const x = window.raw`a`;'],
+      ['addEventListener 返回值被存', 'const h = window.addEventListener("x", () => {});'],
+      ['可选调用 addEventListener?.()', 'window.addEventListener?.("x", () => {});'],
+      ['addEventListener 结果成员访问', 'window.addEventListener("x", () => {}).x;'],
+      ['requestAnimationFrame 句柄存变量', 'let h = window.requestAnimationFrame(() => {}); cancelAnimationFrame(h);'],
+    ];
+    // 3) 自引用、构造器与反射取窗、白名单外的静态键读写
+    const rootKeyCases = [
+      ['window.self', 'window.self.__RENDER = false;'],
+      ['window.window', 'window.window.__RENDER = false;'],
+      ['window.globalThis', 'window.globalThis.__RENDER = false;'],
+      ['top / parent / frames', 'top.__RENDER = false; parent.__RENDER = false; frames.__RENDER = false;'],
+      ['globalThis 别名 valueOf', 'const g = globalThis; g.valueOf().__RENDER = false;'],
+      ['Reflect.get(document)', "Reflect.get(document, 'defaultView').__RENDER = false;"],
+      ['Object.getOwnPropertyDescriptor(window)', "Object.getOwnPropertyDescriptor(window, 'self').value.__RENDER = false;"],
+      ['[].constructor.constructor', "[].constructor.constructor('return this')().__RENDER = false;"],
+      ['函数字面量 .constructor', "(() => {}).constructor('return this')().__RENDER = false;"],
+      ['window.Object.assign', 'window.Object.assign(window, { __RENDER: false });'],
+      ['window.Reflect.set', "window.Reflect.set(window, '__RENDER', false);"],
+      ['window.constructor', 'window.constructor.constructor("return this")();'],
+      ['window.__proto__', 'window.__proto__ = null;'],
+      ['window.document', 'window.document.defaultView.__RENDER = false;'],
+      ["window['innerWidth'] 计算键读取", "const w = window['innerWidth'];"],
+      ['window[k] 动态键读取', 'const w = window[k];'],
+      ['白名单外读取 window.valueOf', 'const v = window.valueOf;'],
+      ['白名单外读取 window.innerWidth2', 'const v = window.innerWidth2;'],
+      ['白名单外写入 window.NOTE', 'window.NOTE = 1;'],
+      ['Object.values(window)', 'Object.values(window);'],
+      ['Object.keys(window)', 'Object.keys(window);'],
+      ['Object.getOwnPropertyNames(window)', 'Object.getOwnPropertyNames(window);'],
+      ['window 作反射非首参', 'const o = {}; Object.assign(o, window);'],
+      ['document 作反射实参', 'Object.getPrototypeOf(document);'],
+    ];
+    // 4) 与接收者无关的 __RENDER 写禁令：任何接收者、点号 / 静态计算键 / 模板键、写 / 删 / 自增 / 复合赋值 / 解构 / for-of、裸标识符与字面量
+    const renderWriteCases = [
+      ['形参接收者写 __RENDER', 'function f(o) { o.__RENDER = false; } f({});'],
+      ["字符串计算键写 __RENDER", "function f(o) { o['__RENDER'] = false; } f({});"],
+      ['模板键写 __RENDER', 'function f(o) { o[`__RENDER`] = false; } f({});'],
+      ['delete __RENDER', 'function f(o) { delete o.__RENDER; } f({});'],
+      ['自增 __RENDER', 'function f(o) { o.__RENDER++; } f({});'],
+      ['复合赋值 __RENDER', 'function f(o) { o.__RENDER ??= 1; } f({});'],
+      ['解构目标写 __RENDER', 'function f(o) { ({ x: o.__RENDER } = { x: 1 }); } f({});'],
+      ['for-of 目标写 __RENDER', 'function f(o) { for (o.__RENDER of [1]) {} } f({});'],
+      ['裸标识符 __RENDER', '__RENDER = false;'],
+      ["字符串字面量 '__RENDER'", "const k = '__RENDER';"],
+      ['模板字面量 __RENDER', 'const k = `__RENDER`;'],
+      ["window['__RENDER'] 计算键读", "const r = window['__RENDER'];"],
+      ['window.__proto__.__RENDER', 'window.__proto__.__RENDER = false;'],
+      ['局部容器写 __RENDER', 'const o = {}; o.__RENDER = false;'],
+    ];
+    // 5) 局部新建容器以外的动态键写 / __proto__ 写 / 反射改写，以及改写方法被带离可跟踪的别名
+    const unknownTargetCases = [
+      ['形参对象动态键写', 'function f(o, k, v) { o[k] = v; }'],
+      ['形参对象动态键删', 'function f(o, k) { delete o[k]; }'],
+      ['形参对象动态键自增', 'function f(o, k) { o[k]++; }'],
+      ['成员链动态键写', 'function f(s, k) { s.cfg[k] = 1; }'],
+      ['解构计算目标', 'function f(s, k) { ([s[k]] = [1]); }'],
+      ['for-of 动态目标', 'function f(s) { for (s[k] of [1]) {} }'],
+      ['调用返回值动态键写', 'const o = make(); o[k] = 1; function make() { return {}; }'],
+      ['let 容器动态键写', 'let o = {}; o[k] = 1;'],
+      ['new Object(x) 动态键写', 'function f(x) { const o = new Object(x); o[k] = 1; }'],
+      ['形参遮蔽内建构造器', 'function f(Uint8Array, k) { const a = new Uint8Array(1); a[k] = 1; }'],
+      ['局部容器经别名后动态键写', 'const o = {}; const p = o; p[k] = 1;'],
+      ['__proto__ 点写', 'const o = {}; o.__proto__ = null;'],
+      ["__proto__ 计算键写", "const o = {}; o['__proto__'] = null;"],
+      ['__proto__ 模板键写', 'const o = {}; o[`__proto__`] = null;'],
+      ['Reflect.set 未知目标', 'function f(o) { Reflect.set(o, "x", 1); }'],
+      ['Object.defineProperty 未知目标', 'function f(o) { Object.defineProperty(o, "x", {}); }'],
+      ['Object.assign 未知目标', 'function f(o) { Object.assign(o, { NOTE: 1 }); }'],
+      ['Object.setPrototypeOf 未知目标', 'function f(o) { Object.setPrototypeOf(o, null); }'],
+      ['Reflect.deleteProperty 未知目标', 'function f(o) { Reflect.deleteProperty(o, "x"); }'],
+      ['Reflect.defineProperty 未知目标', 'function f(o) { Reflect.defineProperty(o, "x", {}); }'],
+      ['Object.defineProperties 未知目标', 'function f(o) { Object.defineProperties(o, {}); }'],
+      ['局部容器的成员链当反射目标', 'const s = { cfg: {} }; Object.assign(s.cfg, { NOTE: 1 });'],
+      ['改写方法带进对象字面量', 'const bag = { dp: Object.defineProperty }; void bag;'],
+      ['改写方法带进数组', 'const bag = [Object.assign]; void bag;'],
+      ['改写方法当实参', 'function run(f) { void f; } run(Object.assign);'],
+      ['改写方法当形参默认值', 'function run(dp = Object.defineProperty) { void dp; }'],
+    ];
+    // 6) location / history：跳转方法、动态键调用、改写
+    const benchCases = [
+      ['location.assign', "location.assign('?bench');"],
+      ['location.replace', "location.replace('?bench=1');"],
+      ['document.location.replace', "document.location.replace('?bench=1');"],
+      ['window.location.replace', "window.location.replace('?bench');"],
+      ['history.back()', 'history.back();'],
+      ["location[k]()", "const k = 'assign'; location[k]('?bench');"],
+      ['window.location.href 改写', 'window.location.href = "?bench";'],
+      ["history.pushState", "history.pushState(null, '', '?bench=1');"],
+    ];
+
+    let total = 0;
+    for (const [title, cases] of [['取窗 getter', windowGetterCases], ['敏感根当 callee', rootCallCases], ['白名单外的全局键', rootKeyCases], ['__RENDER 写禁令', renderWriteCases], ['未知对象动态键写与反射改写', unknownTargetCases], ['location / history', benchCases]]) {
+      for (const [name, snippet] of cases) { write(inScene(snippet)); assertGlobal(`${title}：${name}`); total++; }
+    }
+
+    // 7) 经未采集的引擎导入拿到的对象上写 __RENDER / 动态键：接收者无关的写禁令照样撤销（证明器口径）
+    const engineObjectSnippet = () => withEntry(e => e.replace('const activeAct = makeScene();', `const activeAct = makeScene();\nconst interactive = !window.__RENDER;`)
+      .replace('function render(t, input = {}) {', 'function render(t, input = {}) {\n  let total = 0;'),
+    'if (interactive) { total = film.output.frameCount; }\n  activeAct.update(total, clockT);');
+    for (const [name, snippet] of [
+      ['引擎导入对象写 __RENDER', "import { X } from '../../../engine/x.js';\nX.__RENDER = false;"],
+      ['引擎导入对象动态键写', "import { X } from '../../../engine/x.js';\nX[k] = false;"],
+      ['引擎导入对象当反射改写目标', "import { X } from '../../../engine/x.js';\nObject.assign(X, { __RENDER: false });"],
+    ]) {
+      const proof = proveShotLocalClock({ ...engineObjectSnippet(), imports: [sceneSrc(snippet)] });
+      assert.equal(proof.proven, false, `${name}：必须拒证`);
+      assert.notEqual(proof.reasons[0], 'unbalanced-source', `${name}：样本必须是合法 JS`);
+      const ctx = { shotSources: { S2: { ...engineObjectSnippet(), imports: [sceneSrc(snippet)] } } };
+      assert.equal(resolveShotDependencies(base, 'S2', ctx).clock, 'global', `${name}：必须判 global`);
+      total++;
+    }
+
+    // 8) Server-Aligned URL Import Normalization：解码后是 JS / 无扩展名 / 未知扩展名、带 ? / # / 反斜杠 / 畸形编码的本地导入一律不免源码覆盖
+    const importCases = [
+      ['./config.%6As 采到 config.js', encoded('./config.%6As'), false],
+      ['./config.%6A%73', encoded('./config.%6A%73'), false],
+      ['./%63onfig.js', encoded('./%63onfig.js'), false],
+      ['./sub%2Fconfig.js', { 'main.js': pageEntry('./sub%2Fconfig.js'), 'scene2.js': sceneSrc(''), 'sub/config.js': evil }, false],
+      ['传递导入带查询串 ./config.js?v=2', { 'main.js': pageEntry(), 'scene2.js': sceneSrc("import { CFG } from './config.js?v=2';\nvoid CFG;"), 'config.js': evil }, false],
+      ['无扩展名 ./config', encoded('./config', { config: evil }), false],
+      ['双重编码 ./config.%256As', encoded('./config.%256As', { 'config.%6As': evil }), false],
+      // 下面四条故意不放解码后对应的文件：服务器会 404 / 400，采集器同样拒收
+      ['./config.JS 服务器按 JS 提供、文件不在', { 'main.js': pageEntry('./config.JS'), 'scene2.js': sceneSrc(''), 'config.js': evil }, true],
+      ['./config.js?v=1 文件不在', { 'main.js': pageEntry('./config.js?v=1'), 'scene2.js': sceneSrc('') }, true],
+      ['./config.js#frag 文件不在', { 'main.js': pageEntry('./config.js#frag'), 'scene2.js': sceneSrc('') }, true],
+      ['畸形编码 ./config.%ZZ', encoded('./config.%ZZ', { 'config.%ZZ': evil }), true],
+      ['反斜杠分隔符', encoded('.\\\\config.js'), true],
+    ];
+    for (const [name, files, collectorRejects] of importCases) { write(files); assertGlobal(`编码导入：${name}`, collectorRejects); total++; }
+    write({ 'main.js': pageEntry('./..%2Foutside.js'), 'scene2.js': sceneSrc(''), 'config.js': benign, '../outside.js': evil });
+    assertGlobal('编码导入：越界 ./..%2Foutside.js（外部文件存在）', true);
+    total++;
+
+    // 9) 正测对照：白名单内的正当用法、局部新建容器、非 JS 静态资源、被采到的编码导入都保持 local
+    write(inScene([
+      'const o = {}; o[k] = 1; const a = new Float32Array(4); a[i * 3] = 1; const m = new Map(); m.set(k, 1);',
+      'Object.assign(o, { NOTE: 1 }); Object.defineProperty(o, "x", { value: 1 }); const p = {}; Object.assign(p, o);',
+      'window.innerWidth; window.READY = true; Object.assign(window, { DUR: 1 });',
+      "if (typeof window === 'undefined') {}",
+      "window.addEventListener('pointermove', e => { void e; }); window.removeEventListener('pointermove', () => {});",
+      'window.requestAnimationFrame(step); function step() {}',
+      'const w = window.__RENDER?.width ?? 0; const h = window.__RENDER?.height ?? 0; void w; void h;',
+      'window.DUR = 1; window.FPS = 24; window.EV = []; window.TEXTS = []; void window.BEIMING_CONTRACT;',
+      'const values = Object.values; const { keys } = Object; values({}); keys({}); Object.entries({});',
+      'const dp = Object.defineProperty; dp({}, "x", {});',
+    ].join('\n')));
+    assertLocal('全局对象白名单读写、裸语句事件登记、局部新建容器动态键写与反射改写');
+    write({ 'main.js': pageEntry(), 'scene2.js': sceneSrc("import css from './styles.css';\nimport data from './data.json';\nvoid css; void data;"), 'config.js': benign, 'styles.css': 'body{}', 'data.json': '{}' });
+    assertLocal('非 JS 静态资源导入免源码覆盖');
+    write({ 'main.js': pageEntry(), 'scene2.js': sceneSrc("import { H } from './sub/deep/helper.js';\nvoid H;"), 'sub/deep/helper.js': 'export const H = 1;', 'config.js': benign });
+    assertLocal('带子目录的传递导入');
+    write(encoded('./config.%6As', { 'config.js': benign }));
+    assertLocal('编码导入被采到且内容干净');
+    write({ 'main.js': pageEntry('./config.js?v=2'), 'scene2.js': sceneSrc(''), 'config.js': benign });
+    assertLocal('带查询串的导入被采到且内容干净');
+
+    // 10) 与服务器同源：解码口径逐条对照 resolveRequest()，免源码的扩展名恰是服务器 MIME 表里不以 JS 提供的全部扩展名
+    write({ 'main.js': pageEntry(), 'scene2.js': sceneSrc(''), 'config.js': evil });
+    const served = resolveRequest(cur, '/config.%6As');
+    assert.equal(path.basename(served.file), 'config.js', '服务器应把 %6A 解码后以 JS 提供 config.js');
+    assert.match(MIME[path.extname(served.file)], /^text\/javascript/);
+    for (const [spec, expected] of [['./config.js', 'module'], ['./config.%6As', 'module'], ['./%63onfig.js', 'module'], ['./config.js?v=1', 'module'], ['./config.js#x', 'module'], ['./config', 'module'], ['./config.%ZZ', 'module'], ['.\\config.js', 'module'], ['./config.ts', 'module'], ['./styles.css', 'asset'], ['./data.json', 'asset'], ['./a.BIN', 'asset']]) {
+      assert.equal(classifyLocalImport(spec), expected, `classifyLocalImport(${spec})`);
+    }
+    assert.equal(decodeImportPath('./config.%ZZ'), null);
+    const servedPath = resolveRequest(cur, '/config.%ZZ');
+    assert.ok(servedPath.status >= 400, '服务器对畸形编码应拒绝');
+    for (const [ext, type] of Object.entries(MIME)) {
+      assert.equal(classifyLocalImport(`./a.${ext}`), type.startsWith('text/javascript') ? 'module' : 'asset', `服务器扩展名 .${ext}`);
+    }
+
+    assert.ok(windowGetterCases.length && rootCallCases.length && rootKeyCases.length && renderWriteCases.length && unknownTargetCases.length && benchCases.length && importCases.length, '样本分母不能为 0');
+    console.log(`全局对象逃逸与编码导入负样本 ${total} 条（取窗 getter ${windowGetterCases.length}、敏感根当 callee ${rootCallCases.length}、白名单外的全局键 ${rootKeyCases.length}、__RENDER 写禁令 ${renderWriteCases.length}、未知对象动态键写与反射改写 ${unknownTargetCases.length}、location / history ${benchCases.length}、未采集引擎对象 3、编码导入 ${importCases.length + 1}）全部判 global；服务器 MIME 表 ${Object.keys(MIME).length} 个扩展名的免源码口径与服务器一致`);
+  } finally {
+    await fsRetryRm(tmp, { recursive: true, force: true });
+  }
 });

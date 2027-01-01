@@ -35,8 +35,26 @@ const WINDOW_OBJECTS = new Set(['window']);
 const LOCATION_OBJECTS = new Set(['location']);
 const HISTORY_OBJECTS = new Set(['history']);
 const BENCH_ROOT_OBJECTS = new Set(['location', 'history']);
-// DOM 里能拿回 window 的 getter：出现在任何对象上都算全局对象露面
-const WINDOW_PATH_GETTERS = new Set(['defaultView', 'contentWindow']);
+// DOM 里能拿回 window 的 getter：出现在任何对象上都算全局对象露面（字符串计算键与无插值模板同样算）
+const WINDOW_PATH_GETTERS = new Set(['defaultView', 'contentWindow', 'opener']);
+// 全局对象的正向属性白名单：敏感根只许当这些静态键的接收者（读取），键外的读写与任何成员调用都撤销无头守卫豁免
+const GLOBAL_STATIC_KEYS = new Set([
+  // 只读：无头渲染注入的渲染信息、视口尺寸
+  '__RENDER', 'innerWidth', 'innerHeight', 'outerWidth', 'outerHeight', 'devicePixelRatio', 'scrollX', 'scrollY',
+  // 无头禁用守卫读的 bench 状态（只许读：改写、当 callee 另算）
+  'location', 'history',
+  // 页面约定的导出项（engine/render/page.mjs）
+  'render', 'update', 'DUR', 'FPS', 'READY', 'EV', 'TIMELINE', 'TEXTS', 'BEIMING_CONTRACT',
+  // wonderx 的宿主注入项与基准探针
+  '__WX_ASSETS', '__BENCH', 'OfflineAudioContext', 'webkitOfflineAudioContext',
+]);
+// 全局对象上只许独占一条表达式语句去调的成员：事件注册与帧回调登记，调用结果不被继续使用，也就带不回全局对象
+const GLOBAL_BARE_CALL_KEYS = new Set(['addEventListener', 'removeEventListener', 'requestAnimationFrame', 'cancelAnimationFrame']);
+const LOCATION_NAV_KEYS = new Set(['assign', 'replace', 'reload']);
+// 内建容器：new 出来的一定是新对象，不可能是全局对象
+const FRESH_CONTAINERS = new Set(['Array', 'Map', 'Set', 'WeakMap', 'WeakSet', 'ArrayBuffer', 'SharedArrayBuffer', 'DataView',
+  'Uint8Array', 'Uint8ClampedArray', 'Int8Array', 'Uint16Array', 'Int16Array', 'Uint32Array', 'Int32Array', 'Float32Array', 'Float64Array',
+  'BigInt64Array', 'BigUint64Array']);
 const URL_SEARCH_PARAMS_OBJECTS = new Set(['URLSearchParams']);
 const OBJECT_GLOBAL = new Set(['Object']);
 const MAP_GLOBAL = new Set(['Map']);
@@ -457,15 +475,43 @@ export function classifyImportSpec(spec) {
   return /^(?:\.\.\/)+engine\//.test(spec) ? 'engine' : 'local';
 }
 
-// 只有 JS 模块进源码审计；css / json 等非 JS 模块沿用采集口径，不要求源码
-const AUDITABLE_MODULE_SPEC = /\.(?:m?js|cjs|ts)$/i;
-const specPath = spec => spec.split(/[?#]/, 1)[0].replaceAll('\\', '/');
+// ───────────────────────── 本地导入的 URL 规范化（Server-Aligned，Fail-Closed）─────────────────────────
+// 生产静态服务器（engine/render/lib/server.mjs 的 resolveRequest）回答请求时先剥 ?query / #hash，再 decodeURIComponent 一次，
+// 含 NUL 或反斜杠直接 400；只有扩展名（不区分大小写）是 .js / .mjs / .cjs 的文件才以 JavaScript 提供。
+// 采集器与证明器共用下面这一套：先按服务器的口径解码再认路径，证明器不会比服务器更宽松——服务器能当 JS 执行的导入一律要源码。
+// server.mjs 的 MIME 表里绝不以 JavaScript 提供的扩展名；.ts 不在其中，照样按「认不出」处理，不在这里放行
+const NON_JS_STATIC_EXTS = new Set('html htm json map css txt md csv png jpg jpeg webp gif svg avif ktx2 hdr exr woff2 woff ttf otf wav mp3 ogg m4a mp4 webm glb gltf bin wasm'.split(' '));
 
-/** 把 fromKey 所在模块里写的相对导入 spec 解析成相对作品目录的规范路径；越出作品目录返回 null。 */
+/** 与服务器同源：解码一条导入 spec 的路径部分（剥 ? / # 后 decodeURIComponent 一次）；解码失败、含 NUL 或反斜杠返回 null。 */
+export function decodeImportPath(spec) {
+  let p;
+  try { p = decodeURIComponent(String(spec).split('?')[0].split('#')[0]); } catch { return null; }
+  return p.includes('\0') || p.includes('\\') ? null : p;
+}
+
+// 与 path.extname 一致：点开头的文件名（./.js）没有扩展名
+const importExt = p => { const base = p.slice(p.lastIndexOf('/') + 1), dot = base.lastIndexOf('.'); return dot > 0 ? base.slice(dot + 1).toLowerCase() : ''; };
+
+/**
+ * 一条静态导入要不要源码（采集器与证明器同一口径）：
+ *   'module'   要在源码表里找到——服务器可能当 JS 执行的，以及形态不规范、认不出的（无扩展名、未知扩展名、百分号编码、? / #、解码失败、反斜杠）；
+ *   'asset'    原样不带任何编码与查询串、扩展名明确属于服务器绝不以 JS 提供的静态资源；
+ *   'external' 裸包与协议 / 绝对路径导入。
+ */
+export function classifyLocalImport(spec) {
+  const kind = classifyImportSpec(spec);
+  if (kind !== 'local' && kind !== 'engine') return 'external';
+  const decoded = decodeImportPath(spec);
+  return decoded !== null && decoded === spec && NON_JS_STATIC_EXTS.has(importExt(spec)) ? 'asset' : 'module';
+}
+
+/** 把 fromKey 所在模块里写的相对导入 spec 解析成相对作品目录的规范路径；越出作品目录、解码失败或含 NUL / 反斜杠返回 null。 */
 export function resolveModuleKey(fromKey, spec) {
+  const decoded = decodeImportPath(spec);
+  if (decoded === null) return null;
   const segs = [];
   const dir = fromKey.includes('/') ? fromKey.slice(0, fromKey.lastIndexOf('/')) : '';
-  for (const part of `${dir}/${specPath(spec)}`.split('/')) {
+  for (const part of `${dir}/${decoded}`.split('/')) {
     if (!part || part === '.') continue;
     if (part === '..') { if (!segs.length) return null; segs.pop(); } else segs.push(part);
   }
@@ -479,11 +525,11 @@ export function listStaticImportSpecifiers(src) {
   return (ast.body ?? []).filter(st => st.type === 'ImportDeclaration' && typeof st.source?.value === 'string').map(st => st.source.value);
 }
 
-// 一条导入需要哪份源码：返回要在源码表里找到的路径；null 表示不需要（外部包，或确实离开作品目录的可信引擎模块）。
-// engine 形态的 spec 只有解析后真的离开作品目录才算引擎：作品目录里自造的 engine/ 子目录仍是本地模块，必须有源码。
+// 引擎形态的 spec 只有原样（不带编码 / 查询串）且解析后真的离开作品目录才算引擎：作品目录里自造的 engine/ 子目录、
+// 编码过的路径都仍是本地模块，必须有源码；离开作品目录的引擎导入返回 null（不需要源码）
 function requiredModuleKey(fromKey, spec) {
-  const kind = classifyImportSpec(spec);
-  if ((kind !== 'local' && kind !== 'engine') || !AUDITABLE_MODULE_SPEC.test(specPath(spec))) return null;
+  if (classifyLocalImport(spec) !== 'module') return null;
+  const kind = decodeImportPath(spec) === spec ? classifyImportSpec(spec) : 'local';
   const key = resolveModuleKey(fromKey, spec);
   return kind === 'engine' ? key : key ?? '';
 }
@@ -673,7 +719,7 @@ function collectReflectionAliases(ast, sc, globalTracker) {
     if (inner.bound) return { ...inner, args: [], dynamicArgs: true };
     return w === 'call' ? { ...inner, args: node.arguments.slice(1), dynamicArgs: node.arguments.slice(1).some(a => a?.type === 'SpreadElement') } : { ...inner, ...applyArgs(node.arguments[1]) };
   };
-  return { callInfo, isReflectApply: n => { const m = methodOf(n?.callee); return Boolean(m && m.ns === 'Reflect' && m.method === 'apply'); }, converged };
+  return { callInfo, nsOf, methodOf, isReflectApply: n => { const m = methodOf(n?.callee); return Boolean(m && m.ns === 'Reflect' && m.method === 'apply'); }, converged };
 }
 
 function collectGlobalAliases(ast, sc) {
@@ -961,16 +1007,22 @@ function isBareReturnStmt(node) {
   return false;
 }
 
-// 全局对象逃逸撤销守卫豁免（正向白名单，不追别名怎么流）：
-// window/globalThis/self/frames/top/parent 及其成员自引用、非 class 成员里的 this，只许当「静态属性访问的接收者」
-// 或「已识别 Object/Reflect 改写调用的首参」（写什么键由上面的逐键规则核对）；location/history 只许当静态属性访问的接收者。
-// 其余任何位置都算逃逸——helper 实参、数组/对象容器、return/throw、call/apply/bind、计算键、typeof 以外的运算——
-// 一逃逸就撤销无头禁用守卫豁免，被守卫的分支体照常进保守审计。
+// 守卫豁免成立只依赖一件事：无头渲染时 window.__RENDER 没被改写、bench 状态没被动过。别名怎么流追不全，所以这里不追，
+// 只认写得出来的几种形态（Strict Positive Global Allowlist）；任何一条不满足就撤掉整份入口的豁免，被守卫的分支体照常进保守审计：
+//   1. window/globalThis/self/frames/top/parent 及其别名、非 class 成员里的 this，只许当白名单静态键的接收者（读取）或 typeof 的操作数。
+//      键外的读写、任何成员调用（window.valueOf() 这类调用的结果追不到）、可选链计算键都撤销；仅有的例外是几个事件 / 帧回调登记方法，
+//      且调用必须独占一条表达式语句。location / history 只许读：不许当 callee，不许改写
+//   2. '__RENDER' 只许以「敏感根的非计算静态读取」出现；别的接收者、字符串 / 模板字面量、裸标识符、计算键一律撤销（与接收者无关的写禁令）
+//   3. 取窗 getter（defaultView / contentWindow / opener）出现在任何接收者上都撤销，字符串计算键与无插值模板同样算
+//   4. 认不出键名的计算访问：读 document、写在局部新建容器以外的接收者上，都撤销；__proto__ 写同理
+//   5. 反射改写（Object.defineProperty / assign / setPrototypeOf、Reflect.set 等）只许落在全局对象（写什么键由调用方逐键核对）
+//      或局部新建容器上；敏感根 / document 出现在 Object.* / Reflect.* 调用的其他任何实参位置、改写方法被带到跟踪不到的地点，都撤销
 function findSensitiveRootEscape({ ast, scopes, parents, globalTracker, reflTracker }) {
   const isMember = n => n?.type === 'MemberExpression' || n?.type === 'OptionalMemberExpression';
   const keyed = (n, names, isRoot) => n?.type === 'MemberExpression' && !n.computed && names.has(staticKey(n.property, false)) && isRoot(unwrapChain(n.object));
   const isGlobal = n => { const c = unwrapChain(n); return Boolean(c) && (globalTracker.isGlobalRef(c) || keyed(c, GLOBAL_REF_OBJECTS, isGlobal)); };
   const isBench = n => { const c = unwrapChain(n); return isUnshadowedGlobal(c, scopes, BENCH_ROOT_OBJECTS) || keyed(c, BENCH_ROOT_OBJECTS, isGlobal); };
+  const isDocument = n => isUnshadowedGlobal(unwrapChain(n), scopes, DOCUMENT_GLOBAL);
   // class 方法 / 构造器 / 访问器里的 this 是实例；其余（顶层、普通函数、对象字面量方法、箭头函数继承的外层）都可能是全局
   const isInstanceThis = node => {
     for (let p = parents.get(node); p; p = parents.get(p)) {
@@ -978,32 +1030,92 @@ function findSensitiveRootEscape({ ast, scopes, parents, globalTracker, reflTrac
     }
     return false;
   };
+  const fresh = collectFreshContainers(ast, scopes);
+  // 字面量本身就是新建容器；绑定则要看它的声明
+  const isFreshContainer = n => { const c = unwrapChain(n); return c?.type === 'ObjectExpression' || c?.type === 'ArrayExpression' || (c?.type === 'Identifier' && fresh.has(scopes.resolve(c, c.name))); };
+  const writeLeaves = new Set();
+  walk(ast, node => eachStmtWriteLeaf(node, t => writeLeaves.add(unwrapChain(t))));
+  const isWriteUse = (member, owner) => writeLeaves.has(member) || isPatternTarget(member, owner, parents);
   let err = null;
-  const escape = what => { err = `${what} escapes its allowlisted use; headless-disabled guard exemption is revoked`; return false; };
+  const escape = what => { err = `${what}; headless-disabled guard exemption is revoked`; return false; };
   walk(ast, node => {
     if (err) return false;
     const p = parents.get(node);
     const owner = p?.type === 'ChainExpression' ? parents.get(p) : p;
+    const keyOf = m => (m.computed ? staticKey(m.property, true) : staticKey(m.property, false));
+    if (isMember(node)) {
+      const k = keyOf(node), recv = unwrapChain(node.object);
+      if (k === '__RENDER' && !(!node.computed && isGlobal(recv) && !isWriteUse(node, owner))) return escape("'__RENDER' outside the headless guard read");
+      if (WINDOW_PATH_GETTERS.has(k)) return escape(`window getter '${k}'`);
+      if (node.type === 'MemberExpression') {
+        if (k === null && (isDocument(recv) || isGlobal(recv) || (isWriteUse(node, owner) && !isFreshContainer(recv)))) return escape('computed property access whose key cannot be resolved');
+        if (k === '__proto__' && isWriteUse(node, owner)) return escape("'__proto__' write");
+      }
+    } else if (node.type === 'Literal' ? node.value === '__RENDER' : node.type === 'TemplateLiteral' ? staticKey(node, true) === '__RENDER'
+      : node.type === 'Identifier' && node.name === '__RENDER' && !isNonReadIdent(node, p)) return escape("'__RENDER' outside the headless guard read");
+    if (node.type === 'CallExpression') {
+      const info = reflTracker.callInfo(node);
+      if (info) {
+        const staticArgs = !info.dynamicArgs && info.args === node.arguments;
+        if (REFLECTIVE_MUTATORS.has(info.method) && !(staticArgs && (isGlobal(node.arguments[0]) || isFreshContainer(node.arguments[0])))) return escape(`reflective ${info.method} on an unproven target`);
+        if (node.arguments.some((a, i) => (isGlobal(a) || isDocument(a)) && !(i === 0 && staticArgs && REFLECTIVE_MUTATORS.has(info.method)))) return escape('global object or document passed to a reflective call');
+      }
+      const cal = unwrapChain(node.callee);
+      if (cal?.type === 'MemberExpression' && LOCATION_NAV_KEYS.has(keyOf(cal)) && cal.object?.type === 'MemberExpression' && keyOf(cal.object) === 'location') return escape('navigation call on a location object');
+    }
+    if (node.type === 'MemberExpression' && reflTracker.nsOf(node.object) && TIMELINE_REFL_METHODS.has(keyOf(node))) {
+      const gp = parents.get(p);
+      const viaCall = (p?.type === 'CallExpression' && p.callee === node)
+        || (isMember(p) && p.object === node && ['call', 'apply', 'bind'].includes(keyOf(p)) && gp?.type === 'CallExpression' && gp.callee === p);
+      const viaAlias = (p?.type === 'VariableDeclarator' && p.id.type === 'Identifier' && p.init === node)
+        || (p?.type === 'AssignmentExpression' && p.left.type === 'Identifier' && p.right === node);
+      if (!viaCall && !viaAlias) return escape(`reflective method '${keyOf(node)}' carried outside a tracked alias`);
+    }
     let kind = null;
     if (node.type === 'ThisExpression') { if (!isInstanceThis(node)) kind = 'this'; }
     else if (node.type === 'OptionalMemberExpression' && !node.computed && GLOBAL_REF_OBJECTS.has(staticKey(node.property, false)) && isGlobal(unwrapChain(node.object))) return escape('optional-chain global self-reference');
     else if (isGlobal(node) && !(p && isGlobal(p))) kind = 'global object';
     else if (isBench(node) && !(p && isBench(p))) kind = 'location/history';
     if (!kind) return;
-    if (isMember(owner) && owner.object === node && !owner.computed) return;
+    if (isMember(owner) && owner.object === node && !owner.computed) {
+      const key = keyOf(owner), op = parents.get(owner);
+      const asCallee = op && (op.type === 'CallExpression' ? directCallee(op, owner) : (op.type === 'NewExpression' && op.callee === owner) || (op.type === 'TaggedTemplateExpression' && op.tag === owner));
+      if (asCallee) {
+        if (kind === 'global object' && owner.type === 'MemberExpression' && op.type === 'CallExpression' && GLOBAL_BARE_CALL_KEYS.has(key) && parents.get(op)?.type === 'ExpressionStatement') return;
+        return escape(`call on ${kind === 'global object' ? 'global object' : 'location/history'} property '${key}'`);
+      }
+      if (isWriteUse(owner, op)) {
+        if (kind !== 'global object' || !GLOBAL_STATIC_KEYS.has(key) || BENCH_ROOT_OBJECTS.has(key)) return escape(`write to ${kind === 'global object' ? 'global object' : 'location/history'} property '${key}'`);
+        return;
+      }
+      if (kind !== 'global object') return;
+      return GLOBAL_STATIC_KEYS.has(key) ? undefined : escape(`read of global object property '${key}'`);
+    }
     if (owner?.type === 'UnaryExpression' && owner.operator === 'typeof' && owner.argument === node) return;
-    if (kind !== 'location/history' && owner?.type === 'CallExpression' && owner.arguments[0] && unwrapChain(owner.arguments[0]) === node) {
+    if (kind === 'global object' && owner?.type === 'CallExpression' && owner.arguments[0] && unwrapChain(owner.arguments[0]) === node) {
       const info = reflTracker.callInfo(owner);
       if (info && REFLECTIVE_MUTATORS.has(info.method) && !info.dynamicArgs && info.args === owner.arguments) return;
     }
     return escape(kind);
   });
-  if (!err) {
-    walk(ast, node => {
-      if (isMember(node) && !node.computed && WINDOW_PATH_GETTERS.has(staticKey(node.property, false))) return escape(`window getter '${staticKey(node.property, false)}'`);
-    });
-  }
   return err;
+}
+
+const directCallee = (call, member) => call.callee === member || (call.callee?.type === 'ChainExpression' && call.callee.expression === member);
+
+// 局部新建容器：同一模块里 const 绑定、初值是对象 / 数组字面量或 new 内建容器（类型数组、ArrayBuffer、Map / Set 等）。
+// 它不可能是全局对象，按动态键写它碰不到 __RENDER；其余接收者（形参、import 绑定、返回值、成员链……）的来源追不全。
+// new Object(x) 原样返回 x，不在其列
+function collectFreshContainers(ast, scopes) {
+  const fresh = new Set();
+  walk(ast, node => {
+    if (node.type !== 'VariableDeclarator' || node.id.type !== 'Identifier') return;
+    const b = scopes.resolve(node.id, node.id.name), init = unwrapChain(node.init);
+    const literal = init?.type === 'ObjectExpression' || init?.type === 'ArrayExpression';
+    const builtin = init?.type === 'NewExpression' && init.callee?.type === 'Identifier' && scopes.resolve(init.callee, init.callee.name) === null && FRESH_CONTAINERS.has(init.callee.name);
+    if (b?.kind === 'const' && (literal || builtin)) fresh.add(b);
+  });
+  return fresh;
 }
 
 function collectHeadlessDisabledBranches(entryCtx, importCtxs) {

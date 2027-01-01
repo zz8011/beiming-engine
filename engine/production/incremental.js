@@ -3,9 +3,9 @@
 // 一律保守失效（宁可重算，绝不静默复用脏缓存）。
 import { sha256Hex } from '../core/hash.js';
 import { TimelineError, checkShots, shotIndex } from './timeline.js';
-import { SHOT_SOURCE_FILE_MARK, auditShotSourceClock, classifyImportSpec, isShotSourceInput, listStaticImportSpecifiers, proveShotLocalClock } from './shot-clock-audit.mjs';
+import { SHOT_SOURCE_FILE_MARK, auditShotSourceClock, classifyImportSpec, classifyLocalImport, decodeImportPath, isShotSourceInput, listStaticImportSpecifiers, proveShotLocalClock } from './shot-clock-audit.mjs';
 
-export { SHOT_SOURCE_FILE_MARK, auditShotSourceClock, classifyImportSpec, isShotSourceInput, listStaticImportSpecifiers, proveShotLocalClock };
+export { SHOT_SOURCE_FILE_MARK, auditShotSourceClock, classifyImportSpec, classifyLocalImport, decodeImportPath, isShotSourceInput, listStaticImportSpecifiers, proveShotLocalClock };
 
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isTextList = v => Array.isArray(v) && v.every(x => typeof x === 'string');
