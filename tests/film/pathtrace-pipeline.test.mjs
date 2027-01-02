@@ -147,11 +147,11 @@ if (sub === 'serve' && process.argv[2] === '--presets') {
       fs.writeSync(2, '[beiming-job:' + leak + ':' + (job.id + 1) + ']\\n');                 // 串对，没冠 [game]
     }
     if (mode === 'burst' && !isDropFrame) {
-      // 前几帧紧挨着画完就应答；隔 3ms 只为让应答一定先于下一帧的那句话被读到
+      // 前几帧紧挨着画完就应答；fs.writeSync 确保写入管道后再进入下一帧（MOCK_PT_BURST_NOWAIT=1 时零等待紧连触发）
       fs.appendFileSync(CALLS, JSON.stringify(job) + '\\n');
       writeTestPng(job.out, job.width, job.height, job.state?.frame ?? 0, Boolean(job.state?.hideTexts));
-      process.stdout.write(JSON.stringify({ id: job.id, ok: true, stats: { timings_ms: { trace_ms: 4.2 } } }) + '\\n');
-      await waitMs(3);
+      fs.writeSync(1, JSON.stringify({ id: job.id, ok: true, stats: { timings_ms: { trace_ms: 4.2 } } }) + '\\n');
+      if (!process.env.MOCK_PT_BURST_NOWAIT) await waitMs(3);
       continue;
     }
     if (mode === 'burst' && isDropFrame) {
@@ -632,8 +632,9 @@ async function withRealBundler(fn) {
     const jobs = mock.readCalls();
     return { jobs, rendered: jobs.filter(j => !j.state.hideTexts).length };
   };
-  const stills = frames => {
+  const stills = (frames, { wrapExec } = {}) => {
     const ctx = newCtx('stills');
+    if (wrapExec) ctx.exec = wrapExec(ctx.exec);
     return renderPathtraceFrames(ctx, frames, path.join(ctx.run.dir, 'stills'), { runtime: mock.runtime });
   };
   try {
@@ -879,6 +880,72 @@ test('真打包器：第 21 帧出错而它的应答早到、第 23 帧出错而
     }
   }
 }));
+
+test('真打包器：burst 第 23 帧出错时前序帧 stdout 应答晚于 stderr 到达（且后续作业标记已到达），仍完整核验前 3 帧且不落缓存', () => withRealBundler(async ({ stills, outRoot }) => {
+  process.env.MOCK_PT_DROPPED_AT = '23';
+  process.env.MOCK_PT_DROPPED_MODE = 'burst';
+  process.env.MOCK_PT_BURST_NOWAIT = '1';
+  process.env.MOCK_PT_BURST_REPLY = '1';
+  try {
+    // 确定性复现 Windows IOCP 双管乱序：第 22 帧（id=23）应答压到第 23 帧 stderr 错误与 ^ 之后才吐出，
+    // 并且第 24 帧（id=25）的作业标记先于 id=23 到达，验证 stderrIndex 在 dropped 后锁定、id=23 照常入账而 id=24 不入账
+    const wrapExec = orig => (cmd, args, o = {}) => {
+      if (args[0] !== 'serve') return orig(cmd, args, o);
+      let held23 = null, flushed = false;
+      const origOut = o.onStdoutLine, origErr = o.onStderrLine;
+      const flushHeld = () => { if (held23 && !flushed) { flushed = true; origOut?.(held23); } };
+      return orig(cmd, args, {
+        ...o,
+        onStdoutLine: (line, stopNow) => {
+          if (line.includes('"id":23,')) { held23 = line; return; }
+          origOut?.(line, stopNow);
+        },
+        onStderrLine: (line, stopNow) => {
+          origErr?.(line, stopNow);
+          if (line.includes('^')) {
+            const m = /"__beimingServeJob":"([0-9a-f]{32}):/.exec(o.input || '');
+            if (m) origErr?.(`[game] [beiming-job:${m[1]}:25]`, stopNow);
+            flushHeld();
+          }
+        },
+      });
+    };
+    const seen = await stills([20, 21, 22, 23, 24], { wrapExec }).then(() => '', e => e.message);
+    assert.ok(shaderErrorAt(23, seen), `实际：${seen}`);
+    assert.deepEqual(nothingKept(outRoot), []);
+    assert.deepEqual(lastStillsUsage(outRoot).verified, { gpuSeconds: 0.013, renderedFrames: 3 });
+  } finally {
+    delete process.env.MOCK_PT_DROPPED_AT;
+    delete process.env.MOCK_PT_DROPPED_MODE;
+    delete process.env.MOCK_PT_BURST_NOWAIT;
+    delete process.env.MOCK_PT_BURST_REPLY;
+  }
+}));
+
+test('proc.exec：stderr 触发 stopNow 后子进程在退出前才吐出的 stdout 尾行，onStopped 之前必须先排空读到', async () => {
+  const script = `const fs = require('fs');
+    process.on('message', m => {
+      if (m && m.type === 'stop') {
+        fs.writeSync(1, 'DRAINED_BEFORE_EXIT\\n');
+        process.exit(0);
+      }
+    });
+    fs.writeSync(2, 'STOP_NOW\\n');
+    setInterval(() => {}, 1000);`;
+  const events = [];
+  await rawExec(process.execPath, ['-e', script], {
+    quiet: true,
+    ipcStop: true,
+    onStderrLine: (line, stopNow) => {
+      if (line === 'STOP_NOW') { events.push('stderr-stop'); stopNow(); }
+    },
+    onStdoutLine: line => {
+      if (line === 'DRAINED_BEFORE_EXIT') events.push('stdout-drained');
+    },
+    onStopped: () => events.push('stopped'),
+  }).catch(() => {});
+  assert.deepEqual(events, ['stderr-stop', 'stdout-drained', 'stopped']);
+});
 
 test('真打包器：场景代码往错误输出里伪造作业标记（串是编的、串对但作业号不对、夹在别的话里、没冠 [game]），都劫持不了归因', () => withRealBundler(async ({ stills, outRoot }) => {
   process.env.MOCK_PT_DROPPED_AT = '22';

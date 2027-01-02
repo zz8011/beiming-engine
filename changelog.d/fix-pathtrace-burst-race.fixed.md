@@ -1,0 +1,1 @@
+- 修复 D 路线 `threert-render serve` 在 Windows 双管道乱序下前序帧 `stdout` 应答晚于出错帧 `stderr` 到达时被 `dropped`/`frozen` 或提前销毁管道丢弃的竞态，确保出错帧之前的已渲染帧完整计入已核验用量，对作品画面无影响。
