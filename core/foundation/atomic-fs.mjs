@@ -263,6 +263,17 @@ export async function atomicWriteJson(targetPath, value, opts = {}) {
 }
 
 const WINDOWS_LINK_RETRIES = 3;
+
+function isExactFileIdentity(st) {
+  const inoOk = typeof st?.ino === 'bigint' ? st.ino > 0n : Number.isSafeInteger(st?.ino) && st.ino > 0;
+  const devOk = typeof st?.dev === 'bigint' ? st.dev >= 0n : Number.isSafeInteger(st?.dev) && st.dev >= 0;
+  return inoOk && devOk;
+}
+
+function hasHardlinkCount(st) {
+  return typeof st?.nlink === 'bigint' ? st.nlink >= 2n : Number.isSafeInteger(st?.nlink) && st.nlink >= 2;
+}
+
 /** `target` 是否等于 `root` 或在其之下；两者都须是解析过符号链接的真实路径（Windows 下不分大小写）。路径围栏的唯一权威判定。 */
 export function isPathInside(root, target) { const rel = path.relative(root, target); return rel.split(path.sep)[0] !== '..' && !path.isAbsolute(rel); }
 
@@ -279,7 +290,7 @@ export function isPathInside(root, target) { const rel = path.relative(root, tar
  * @param {boolean} [opts.fsyncDir] 非 Windows 默认 fsync 目标目录
  * @returns {Promise<string>} 目标文件的绝对路径；被拒绝时抛 `AtomicWriteError`，`code` 为 `EEXIST` / `EOUTSIDE_ROOT` / `ESOURCE_SYMLINK` 等
  */
-export async function atomicLinkNoClobber(sourcePath, targetPath, { root, platform = process.platform, linkFn = fs.link, sleepFn = sleep, fsyncDir = !IS_WINDOWS, signal } = {}) {
+export async function atomicLinkNoClobber(sourcePath, targetPath, { root, platform = process.platform, linkFn = fs.link, lstatFn = fs.lstat, sleepFn = sleep, fsyncDir = !IS_WINDOWS, signal } = {}) {
   signal?.throwIfAborted();
   if (typeof root !== 'string' || root.trim() === '') throw new TypeError('atomicLinkNoClobber: 必须传入 root（源与目标都要落在其内的目录），没有围栏就不做链接');
   if ([sourcePath, targetPath].some((p) => typeof p !== 'string' || p.trim() === '')) throw new TypeError('atomicLinkNoClobber: sourcePath / targetPath 必须是非空字符串');
@@ -294,12 +305,14 @@ export async function atomicLinkNoClobber(sourcePath, targetPath, { root, platfo
       if (!isPathInside(realRoot, await fs.realpath(path.dirname(file)))) throw refuse('EOUTSIDE_ROOT', `${file} 越出 root`);
     }
     stage = 'stat';
-    const src = await fs.lstat(source);
+    // Windows NTFS 的 64 位 File Reference Number（16 位序列号 + 48 位 MFT 索引）常超过 2^53-1；
+    // 必须用 bigint: true 才能避免相邻 MFT 索引在双精度 Number 中截断折叠到同一值。
+    const src = await lstatFn(source, { bigint: true });
     if (src.isSymbolicLink()) throw refuse('ESOURCE_SYMLINK', '源是符号链接');
     if (!src.isFile()) throw refuse('ESOURCE_NOT_FILE', '源不是普通文件');
     // 目标已存在与 link() 自己报的 EEXIST 记同一个 stage：调用方只认 code === 'EEXIST'，不必区分是谁先拦下的
     stage = 'link';
-    const exists = await fs.lstat(target).then(() => true, (err) => { if (err.code !== 'ENOENT') throw err; return false; });
+    const exists = await lstatFn(target).then(() => true, (err) => { if (err.code !== 'ENOENT') throw err; return false; });
     if (exists) throw refuse('EEXIST', '目标已存在');
     stage = 'link';
     for (let attempt = 0; ; attempt++) {
@@ -311,9 +324,9 @@ export async function atomicLinkNoClobber(sourcePath, targetPath, { root, platfo
       }
     }
     stage = 'verify';
-    const linked = await fs.lstat(target);
-    if (!linked.isFile() || linked.ino !== src.ino || linked.dev !== src.dev) {
-      await fs.unlink(target).catch((err) => cleanupErrors.push(err));
+    const linked = await lstatFn(target, { bigint: true });
+    if (!linked.isFile() || !isExactFileIdentity(src) || !isExactFileIdentity(linked) || !hasHardlinkCount(linked) || linked.ino !== src.ino || linked.dev !== src.dev) {
+      await fsRetryRm(target, { force: true, platform, sleepFn }).catch((err) => cleanupErrors.push(err));
       throw refuse('ELINK_MISMATCH', '建出的硬链不指向源文件');
     }
     if (fsyncDir) { stage = 'fsyncDir'; await syncDirectory(path.dirname(target)); }
