@@ -1,9 +1,9 @@
 # 北冥仓库 · 两段式 PR 发版（只能手动触发）：Actions → release → 分支选 main → Run workflow，选执行模式（默认 dry-run 演练）。
 # 设计原则：main 保持 Classic Branch Protection 必走 PR，任何路径绝不向 main 推送提交；正式发版只在 GitHub Environment (production-release) 里读得到 npm 令牌；启动 publish 就会一路发完，不再等人批准。
-#   - mode=dry-run     演练路径（默认）：不挂 production-release 环境，复用 ci / build-for3d-wasm / 按需 build-r3d → 本地模拟升版、组装、校验、打包、出片冒烟，零远端写操作。
+#   - mode=dry-run     演练路径（默认）：不挂 production-release 环境，复用 ci / build-for3d-wasm → 本地模拟升版、组装清权资产、校验、打包、出片冒烟，零远端写操作。
 #   - mode=prepare-pr  阶段 A（提 Release PR）：不挂 production-release 环境，不触发耗时构建；升版本号、同步插件清单与技能、汇总并切分 CHANGELOG.md，推送独立分支 release/v<版本> 并创建/更新 Release PR。
-#   - mode=publish     阶段 B（正式发布）：guard 先在 10 秒内完成无密钥前置 Fail-Fast 校验 → 复用 ci / build-for3d-wasm / 按需 build-r3d → publish-release 挂 environment: production-release → 核验环境密钥 NPM_TOKEN 非空 → 在 runner 本地组装预编译资产（不改版本、不推 main）→ 打包冒烟 → 打 v<版本> 标签、建 Draft Release 上传资产与 SHA256SUMS 转正式 → 临时去掉 private 后 npm publish --provenance。
-# 原生运行时 r3d 说明：历史 r3d-v0.1.0 归档已撤除；当 runtime-release.json 未就绪、packages/r3d 源码变化或勾选 rebuild_r3d 时，publish / dry-run 会自动触发 build-r3d 并在 runner 本地组装 runtime-release.json（不推回 main），同时将三平台归档与 SHA256SUMS 随 v<版本> Release 一起上传。
+#   - mode=publish     阶段 B（正式发布）：guard 先在 10 秒内完成无密钥前置 Fail-Fast 校验 → 复用 ci / build-for3d-wasm → publish-release 挂 environment: production-release → 核验环境密钥 NPM_TOKEN 非空 → 在 runner 本地组装清权预编译资产（不改版本、不推 main）→ 打包冒烟 → 打 v<版本> 标签、建 Draft Release 上传资产与 SHA256SUMS 转正式 → 临时去掉 private 后 npm publish --provenance。
+# 原生运行时 r3d 说明（rights-hold）：B 路线未清权原生运行时归档构建与公开上传已暂停（已移除 build-r3d 与 rebuild_r3d 入口，engine/native/runtime-release.json 维持 suspended-rights-hold 且全 null sha256）；Release 仅汇总与上传已清权资产（如 beiming-for3d-v<版本>.wasm 与 SHA256SUMS）。
 # 令牌只从 production-release 环境的密钥 NPM_TOKEN 读取（guard 与演练/prepare-pr 绝不触碰），绝不打印。完整操作手册见 docs/RELEASING.md。
 name: release
 
@@ -20,10 +20,6 @@ on:
         type: choice
         options: [prerelease, patch, minor, major, current]
         default: prerelease
-      rebuild_r3d:
-        description: 强制重编三平台原生运行时（默认按 packages/r3d 源码树与清单自动判定；prepare-pr 不触发原生构建）
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -62,13 +58,11 @@ jobs:
         with:
           node-version: '24'
           cache: npm
-      - name: 判定是否需要重编三平台原生运行时
+      - name: 核验原生运行时权利暂停态（固定 need_r3d_build=false）
         id: r3d
-        env:
-          REBUILD_R3D: ${{ inputs.rebuild_r3d }}
         run: |
           set -euo pipefail
-          node tools/ci/package-native-release.mjs check-needed --rebuild-r3d "$REBUILD_R3D" --github-output "$GITHUB_OUTPUT"
+          node tools/ci/package-native-release.mjs check-needed --github-output "$GITHUB_OUTPUT"
       - name: 安装前置轻检查依赖（仅 publish 模式）
         if: inputs.mode == 'publish'
         run: npm ci --ignore-scripts
@@ -391,162 +385,15 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  build-r3d:
-    name: 构建原生运行时（${{ matrix.platform }}）
-    needs: guard
-    if: inputs.mode != 'prepare-pr' && needs.guard.outputs.need_r3d_build == 'true'
-    runs-on: ${{ fromJSON(matrix.runs_on) }}
-    timeout-minutes: 90
-    permissions:
-      contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: darwin-arm64
-            runs_on: '["macos-26"]'
-          - platform: linux-x64
-            runs_on: '["ubuntu-24.04"]'
-          - platform: win32-x64
-            runs_on: '["windows-2025"]'
-    defaults:
-      run:
-        shell: bash
-    steps:
-      # 托管 Windows 机在检出与构建前排除 Windows Defender 实时扫描，避免 MsMpEng.exe 锁定 RUNNER_TEMP 下的暂存目录
-      # 导致 runtime.mjs 原子 rename / 回滚 rm 报 EPERM，同时降低 Cargo / Bun 构建 I/O 开销（对齐 ci.yml windows-paths-matrix）
-      - name: 排除 Windows Defender 实时扫描（仅托管 win32-x64）
-        if: matrix.platform == 'win32-x64' && runner.environment != 'self-hosted'
-        shell: pwsh
-        run: |
-          try {
-            Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, "$env:LOCALAPPDATA\npm-cache", "$env:USERPROFILE\.bun", "$env:USERPROFILE\.cargo" -ErrorAction Stop
-          } catch {
-            Write-Output "::warning::Defender exclusion skipped: $_"
-          }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          fetch-depth: 1
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: '24'
-          cache: ${{ runner.environment != 'self-hosted' && 'npm' || '' }}
-          package-manager-cache: ${{ runner.environment != 'self-hosted' }}
-      - name: 预暖 Rust 工具链与 macOS Metal 组件
-        id: prep
-        run: |
-          set -euo pipefail
-          if ! command -v cargo >/dev/null 2>&1 && [ -d "$HOME/.cargo/bin" ]; then
-            export PATH="$HOME/.cargo/bin:$PATH"
-            if command -v cygpath >/dev/null 2>&1; then
-              cygpath -w "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-            else
-              echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-            fi
-          fi
-          (cd packages/r3d && rustc --version && cargo --version)
-          if [ "${{ matrix.platform }}" = "darwin-arm64" ]; then
-            if ! xcrun -sdk macosx metal --version >/dev/null 2>&1; then
-              xcodebuild -downloadComponent MetalToolchain
-            fi
-          fi
-          # Swatinem/rust-cache 内部对 `workspace -> target` 使用 path.join(root, target)，传绝对路径会拼出无效目录；
-          # 这里动态计算 packages/r3d 到 $RUNNER_TEMP/r3d-target 的相对路径，确保三平台真正缓存 target/dist 与 beiming_r3d-bundle
-          cache_target=$(node -e 'const p = require("node:path"); process.stdout.write(p.relative(p.resolve("packages/r3d"), p.join(process.env.RUNNER_TEMP, "r3d-target")).replace(/\\/g, "/"))')
-          echo "rust_cache_target=$cache_target" >> "$GITHUB_OUTPUT"
-      - name: 复用 Rust 编译缓存（仅托管运行器，与 --target-dir 对齐）
-        if: runner.environment != 'self-hosted'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: packages/r3d -> ${{ steps.prep.outputs.rust_cache_target }}
-          # v3 对应 debug=0 + strip=none 发布构建指纹，避开旧 r3d-v2 含 line-tables-only 的 3.6GB 缓存命中后无法保存新缓存
-          prefix-key: r3d-v3-${{ matrix.platform }}
-          cache-on-failure: true
-      - name: 清理磁盘并安装 Linux 原生编译依赖
-        if: matrix.platform == 'linux-x64' && runner.environment != 'self-hosted'
-        run: |
-          set -euo pipefail
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          node tools/ci/clean-microsoft-apt-sources.mjs --sudo
-          sudo apt-get update -q
-          DEBIAN_FRONTEND=noninteractive sudo apt-get install -y -q --no-install-recommends \
-            build-essential pkg-config cmake ninja-build nasm clang libclang-dev lld zstd \
-            libasound2-dev libudev-dev libxkbcommon-dev libwayland-dev libx11-dev libxi-dev \
-            libxcursor-dev libxrandr-dev libvulkan-dev libssl-dev libfontconfig-dev
-      - name: 准备 Bun（锁定版本，仅用于构建期预装 SDK 依赖）
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: '1.4.5'
-      - name: 预编译 beiming-r3d-bundle 动态库（拆分出主构建 60m 计时）
-        env:
-          CARGO_TARGET_DIR: ${{ runner.temp }}/r3d-target
-          CARGO_PROFILE_RELEASE_DEBUG: '0'
-          CARGO_PROFILE_RELEASE_STRIP: none
-        run: |
-          set -euo pipefail
-          BUNDLE_TARGET="$CARGO_TARGET_DIR/beiming_r3d-bundle"
-          (
-            cd packages/r3d
-            unset CARGO_TARGET_DIR CARGO_BUILD_TARGET_DIR
-            cargo build --release --locked --lib \
-              --manifest-path engine/bundle/Cargo.toml \
-              --target-dir "$BUNDLE_TARGET"
-          )
-      - name: 预编译 beiming-r3d-cli 依赖与库目标（拆分出主构建 60m 计时）
-        env:
-          CARGO_TARGET_DIR: ${{ runner.temp }}/r3d-target
-          CARGO_PROFILE_RELEASE_DEBUG: '0'
-          CARGO_PROFILE_RELEASE_STRIP: none
-          CARGO_PROFILE_DIST_DEBUG: '0'
-          CARGO_PROFILE_DIST_STRIP: none
-        run: |
-          set -euo pipefail
-          # 仅预编译全部依赖与 beiming-r3d-cli 库目标（不触发最终 bin 的 ThinLTO/链接），
-          # 与后续 pack 步骤保持完全一致的 --target-dir 与 profile 环境变量，避免 Cargo 指纹漂移重编；
-          # 关闭发布归档本就会剥离/删除的 line-tables-only 调试信息，并显式设 strip=none 防止 rustc 自剥离破坏 macOS allow-jit 签名
-          (
-            cd packages/r3d
-            unset BEIMING_R3D_BUNDLE_SKIP BEIMING_R3D_HOME
-            cargo build --profile dist --locked --lib \
-              -p beiming-r3d-cli --no-default-features \
-              --target-dir "$CARGO_TARGET_DIR"
-          )
-      - name: 构建并打包原生运行时归档（--profile dist）
-        env:
-          CARGO_TARGET_DIR: ${{ runner.temp }}/r3d-target
-          CARGO_PROFILE_RELEASE_DEBUG: '0'
-          CARGO_PROFILE_RELEASE_STRIP: none
-          CARGO_PROFILE_DIST_DEBUG: '0'
-          CARGO_PROFILE_DIST_STRIP: none
-        run: |
-          set -euo pipefail
-          node tools/ci/package-native-release.mjs pack \
-            --platform "${{ matrix.platform }}" \
-            --profile dist \
-            --dest "$RUNNER_TEMP/r3d-stage" \
-            --target-dir "$CARGO_TARGET_DIR" \
-            --out-dir out/r3d-dist
-          ls -lh out/r3d-dist
-      - name: 上传平台原生运行时归档与元数据
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: r3d-dist-${{ matrix.platform }}
-          path: out/r3d-dist/*
-          if-no-files-found: error
-          retention-days: 7
-
   release-dry-run:
     name: 演练（${{ inputs.bump }}）
-    needs: [guard, ci, build-for3d-wasm, build-r3d]
+    needs: [guard, ci, build-for3d-wasm]
     if: >-
       !cancelled() &&
       inputs.mode == 'dry-run' &&
       needs.guard.result == 'success' &&
       needs.ci.result == 'success' &&
-      needs.build-for3d-wasm.result == 'success' &&
-      (needs.build-r3d.result == 'success' || (needs.guard.outputs.need_r3d_build == 'false' && needs.build-r3d.result == 'skipped'))
+      needs.build-for3d-wasm.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -582,40 +429,22 @@ jobs:
         with:
           name: for3d-wasm
           path: packages/for3d/wasm
-      - name: 下载三平台原生运行时产物
-        if: needs.guard.outputs.need_r3d_build == 'true'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: r3d-dist-*
-          path: out/release/r3d-dist
-      - name: 本地模拟升版、组装资产与更新日志（零远端写入）
+      - name: 本地模拟升版、组装清权资产与更新日志（零远端写入）
         id: version
         env:
           BUMP: ${{ inputs.bump }}
-          NEED_R3D_BUILD: ${{ needs.guard.outputs.need_r3d_build }}
         run: |
           set -euo pipefail
           if [ "$BUMP" != "current" ]; then
             npm version "$BUMP" --preid alpha --no-git-tag-version --ignore-scripts >/dev/null
           fi
           version=$(node -p 'require("./package.json").version')
-          if [ "$NEED_R3D_BUILD" = "true" ]; then
-            node tools/ci/package-native-release.mjs assemble \
-              --meta-dir out/release/r3d-dist \
-              --release-tag "v$version" \
-              --repo "$GITHUB_REPOSITORY" \
-              --manifest engine/native/runtime-release.json \
-              --assets-dir out/release/assets \
-              --extra-file "packages/for3d/wasm/beiming-for3d.wasm:beiming-for3d-v$version.wasm" \
-              --sha256sums out/release/assets/SHA256SUMS
-          else
-            node tools/ci/package-native-release.mjs assemble \
-              --skip-r3d \
-              --manifest engine/native/runtime-release.json \
-              --assets-dir out/release/assets \
-              --extra-file "packages/for3d/wasm/beiming-for3d.wasm:beiming-for3d-v$version.wasm" \
-              --sha256sums out/release/assets/SHA256SUMS
-          fi
+          node tools/ci/package-native-release.mjs assemble \
+            --skip-r3d \
+            --manifest engine/native/runtime-release.json \
+            --assets-dir out/release/assets \
+            --extra-file "packages/for3d/wasm/beiming-for3d.wasm:beiming-for3d-v$version.wasm" \
+            --sha256sums out/release/assets/SHA256SUMS
           (cd out/release/assets && sha256sum -c SHA256SUMS)
           node tools/sync-agent-versions.mjs --write
           node tests/ci/changelog.mjs collect
@@ -710,14 +539,13 @@ jobs:
 
   publish-release:
     name: 阶段 B：正式发布（v${{ needs.guard.outputs.version }}）
-    needs: [guard, ci, build-for3d-wasm, build-r3d]
+    needs: [guard, ci, build-for3d-wasm]
     if: >-
       !cancelled() &&
       inputs.mode == 'publish' &&
       needs.guard.result == 'success' &&
       needs.ci.result == 'success' &&
-      needs.build-for3d-wasm.result == 'success' &&
-      (needs.build-r3d.result == 'success' || (needs.guard.outputs.need_r3d_build == 'false' && needs.build-r3d.result == 'skipped'))
+      needs.build-for3d-wasm.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     environment: production-release
@@ -765,17 +593,10 @@ jobs:
         with:
           name: for3d-wasm
           path: packages/for3d/wasm
-      - name: 下载三平台原生运行时产物
-        if: needs.guard.outputs.need_r3d_build == 'true'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: r3d-dist-*
-          path: out/release/r3d-dist
-      - name: 校验已合入版本并本地组装预编译资产（不改版本、不推 main）
+      - name: 校验已合入版本并本地组装清权预编译资产（不改版本、不推 main）
         id: version
         env:
           EXPECTED_VERSION: ${{ needs.guard.outputs.version }}
-          NEED_R3D_BUILD: ${{ needs.guard.outputs.need_r3d_build }}
         run: |
           set -euo pipefail
           git fetch origin main --quiet
@@ -797,24 +618,13 @@ jobs:
             echo "::error title=标签指向不一致::标签 v$version 未指向当前 HEAD（local 或 remote=$remote_sha != $head_sha），拒绝覆写"
             exit 4
           fi
-          # 在 runner 本地组装 runtime-release.json 与预编译资产用于打包进 npm 与上传 Release，绝不推回 main
-          if [ "$NEED_R3D_BUILD" = "true" ]; then
-            node tools/ci/package-native-release.mjs assemble \
-              --meta-dir out/release/r3d-dist \
-              --release-tag "v$version" \
-              --repo "$GITHUB_REPOSITORY" \
-              --manifest engine/native/runtime-release.json \
-              --assets-dir out/release/assets \
-              --extra-file "packages/for3d/wasm/beiming-for3d.wasm:beiming-for3d-v$version.wasm" \
-              --sha256sums out/release/assets/SHA256SUMS
-          else
-            node tools/ci/package-native-release.mjs assemble \
-              --skip-r3d \
-              --manifest engine/native/runtime-release.json \
-              --assets-dir out/release/assets \
-              --extra-file "packages/for3d/wasm/beiming-for3d.wasm:beiming-for3d-v$version.wasm" \
-              --sha256sums out/release/assets/SHA256SUMS
-          fi
+          # 权利暂停态：仅组装已清权发布资产与 SHA256SUMS，绝不组装或上传任何 beiming-r3d 归档，绝不推回 main
+          node tools/ci/package-native-release.mjs assemble \
+            --skip-r3d \
+            --manifest engine/native/runtime-release.json \
+            --assets-dir out/release/assets \
+            --extra-file "packages/for3d/wasm/beiming-for3d.wasm:beiming-for3d-v$version.wasm" \
+            --sha256sums out/release/assets/SHA256SUMS
           (cd out/release/assets && sha256sum -c SHA256SUMS)
           if [[ "$version" == *-* ]]; then dist=next; else dist=latest; fi
           { echo "version=$version"; echo "dist=$dist"; } >> "$GITHUB_OUTPUT"

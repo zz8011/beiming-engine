@@ -928,9 +928,9 @@ export async function installSmoke({ tgzPath, packageName, npmCliJs, baseDir, lo
     let installPlan = null;
     try { installPlan = JSON.parse(installDry.stdout); } catch { /* 下面判失败 */ }
     step(
-      'beiming install r3d --dry-run --json 跑完',
-      installDry.status === 0 && installPlan?.ok === true && ['dry-run', 'pending-release', 'cached'].includes(installPlan?.data?.status) && installPlan?.data?.dryRun === true,
-      { exitCode: installDry.status, status: installPlan?.data?.status, stderr: installDry.stderr.trim().slice(-300) },
+      'beiming install r3d --dry-run --json 权利暂停 Fail-Closed',
+      installDry.status === 4 && installPlan?.ok === false && installPlan?.error?.code === 'rights.r3d-distribution-suspended',
+      { exitCode: installDry.status, code: installPlan?.error?.code, stderr: installDry.stderr.trim().slice(-300) },
     );
 
     const refused = await beiming(['new', 'c', 'smoke']);

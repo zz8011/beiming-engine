@@ -9,7 +9,7 @@ import { appendFile, copyFile, cp, lstat, mkdir, readdir, readFile, rename, rm, 
 import { basename, dirname, join, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import zlib from 'node:zlib';
-import { defineCommand, isMain, runCli } from '../../core/foundation/cli.mjs';
+import { CliError, defineCommand, isMain, runCli } from '../../core/foundation/cli.mjs';
 import { EXIT, bind, exitWith, fail, log, runQuick } from '../../engine/native/cli.mjs';
 import {
   assertSafeTarFile,
@@ -41,6 +41,21 @@ import {
 import { THEME_ASSET } from '../../engine/native/runtime-assets.mjs';
 
 export const REQUIRED_PLATFORMS = Object.freeze(['darwin-arm64', 'linux-x64', 'win32-x64']);
+export const R3D_RIGHTS_HOLD_CODE = 'rights.r3d-distribution-suspended';
+export const R3D_RIGHTS_HOLD_STATUS = 'suspended-rights-hold';
+const R3D_ASSET_NAME_RE = /^beiming-r3d(?:[-.]|$)/i;
+const isR3dDistributionSuspended = () => true;
+
+function rightsHoldError(message) {
+  return new CliError(
+    R3D_RIGHTS_HOLD_CODE,
+    message,
+    {
+      hint: 'B 路线原生运行时（beiming-r3d）因权利核验已暂停公开归档构建、打包与分发；请使用已清权 A/C/D 路线与 beiming-for3d。',
+      exitCode: EXIT.CONTRACT,
+    },
+  );
+}
 const HEX64 = /^[0-9a-f]{64}$/;
 const ZIP_MAGIC = Buffer.from([0x50, 0x4b, 0x03, 0x04]);
 const PS_COMPRESS_ARCHIVE_SCRIPT = 'Compress-Archive -LiteralPath $env:PS_ZIP_BIN_PATH,$env:PS_ZIP_SHARE_PATH,$env:PS_ZIP_MARK_PATH -DestinationPath $env:PS_ZIP_OUT_PATH -Force';
@@ -111,6 +126,23 @@ export function isReleaseManifestReady(manifest, expectedSourceTree = null) {
   return true;
 }
 
+export function isReleaseManifestRightsHold(manifest) {
+  if (!manifest || typeof manifest !== 'object' || !manifest.platforms) return false;
+  if (manifest.releaseBase !== null && manifest.releaseBase !== undefined && manifest.releaseBase !== '') return false;
+  for (const plat of REQUIRED_PLATFORMS) {
+    const entry = manifest.platforms[plat];
+    if (!entry || entry.status !== R3D_RIGHTS_HOLD_STATUS) return false;
+    for (const key of ['binarySha256', 'bundleSha256', 'sdkSha256', 'themeSha256']) {
+      if (entry[key] !== null) return false;
+    }
+    const archives = entry.archives && typeof entry.archives === 'object' ? Object.values(entry.archives) : [];
+    for (const info of archives) {
+      if (info && info.sha256 !== null) return false;
+    }
+  }
+  return true;
+}
+
 export async function checkBuildNeeded({
   root = REPO_ROOT,
   manifestPath = null,
@@ -118,6 +150,22 @@ export async function checkBuildNeeded({
   rebuild = false,
   run = runQuick,
 } = {}) {
+  if (isR3dDistributionSuspended()) {
+    if (rebuild) {
+      throw rightsHoldError('已暂停 beiming-r3d 公开归档构建与分发，拒绝通过 --rebuild-r3d 触发公开重编');
+    }
+    const sourceTree = await computeSourceTree(root, sourceDir, { run });
+    const manifest = await loadReleaseManifest(root, manifestPath).catch(() => null);
+    return {
+      sourceTree,
+      ready: false,
+      needBuild: false,
+      rebuild: false,
+      suspended: true,
+      reason: 'rights-hold',
+      manifestSourceTree: manifest?.sourceTree ?? null,
+    };
+  }
   const sourceTree = await computeSourceTree(root, sourceDir, { run });
   const manifest = await loadReleaseManifest(root, manifestPath);
   const ready = isReleaseManifestReady(manifest, sourceTree);
@@ -216,7 +264,7 @@ function postProcessBinaries(relPlat, exePath, libPath, { skipStrip = false, run
 }
 
 /** 逐级用 lstat 检查关键路径非符号链接（不存在时跳过），防止裁剪/删除操作跟随符号链接越界删除宿主机文件。 */
-async function assertNoSymlinkPaths(baseDir, relPaths) {
+export async function assertNoSymlinkPaths(baseDir, relPaths) {
   for (const rel of relPaths) {
     const full = join(baseDir, rel);
     let st;
@@ -234,7 +282,7 @@ async function assertNoSymlinkPaths(baseDir, relPaths) {
 }
 
 /** 递归裁剪所有 node_modules/.bin（bun install 在 POSIX 会在此生成 CLI 符号链接，运行时打包不读取且安装器严禁归档含符号链接）。 */
-async function pruneNodeModulesBins(rootDir, relBase = '') {
+export async function pruneNodeModulesBins(rootDir, relBase = '') {
   const rootStat = await lstat(rootDir);
   if (rootStat.isSymbolicLink()) {
     const display = (relBase || basename(rootDir)).replaceAll('\\', '/');
@@ -261,7 +309,7 @@ async function pruneNodeModulesBins(rootDir, relBase = '') {
 }
 
 /** 打包前用 lstat 递归校验暂存目录不含任何符号链接，避免产出的归档在安装端被 Fail-Closed 拒收。 */
-async function assertNoSymlinks(rootDir) {
+export async function assertNoSymlinks(rootDir) {
   const walk = async (dir, relBase) => {
     for (const entry of await readdir(dir, { withFileTypes: true })) {
       const full = join(dir, entry.name);
@@ -291,6 +339,9 @@ export async function packNativeRelease({
   env = process.env,
   hostPlatform = process.platform,
 } = {}) {
+  if (isR3dDistributionSuspended()) {
+    throw rightsHoldError('已暂停 beiming-r3d 公开归档打包与分发，禁止执行公开打包');
+  }
   if (!outDir) throw fail(EXIT.USAGE, 'missing-out-dir', '缺少 --out-dir');
   const relPlat = normalizeReleasePlatform(platform);
   if (!REQUIRED_PLATFORMS.includes(relPlat)) {
@@ -567,7 +618,25 @@ export async function assembleReleaseManifest({
   const manifest = JSON.parse(await readFile(absManifest, 'utf8'));
   const sumEntries = [];
 
-  if (assetsDir) await mkdir(resolve(assetsDir), { recursive: true });
+  if (isR3dDistributionSuspended()) {
+    if (!skipR3d) {
+      throw rightsHoldError('已暂停 beiming-r3d 公开归档组装与分发，必须传 --skip-r3d 且禁止汇总任何 beiming-r3d 归档');
+    }
+    if (!isReleaseManifestRightsHold(manifest)) {
+      throw rightsHoldError('当前 engine/native/runtime-release.json 未处于三平台 suspended-rights-hold（全 null sha256 与 releaseBase: null）状态，拒绝发布组装');
+    }
+    if (assetsDir) {
+      const absAssetsDir = resolve(assetsDir);
+      await mkdir(absAssetsDir, { recursive: true });
+      for (const name of await readdir(absAssetsDir)) {
+        if (R3D_ASSET_NAME_RE.test(name)) {
+          throw rightsHoldError(`发布资产目录包含禁止分发的未清权归档：${name}`);
+        }
+      }
+    }
+  } else if (assetsDir) {
+    await mkdir(resolve(assetsDir), { recursive: true });
+  }
 
   if (!skipR3d) {
     if (!metaDir) throw fail(EXIT.USAGE, 'missing-meta-dir', '未传 --skip-r3d 时必须提供 --meta-dir');
@@ -636,7 +705,7 @@ export async function assembleReleaseManifest({
     const tmp = `${absManifest}.${process.pid}.part`;
     await writeFile(tmp, `${JSON.stringify(manifest, null, 2)}\n`);
     await rename(tmp, absManifest);
-  } else if (!isReleaseManifestReady(manifest, lock.sourceTree)) {
+  } else if (!isR3dDistributionSuspended() && !isReleaseManifestReady(manifest, lock.sourceTree)) {
     throw fail(EXIT.CONTRACT, 'manifest-not-ready', '传入 --skip-r3d 但当前 engine/native/runtime-release.json 尚未包含匹配三平台的有效校验和');
   }
 
@@ -646,6 +715,9 @@ export async function assembleReleaseManifest({
     const hasRename = idx > 1 && !spec.slice(idx + 1).includes('/') && !spec.slice(idx + 1).includes('\\');
     const srcPath = resolve(hasRename ? spec.slice(0, idx) : spec);
     const assetName = hasRename ? spec.slice(idx + 1) : basename(srcPath);
+    if (isR3dDistributionSuspended() && (R3D_ASSET_NAME_RE.test(assetName) || R3D_ASSET_NAME_RE.test(basename(srcPath)))) {
+      throw rightsHoldError(`禁止在发布资产或 SHA256SUMS 中写入未清权归档：${assetName}`);
+    }
     if (!existsSync(srcPath)) throw fail(EXIT.CONTRACT, 'missing-extra', `附加发布文件不存在：${srcPath}`);
     const sha256 = await sha256File(srcPath);
     if (assetsDir) {
@@ -667,6 +739,7 @@ export async function assembleReleaseManifest({
     releaseTag: manifest.releaseTag,
     releaseBase: manifest.releaseBase,
     skippedR3d: Boolean(skipR3d),
+    r3dRightsHold: isR3dDistributionSuspended(),
     assets: sumEntries,
   };
 }
@@ -706,10 +779,14 @@ export const command = defineCommand({
     const a = ctx.opts;
     const root = a.root ? resolve(a.root) : REPO_ROOT;
     if (sub === 'check-needed') {
+      const rawRebuild = a['rebuild-r3d'];
+      const rebuild = typeof rawRebuild === 'string'
+        ? /^(?:true|1|yes|on)$/i.test(rawRebuild.trim())
+        : Boolean(rawRebuild);
       const res = await checkBuildNeeded({
         root,
         manifestPath: a.manifest || null,
-        rebuild: a['rebuild-r3d'] === 'true',
+        rebuild,
       });
       if (a['github-output']) {
         await appendFile(a['github-output'], `source_tree=${res.sourceTree}\nneed_r3d_build=${res.needBuild}\n`);

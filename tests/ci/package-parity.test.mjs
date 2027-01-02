@@ -628,18 +628,16 @@ parityTest('内置 beiming-for3D CLI：beiming for3d --version 两侧退出码 0
   assert.match(src.stdout, /^beiming-for3d \d+\.\d+/);
 });
 
-// ---------- 用例 15：R3D 预编译安装器干跑两侧等价（--dry-run --json） ----------
+// ---------- 用例 15：R3D 预编译安装器权利暂停两侧等价（--dry-run --json 严格 Fail-Closed） ----------
 
-parityTest('R3D 安装器干跑：beiming install r3d --dry-run --json 两侧退出码 0 且信封一致', () => {
+parityTest('R3D 安装器权利暂停：beiming install r3d --dry-run --json 两侧退出码 4 且返回 rights.r3d-distribution-suspended', () => {
   const src = runCli(ROOT, ['install', 'r3d', '--dry-run', '--json']);
   const art = runCli(ctx.runPkgDir, ['install', 'r3d', '--dry-run', '--json']);
   assertEnvelopeParity(src, art, 'beiming install r3d --dry-run --json');
+  assert.equal(src.code, 4, `权利暂停下 beiming install r3d 应退出 4，实际 ${src.code}：${src.stderr}`);
   const env = parseJsonOutput(src, 'beiming install r3d --dry-run --json（源码）').value;
-  assert.equal(env.ok, true);
-  assert.ok(['dry-run', 'pending-release'].includes(env.data?.status), `dry-run 状态应为 dry-run 或 pending-release，实际 ${env.data?.status}`);
-  assert.equal(env.data?.dryRun, true);
-  assert.ok(typeof env.data?.platform === 'string' && env.data.platform.length > 0);
-  assert.ok(typeof env.data?.version === 'string' && env.data.version.length > 0);
+  assert.equal(env.ok, false);
+  assert.equal(env.error?.code, 'rights.r3d-distribution-suspended');
 });
 
 // ---------- 用例 16：MCP 双条目登记预演两侧等价（beiming + beiming-for3d） ----------

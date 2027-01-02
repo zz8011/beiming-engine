@@ -12,7 +12,7 @@ import http from 'node:http';
 import https from 'node:https';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep, win32 } from 'node:path';
 import * as zlib from 'node:zlib';
-import { defineCommand, isMain, runCli } from '../../core/foundation/cli.mjs';
+import { CliError, defineCommand, isMain, runCli } from '../../core/foundation/cli.mjs';
 import { EXIT, bind, downloadNote, exitWith, fail, log, offCleanup, onCleanup, runQuick, sha256File } from './cli.mjs';
 import { THEME_ASSET } from './runtime-assets.mjs';
 import {
@@ -1307,7 +1307,7 @@ export async function assertStagingNoEscape(stagingDir) {
   await walk(stagingDir);
 }
 
-async function extractArchive(archivePath, format, stagingDir, _workDir, { run = runQuick, platform = process.platform, env = process.env } = {}) {
+export async function extractArchive(archivePath, format, stagingDir, _workDir, { run = runQuick, platform = process.platform, env = process.env } = {}) {
   await mkdir(stagingDir, { recursive: true });
   const label = basename(archivePath);
   if (format === 'zst') {
@@ -1400,7 +1400,28 @@ function postinstallSkip(reason, message, extra = {}) {
   return { status: 'skipped', reason, installed: false, cached: false, postinstall: true, ...extra };
 }
 
+export const R3D_RIGHTS_HOLD_CODE = 'rights.r3d-distribution-suspended';
+export const R3D_RIGHTS_HOLD_REASON = 'rights-hold';
+
+const isR3dDistributionSuspended = () => true;
+
 export async function installRuntime(options = {}) {
+  if (isR3dDistributionSuspended()) {
+    if (options?.postinstall) {
+      return postinstallSkip(
+        R3D_RIGHTS_HOLD_REASON,
+        'B 路线原生运行时（beiming-r3d）因权利核验已暂停自动拉取，已跳过且不影响 A/C/D 路线与主包安装',
+      );
+    }
+    throw new CliError(
+      R3D_RIGHTS_HOLD_CODE,
+      'B 路线原生运行时（beiming-r3d）因权利核验已暂停公开归档分发与自动拉取；商业与默认出片请使用已清权 A/C/D 路线',
+      {
+        hint: '请改用已清权 A / C / D 路线（如 beiming new c my-film）或内置 beiming-for3d；权利核验期间禁止自动拉取未清权 B 归档。',
+        exitCode: EXIT.CONTRACT,
+      },
+    );
+  }
   try {
     return await installRuntimeImpl(options);
   } catch (e) {
@@ -1704,14 +1725,14 @@ async function installRuntimeImpl({
 
 export const command = defineCommand({
   name: 'native:install',
-  summary: '下载、校验并安装 B 路线预编译原生运行时（beiming-r3d）到默认缓存',
+  summary: 'B 路线预编译原生运行时（beiming-r3d）安装入口（权利核验期间已暂停公开归档分发与自动拉取）',
   usage: [
     'node engine/native/install.mjs [--mirror <URL>] [--from <归档>] [--dest <目录>] [--format <auto|zst|gz|zip>] [--force] [--dry-run] [--postinstall] [--json]',
   ],
   description: [
-    '  从 GitHub Releases 或 BEIMING_R3D_MIRROR 镜像拉取当前平台的预编译 beiming-r3d 运行时压缩包，',
-    '  严格核验归档与内部二进制/动态库/SDK/主题 SHA-256 后原子落盘到 <缓存>/beiming/r3d/<版本>/<平台>/。',
-    '  传 --postinstall 时供 npm postinstall 钩子调用：任何跳过、离线或下载失败均安全退出 0，不阻断主包安装。',
+    '  当前 B 路线原生运行时（beiming-r3d）因权利核验处于 rights-hold 暂停状态：',
+    '  - 传 --postinstall 时零网络、零落盘安全跳过（reason: rights-hold，退出码 0），不阻断主包安装与 A/C/D 路线；',
+    '  - 默认显式调用严格 Fail-Closed 拒绝（错误码 rights.r3d-distribution-suspended，退出码 4），商业与默认出片请使用已清权 A/C/D 路线。',
   ],
   options: {
     'release-manifest': { type: 'string', arg: '<文件>', describe: '自定义发版清单路径（默认 engine/native/runtime-release.json）' },

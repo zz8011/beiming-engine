@@ -1707,9 +1707,23 @@ function assertReleaseTwoStageSecurity(text) {
   const jobs = jobsOf(text);
   assert.deepEqual(
     Object.keys(jobs),
-    ['guard', 'prepare-pr', 'ci', 'build-for3d-wasm', 'build-r3d', 'release-dry-run', 'publish-release'],
-    'release.yml 必须是七个明确分工的 job：guard / prepare-pr / ci / build-for3d-wasm / build-r3d / release-dry-run / publish-release',
+    ['guard', 'prepare-pr', 'ci', 'build-for3d-wasm', 'release-dry-run', 'publish-release'],
+    'release.yml 必须是六个明确分工的 job：guard / prepare-pr / ci / build-for3d-wasm / release-dry-run / publish-release（已关停 build-r3d）',
   );
+  assert.equal(doc.jobs['build-r3d'], undefined, '权利暂停期间 release.yml 严禁包含活跃的 build-r3d 作业');
+  assert.equal(doc.on?.workflow_dispatch?.inputs?.rebuild_r3d, undefined, '权利暂停期间 release.yml 严禁保留 rebuild_r3d 公开触发输入');
+  for (const jobName of ['guard', 'prepare-pr', 'ci', 'build-for3d-wasm', 'release-dry-run', 'publish-release']) {
+    for (const step of doc.jobs[jobName]?.steps ?? []) {
+      const pattern = String(step.with?.pattern ?? '');
+      const name = String(step.with?.name ?? '');
+      assert.doesNotMatch(pattern, /r3d-dist/i, `${jobName} 禁止下载 r3d-dist-* 归档产物`);
+      assert.doesNotMatch(name, /r3d-dist/i, `${jobName} 禁止上传或下载 r3d-dist-* 归档产物`);
+      if (typeof step.run === 'string') {
+        const active = step.run.split(/\r?\n/).map(l => l.replace(/(^|\s)#.*$/, '').trim()).filter(Boolean).join('\n');
+        assert.doesNotMatch(active, /--meta-dir\s+out\/release\/r3d-dist|package-native-release\.mjs\s+pack\b|--rebuild-r3d\b/, `${jobName} 禁止触发 r3d 公开打包或组装`);
+      }
+    }
+  }
 
   // 1) 全文非注释执行行严禁出现任何向 main 推送提交的命令
   for (const b of runBlocks(text, '.github/workflows/release.yml')) {
@@ -1729,19 +1743,14 @@ function assertReleaseTwoStageSecurity(text) {
   // 2) environment: production-release 只能且必须声明在 publish-release 正式发版 job
   const envNameOf = job => (typeof job?.environment === 'string' ? job.environment : job?.environment?.name);
   assert.equal(envNameOf(doc.jobs['publish-release']), 'production-release', 'publish-release 必须显式声明 environment: production-release');
-  for (const nonProd of ['guard', 'prepare-pr', 'ci', 'build-for3d-wasm', 'build-r3d', 'release-dry-run']) {
+  for (const nonProd of ['guard', 'prepare-pr', 'ci', 'build-for3d-wasm', 'release-dry-run']) {
     assert.equal(envNameOf(doc.jobs[nonProd]), undefined, `${nonProd} 不得声明 environment: production-release（确保演练与准备 PR 不触发审批）`);
   }
 
   // 3) 非正式发版作业严禁触碰 NPM_TOKEN（密钥只存在于 production-release 环境）
-  for (const noSecretJob of ['guard', 'prepare-pr', 'ci', 'build-for3d-wasm', 'build-r3d', 'release-dry-run']) {
+  for (const noSecretJob of ['guard', 'prepare-pr', 'ci', 'build-for3d-wasm', 'release-dry-run']) {
     assert.doesNotMatch(jobs[noSecretJob], /NPM_TOKEN|NODE_AUTH_TOKEN/, `${noSecretJob} 不得读取或引用 NPM_TOKEN`);
   }
-  assert.equal(
-    doc.jobs['build-r3d']?.defaults?.run?.shell,
-    'bash',
-    'build-r3d 作业级必须声明 defaults.run.shell: bash（防止 Windows runner 回归 PowerShell）',
-  );
 
   // 4) guard 必须包含前置 Fail-Fast 校验（分支、本地/远端标签冲突、changelog 切段与散落片段、5 项轻检查、notes 长度、洁净工作区）
   const guardSteps = doc.jobs.guard.steps ?? [];
@@ -1757,18 +1766,6 @@ function assertReleaseTwoStageSecurity(text) {
   assert.match(preflightStep.run, /http\.https:\/\/github\.com\/\.extraheader/, 'guard ls-remote 必须通过 scoped http.extraheader 显式鉴权以兼容私有仓');
   assert.match(preflightStep.run, /::add-mask::/, 'BE-PR306-P2-1：guard preflight 的 base64 认证头必须调用 ::add-mask:: 脱敏');
   assert.doesNotMatch(preflightStep.run, /\bexport\s+GIT_CONFIG_/, 'BE-PR306-P2-1：guard preflight 禁止 export GIT_CONFIG_* 暴露给后续子进程，须按单命令传参');
-  const buildR3dStepsSec = doc.jobs['build-r3d']?.steps ?? [];
-  const winDefenderIdx = buildR3dStepsSec.findIndex(s => typeof s.run === 'string' && s.run.includes('Add-MpPreference'));
-  const buildR3dCheckoutIdx = buildR3dStepsSec.findIndex(s => typeof s.uses === 'string' && s.uses.startsWith('actions/checkout@'));
-  assert.ok(winDefenderIdx >= 0 && winDefenderIdx < buildR3dCheckoutIdx, 'build-r3d 必须在 checkout 前为托管 win32-x64 配置 Windows Defender 排除目录');
-  assert.equal(buildR3dStepsSec[winDefenderIdx]?.shell, 'pwsh', 'build-r3d Defender 排除步骤必须显式声明 shell: pwsh');
-  assert.equal(
-    buildR3dStepsSec[winDefenderIdx]?.if,
-    "matrix.platform == 'win32-x64' && runner.environment != 'self-hosted'",
-    'build-r3d Defender 排除步骤必须仅针对托管 win32-x64 运行器',
-  );
-  assert.match(buildR3dStepsSec[winDefenderIdx].run, /\$env:RUNNER_TEMP/, 'build-r3d Defender 排除路径必须覆盖 $env:RUNNER_TEMP（r3d-target 与 r3d-stage 所在目录）');
-  assert.match(buildR3dStepsSec[winDefenderIdx].run, /\$env:GITHUB_WORKSPACE/, 'build-r3d Defender 排除路径必须覆盖 $env:GITHUB_WORKSPACE');
   assert.match(preflightStep.run, /mode=prepare-pr/, 'guard 检测到未切段或散落片段时必须提示先跑 mode=prepare-pr');
   assert.match(preflightStep.run, /changelog\.mjs check --file CHANGELOG\.md --json/, 'guard 必须校验 changelog.d/ 无未并入片段');
   for (const [label, re] of [
@@ -1861,14 +1858,14 @@ function assertReleaseTwoStageSecurity(text) {
   return { doc, jobs };
 }
 
-test('release.yml：两段式 PR 发版与 production-release 环境审批门控、guard 无密钥 Fail-Fast、保留双构建与 FFmpeg 锁定及原生打包闭环', async () => {
+test('release.yml：两段式 PR 发版与 production-release 环境门控、guard 无密钥 Fail-Fast、关停 build-r3d（rights-hold）并保留 for3d-wasm 与 npm 发布闭环', async () => {
   const text = read('.github/workflows/release.yml');
   const { doc: releaseDoc, jobs } = assertReleaseTwoStageSecurity(text);
   assert.doesNotMatch(text, /\n {2}push:|tags:|pull_request/, '只能手动触发');
   assert.match(text, /workflow_dispatch:/);
   assert.match(text, /mode:\n(?: {8}.*\n)*? {8}options: \[dry-run, prepare-pr, publish\]\n {8}default: dry-run/, '默认模式必须是 dry-run 防误点');
   assert.match(text, /bump:\n(?: {8}.*\n)*? {8}options: \[prerelease, patch, minor, major, current\]/);
-  assert.match(text, /rebuild_r3d:\n(?: {8}.*\n)*? {8}default: false/, '支持强制重编原生运行时，默认按源码树与清单自动判定');
+  assert.equal(releaseDoc.on.workflow_dispatch.inputs.rebuild_r3d, undefined, '已移除 rebuild_r3d 公开触发输入');
   assert.match(jobs.ci, /uses: \.\/\.github\/workflows\/ci\.yml/);
   assert.match(jobs.ci, /if: inputs\.mode != 'prepare-pr'/, 'prepare-pr 不触发耗时全量 CI，快速出 PR');
   assert.match(jobs.ci, /permissions:\n {6}contents: read\n {6}actions: read/, 'release.yml 调用 ci.yml 时需透传只读 actions: read 供汇总门核对矩阵各路');
@@ -1882,11 +1879,9 @@ test('release.yml：两段式 PR 发版与 production-release 环境审批门控
     assert.match(String(job['timeout-minutes']), /^\d+$/, `${k} 必须声明 timeout-minutes`);
   }
 
-  // guard 判定 need_r3d_build，全流水线锁定同一 github.sha 避免审批等待期漂移
+  // guard 核验 rights-hold（固定 need_r3d_build=false），全流水线锁定同一 github.sha 避免漂移
   assert.match(jobs.guard, /node tools\/ci\/package-native-release\.mjs check-needed/);
   assert.match(jobs.ci, /ref: \$\{\{ github\.sha \}\}/);
-  assert.match(jobs['build-r3d'], /platform: darwin-arm64\n\s+runs_on: '\["macos-26"\]'/);
-  assert.match(jobs['build-r3d'], /xcodebuild -downloadComponent MetalToolchain/);
   assert.match(jobs.ci, /needs: guard/);
   // beiming-for3D WASM 独立构建与烟测（prepare-pr 跳过）
   assert.match(jobs['build-for3d-wasm'], /needs: guard/);
@@ -1895,51 +1890,14 @@ test('release.yml：两段式 PR 发版与 production-release 环境审批门控
   assert.match(jobs['build-for3d-wasm'], /npm run for3d:test/);
   assert.match(jobs['build-for3d-wasm'], /node tests\/for3d\/smoke\.mjs/);
   assert.match(jobs['build-for3d-wasm'], /name: for3d-wasm/);
-  // 三平台原生运行时构建矩阵（darwin-arm64 / linux-x64 / win32-x64；prepare-pr 跳过）
-  assert.match(jobs['build-r3d'], /needs: guard/);
-  assert.match(jobs['build-r3d'], /if: inputs\.mode != 'prepare-pr' && needs\.guard\.outputs\.need_r3d_build == 'true'/);
-  for (const plat of ['darwin-arm64', 'linux-x64', 'win32-x64']) {
-    assert.match(jobs['build-r3d'], new RegExp(`platform: ${plat}`), `build-r3d 缺少平台 ${plat}`);
-  }
-  assert.match(jobs['build-r3d'], /node tools\/ci\/package-native-release\.mjs pack/);
-  assert.match(jobs['build-r3d'], /--profile dist/);
-  assert.match(jobs['build-r3d'], /CARGO_TARGET_DIR: \$\{\{ runner\.temp \}\}\/r3d-target/);
-  assert.match(jobs['build-r3d'], /workspaces: packages\/r3d -> \$\{\{ steps\.prep\.outputs\.rust_cache_target \}\}/);
-  assert.doesNotMatch(jobs['build-r3d'], /workspaces: packages\/r3d -> \$\{\{ runner\.temp \}\}/, 'Swatinem/rust-cache 内部使用 path.join，禁止向 workspaces 传入绝对路径');
-  assert.match(jobs['build-r3d'], /prefix-key: r3d-v3-\$\{\{ matrix\.platform \}\}/);
-  assert.match(jobs['build-r3d'], /cache-on-failure: true/);
-  assert.match(jobs['build-r3d'], /cargo build --release --locked --lib[\s\S]*--manifest-path engine\/bundle\/Cargo\.toml/);
-  assert.match(jobs['build-r3d'], /cargo build --profile dist --locked --lib[\s\S]*-p beiming-r3d-cli --no-default-features/);
-  assert.match(jobs['build-r3d'], /--target-dir "\$CARGO_TARGET_DIR"/);
-  assert.equal(releaseDoc.jobs['build-r3d']['timeout-minutes'], 90, 'build-r3d 须保留 90 分钟时限（不放宽超时）');
-  assert.equal(releaseDoc.jobs['build-r3d'].env, undefined, 'build-r3d 作业级 env 不得定义引用 runner.temp 的 CARGO_TARGET_DIR');
-  const buildR3dSteps = releaseDoc.jobs['build-r3d'].steps;
-  const bundleIdx = buildR3dSteps.findIndex(s => typeof s.run === 'string' && s.run.includes('engine/bundle/Cargo.toml'));
-  const cliLibIdx = buildR3dSteps.findIndex(s => typeof s.run === 'string' && s.run.includes('-p beiming-r3d-cli --no-default-features'));
-  const packIdx = buildR3dSteps.findIndex(s => typeof s.run === 'string' && s.run.includes('package-native-release.mjs pack'));
-  assert.ok(bundleIdx >= 0 && cliLibIdx > bundleIdx && packIdx > cliLibIdx, 'build-r3d 须按 bundle 预编译 → beiming-r3d-cli 库预编译 → pack 顺序执行');
-  const bundleStep = buildR3dSteps[bundleIdx];
-  const cliLibStep = buildR3dSteps[cliLibIdx];
-  const packStep = buildR3dSteps[packIdx];
-  assert.match(cliLibStep.run, /unset BEIMING_R3D_BUNDLE_SKIP BEIMING_R3D_HOME/, 'cli 库预编译须与 runtime.mjs buildCargoEnv 保持一致的环境变量清理');
-  assert.equal(bundleStep?.env?.CARGO_TARGET_DIR, '${{ runner.temp }}/r3d-target');
-  assert.equal(bundleStep?.env?.CARGO_PROFILE_RELEASE_DEBUG, '0', 'bundle 预编译须关闭会被剥离的调试信息');
-  assert.equal(bundleStep?.env?.CARGO_PROFILE_RELEASE_STRIP, 'none', 'bundle 预编译须显式禁用 rustc 自动 strip');
-  for (const [label, step] of [['cli 库预编译', cliLibStep], ['打包步骤', packStep]]) {
-    assert.equal(step?.env?.CARGO_TARGET_DIR, '${{ runner.temp }}/r3d-target', `${label}的 CARGO_TARGET_DIR 必须下沉到 step 级 env`);
-    assert.equal(step?.env?.CARGO_PROFILE_RELEASE_DEBUG, '0', `${label}须关闭嵌套 bundle release 调试信息以保持 Cargo 指纹一致`);
-    assert.equal(step?.env?.CARGO_PROFILE_RELEASE_STRIP, 'none', `${label}须与 bundle 预编译保持一致的 release strip=none`);
-    assert.equal(step?.env?.CARGO_PROFILE_DIST_DEBUG, '0', `${label}须关闭会被 strip/删 pdb/dsymutil 丢弃的 dist line-tables-only 调试信息`);
-    assert.equal(step?.env?.CARGO_PROFILE_DIST_STRIP, 'none', `${label}须显式设置 dist strip=none，防止 debug=0 触发 rustc 自动剥离破坏 macOS allow-jit 签名`);
-  }
 
-  // release-dry-run 与 publish-release 汇总依赖四路；build-r3d 在 need_r3d_build == 'false' 时允许 skipped
+  // release-dry-run 与 publish-release 仅依赖 [guard, ci, build-for3d-wasm]，不下载/组装/上传任何 r3d 归档
   for (const finalJob of ['release-dry-run', 'publish-release']) {
-    assert.match(jobs[finalJob], /needs: \[guard, ci, build-for3d-wasm, build-r3d\]/);
+    assert.match(jobs[finalJob], /needs: \[guard, ci, build-for3d-wasm\]/);
     assert.match(jobs[finalJob], /!cancelled\(\)/);
-    assert.match(jobs[finalJob], /needs\.guard\.outputs\.need_r3d_build == 'false' && needs\.build-r3d\.result == 'skipped'/);
+    assert.doesNotMatch(jobs[finalJob], /build-r3d|r3d-dist-/, `${finalJob} 不得依赖 build-r3d 或下载 r3d-dist-*`);
     assert.doesNotMatch(jobs[finalJob], /apt-get install[^\n]*\bffmpeg\b/, `${finalJob} 不用系统软件源里的 ffmpeg`);
-    assert.match(jobs[finalJob], /node tools\/ci\/package-native-release\.mjs assemble/);
+    assert.match(jobs[finalJob], /node tools\/ci\/package-native-release\.mjs assemble\s*\\\n\s*--skip-r3d\b/);
     assert.match(jobs[finalJob], /sha256sum -c SHA256SUMS/);
     assert.match(jobs[finalJob], /node --test tests\/ci\/changelog\.test\.mjs tests\/tools\/sync-agent-versions\.test\.mjs/);
     assert.match(jobs[finalJob], /smoke-packed-packages\.mjs --install/);
@@ -1962,130 +1920,73 @@ test('release.yml：两段式 PR 发版与 production-release 环境审批门控
   assert.doesNotMatch(text, /echo[^\n]*(?:\$\{?(?:NPM_TOKEN|NODE_AUTH_TOKEN)|secrets\.)/, '不打印令牌的值');
   assert.match(jobs['publish-release'], /npm pkg delete private/);
 
-  // 行为验证：tools/ci/package-native-release.mjs 的 pack → assemble → check-needed → SHA256SUMS 端到端闭环
+  // 行为验证：tools/ci/package-native-release.mjs 在权利暂停态下的 Fail-Closed 与清权资产（beiming-for3d + SHA256SUMS）闭环
   const pkgHelper = await import('../../tools/ci/package-native-release.mjs');
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bm-native-rel-'));
   try {
-    const lock = JSON.parse(read('engine/native/runtime.lock.json'));
-    const metaRoot = path.join(tmp, 'meta');
     const assetsDir = path.join(tmp, 'assets');
     const sumsPath = path.join(assetsDir, 'SHA256SUMS');
     const manifestCopy = path.join(tmp, 'runtime-release.json');
     fs.copyFileSync(path.join(REPO, 'engine/native/runtime-release.json'), manifestCopy);
-    const platBins = [
-      ['darwin-arm64', 'beiming-r3d', 'libbeiming_r3d_bundle.dylib'],
-      ['linux-x64', 'beiming-r3d', 'libbeiming_r3d_bundle.so'],
-      ['win32-x64', 'beiming-r3d.exe', 'beiming_r3d_bundle.dll'],
-    ];
-    for (const [plat, binName, libName] of platBins) {
-      const stage = path.join(tmp, `stage-${plat}`);
-      fs.mkdirSync(path.join(stage, 'bin'), { recursive: true });
-      fs.mkdirSync(path.join(stage, 'share', 'beiming_r3d', 'sdk', 'r3d', 'node_modules', 'typescript'), { recursive: true });
-      fs.mkdirSync(path.join(stage, 'share', 'beiming_r3d', 'sdk', 'react', 'js', 'src'), { recursive: true });
-      fs.mkdirSync(path.join(stage, 'share', 'beiming_r3d', 'engine', 'cli', 'template'), { recursive: true });
-      fs.writeFileSync(path.join(stage, 'bin', binName), `fake-bin-${plat}\n`);
-      fs.writeFileSync(path.join(stage, 'bin', libName), `fake-lib-${plat}\n`);
-      if (plat === 'win32-x64') fs.writeFileSync(path.join(stage, 'bin', 'beiming-r3d.pdb'), 'debug-symbols');
-      fs.writeFileSync(path.join(stage, 'share', 'beiming_r3d', 'VERSION'), `${lock.version}\n`);
-      fs.writeFileSync(path.join(stage, 'share', 'beiming_r3d', 'sdk', 'r3d', 'node_modules', 'typescript', 'big.js'), 'prune-me');
-      fs.writeFileSync(path.join(stage, 'share', 'beiming_r3d', 'sdk', 'react', 'js', 'src', 'entry.tsx'), 'export {};\n');
-      fs.writeFileSync(path.join(stage, 'share', 'beiming_r3d', 'engine', 'cli', 'template', 'theme.css'), 'body{}\n');
-      fs.writeFileSync(path.join(stage, '.beiming-runtime.json'), JSON.stringify({ sourceTree: lock.sourceTree, binaryName: lock.binaryName, sourceDir: lock.sourceDir }));
-      const outPlatDir = path.join(metaRoot, `r3d-dist-${plat}`);
-      const packed = await pkgHelper.packNativeRelease({
-        root: REPO,
-        outDir: outPlatDir,
-        platform: plat,
-        fromDir: stage,
-        skipStrip: true,
-      });
-      assert.equal(packed.meta.platform, plat);
-      assert.ok(packed.meta.archives.zst.sha256 && packed.meta.archives.gz.sha256);
-      const zstHead = fs.readFileSync(path.join(outPlatDir, packed.meta.archives.zst.file)).subarray(0, 4).toString('hex');
-      assert.equal(zstHead, '28b52ffd', `${plat} .tar.zst 须具合法 ZSTD 魔数`);
-      if (plat === 'win32-x64') {
-        assert.ok(packed.meta.archives.zip.sha256);
-        const zipPath = path.join(outPlatDir, packed.meta.archives.zip.file);
-        const zipHead = fs.readFileSync(zipPath).subarray(0, 4).toString('hex');
-        assert.equal(zipHead, '504b0304', 'win32-x64 .zip 前 4 字节必须是合法 ZIP 魔数 504b0304（防 GNU tar 静默产出伪 zip）');
-        assert.equal(pkgHelper.hasZipMagic(zipPath), true);
-      }
-    }
-    // 回归 B3：PATH 无 zstd 时，hasProgram 捕获 ENOENT 并回退到 Node 内置 zlib.createZstdCompress 成功产出合法 .tar.zst
-    const darwinStage = path.join(tmp, 'stage-darwin-arm64');
-    const noZstdOut = path.join(tmp, 'no-zstd-out');
-    const realTar = process.platform !== 'win32' ? ['/usr/bin/tar', '/bin/tar'].find(p => fs.existsSync(p)) : null;
-    let noZstdEnv = { ...process.env };
-    if (realTar) {
-      const noZstdBin = path.join(tmp, 'no-zstd-bin');
-      fs.mkdirSync(noZstdBin, { recursive: true });
-      fs.symlinkSync(realTar, path.join(noZstdBin, 'tar'));
-      noZstdEnv = { ...process.env, PATH: noZstdBin };
-    }
-    const noZstdPacked = await pkgHelper.packNativeRelease({
-      root: REPO,
-      outDir: noZstdOut,
-      platform: 'darwin-arm64',
-      fromDir: darwinStage,
-      skipStrip: true,
-      env: noZstdEnv,
-      ...(realTar ? {} : {
-        run: (cmd, args, opts) => {
-          if (cmd === 'zstd') throw Object.assign(new Error('找不到 zstd'), { code: 'ENOENT' });
-          return spawnSync(cmd, args, { ...opts, encoding: 'utf8' });
-        },
-      }),
-    });
-    const noZstdFile = path.join(noZstdOut, noZstdPacked.meta.archives.zst.file);
-    assert.equal(fs.readFileSync(noZstdFile).subarray(0, 4).toString('hex'), '28b52ffd', '无 zstd PATH 下应回退 Node 内置 zstd 产出合法 .tar.zst');
 
-    // 回归 B4：Windows 优先选用 System32\tar.exe；tar -a 静默写出非 ZIP 魔数时必须删掉伪文件并回退 Compress-Archive
+    const checkDefault = await pkgHelper.checkBuildNeeded({ root: REPO, manifestPath: manifestCopy, rebuild: false });
+    assert.equal(checkDefault.needBuild, false, '权利暂停态下 check-needed 默认硬输出 need_r3d_build=false');
+    assert.equal(checkDefault.reason, 'rights-hold');
+    await assert.rejects(
+      () => pkgHelper.checkBuildNeeded({ root: REPO, manifestPath: manifestCopy, rebuild: true }),
+      e => e?.code === 'rights.r3d-distribution-suspended' && e?.exitCode === 4,
+      '显式 rebuild_r3d=true 时必须 fail-closed 抛 rights.r3d-distribution-suspended',
+    );
+    await assert.rejects(
+      () => pkgHelper.packNativeRelease({ root: REPO, outDir: path.join(tmp, 'pack-out'), platform: 'linux-x64', fromDir: tmp, skipStrip: true }),
+      e => e?.code === 'rights.r3d-distribution-suspended' && e?.exitCode === 4,
+      'pack 默认必须 fail-closed 抛 rights.r3d-distribution-suspended',
+    );
+
+    const fakeWasm = path.join(tmp, 'beiming-for3d.wasm');
+    fs.writeFileSync(fakeWasm, Buffer.from([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]));
+    await assert.rejects(
+      () => pkgHelper.assembleReleaseManifest({
+        root: REPO,
+        metaDir: tmp,
+        skipR3d: false,
+        releaseTag: 'v2.6.1',
+        repo: 'zz8011/beiming-engine',
+        manifestPath: manifestCopy,
+        lockPath: path.join(REPO, 'engine/native/runtime.lock.json'),
+        assetsDir,
+        sha256sumsPath: sumsPath,
+        extraFiles: [`${fakeWasm}:beiming-for3d-v2.6.1.wasm`],
+      }),
+      e => e?.code === 'rights.r3d-distribution-suspended' && e?.exitCode === 4,
+      '不传 --skip-r3d 的 assemble 必须 fail-closed 拒绝',
+    );
+
+    const assembled = await pkgHelper.assembleReleaseManifest({
+      root: REPO,
+      skipR3d: true,
+      manifestPath: manifestCopy,
+      lockPath: path.join(REPO, 'engine/native/runtime.lock.json'),
+      assetsDir,
+      sha256sumsPath: sumsPath,
+      extraFiles: [`${fakeWasm}:beiming-for3d-v2.6.1.wasm`],
+    });
+    assert.equal(assembled.skippedR3d, true);
+    assert.equal(assembled.assets.length, 1, '权利暂停态下仅输出已清权 beiming-for3d WASM（零 beiming-r3d 资产）');
+    assert.equal(assembled.assets[0].file, 'beiming-for3d-v2.6.1.wasm');
+    assert.equal(fs.readdirSync(assetsDir).some(f => f.startsWith('beiming-r3d')), false, 'assetsDir 不得含任何 beiming-r3d 归档');
+    const updatedManifest = JSON.parse(fs.readFileSync(manifestCopy, 'utf8'));
+    assert.equal(pkgHelper.isReleaseManifestRightsHold(updatedManifest), true, 'runtime-release.json 须维持三平台 suspended-rights-hold');
+    const sumsLines = fs.readFileSync(sumsPath, 'utf8').trim().split('\n');
+    assert.equal(sumsLines.length, 1);
+    assert.ok(sumsLines[0].endsWith('  beiming-for3d-v2.6.1.wasm'));
+
+    // 回归 B4：保留 Windows System32\tar.exe 与 zip 回退纯辅助函数测试
     const mockWinRoot = path.join(tmp, 'mock-win');
     fs.mkdirSync(path.join(mockWinRoot, 'System32'), { recursive: true });
     const mockWinTar = path.join(mockWinRoot, 'System32', 'tar.exe');
     fs.writeFileSync(mockWinTar, 'stub');
     assert.equal(pkgHelper.tarBin('win32', { SystemRoot: mockWinRoot }), mockWinTar, 'win32 应优先解析 System32\\tar.exe');
-    const fallbackZip = path.join(tmp, 'fallback.zip');
-    const seenCmds = [];
-    pkgHelper.createZipArchive(darwinStage, fallbackZip, (cmd, args) => {
-      seenCmds.push(cmd);
-      if (cmd.endsWith('tar.exe') || cmd === 'tar') {
-        const outIdx = args.indexOf('-cf') + 1;
-        fs.writeFileSync(args[outIdx], Buffer.from('not-a-zip-tar-header'));
-        return { status: 0, stdout: '', stderr: '' };
-      }
-      if (cmd === 'powershell') {
-        fs.writeFileSync(fallbackZip, Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00]));
-        return { status: 0, stdout: '', stderr: '' };
-      }
-      return { status: 1, stdout: '', stderr: 'unexpected' };
-    }, 'win32', { SystemRoot: mockWinRoot });
-    assert.deepEqual(seenCmds, [mockWinTar, 'powershell'], 'GNU tar 静默产出非 ZIP 时必须丢弃并回退 Compress-Archive');
-    assert.equal(pkgHelper.hasZipMagic(fallbackZip), true);
-    const fakeWasm = path.join(tmp, 'beiming-for3d.wasm');
-    fs.writeFileSync(fakeWasm, Buffer.from([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]));
-    const assembled = await pkgHelper.assembleReleaseManifest({
-      root: REPO,
-      metaDir: metaRoot,
-      releaseTag: 'v2.1.0',
-      repo: 'zz8011/beiming-engine',
-      manifestPath: manifestCopy,
-      lockPath: path.join(REPO, 'engine/native/runtime.lock.json'),
-      assetsDir,
-      sha256sumsPath: sumsPath,
-      extraFiles: [`${fakeWasm}:beiming-for3d-v2.1.0.wasm`],
-    });
-    assert.equal(assembled.releaseTag, 'v2.1.0');
-    assert.equal(assembled.assets.length, 8, '三平台 7 个归档（2+2+3）+ 1 个 beiming-for3D WASM 共 8 项资产');
-    const updatedManifest = JSON.parse(fs.readFileSync(manifestCopy, 'utf8'));
-    assert.equal(pkgHelper.isReleaseManifestReady(updatedManifest, lock.sourceTree), true);
-    const checkNoRebuild = await pkgHelper.checkBuildNeeded({ root: REPO, manifestPath: manifestCopy, rebuild: false });
-    assert.equal(checkNoRebuild.needBuild, false, '三平台已就绪且 sourceTree 匹配时默认跳过重编');
-    const checkForce = await pkgHelper.checkBuildNeeded({ root: REPO, manifestPath: manifestCopy, rebuild: true });
-    assert.equal(checkForce.needBuild, true, '显式 rebuild_r3d=true 时强制重编');
-    const sumsLines = fs.readFileSync(sumsPath, 'utf8').trim().split('\n');
-    assert.equal(sumsLines.length, 8);
-    assert.ok(sumsLines.some(l => l.endsWith('  beiming-for3d-v2.1.0.wasm')));
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -2145,7 +2046,7 @@ test('release.yml：两段式安全守卫负向变异自检（直推 main / 漏�
     )),
     /prepare-pr 不得声明 environment: production-release/,
   );
-  // 6) 在 guard / ci / build-for3d-wasm / build-r3d 中误读 secrets.NPM_TOKEN → 必红
+  // 6) 在 guard / ci / build-for3d-wasm 中误读 secrets.NPM_TOKEN → 必红
   assert.throws(
     () => assertReleaseTwoStageSecurity(base.replace(
       '          BUMP: ${{ inputs.bump }}\n',
@@ -2156,7 +2057,6 @@ test('release.yml：两段式安全守卫负向变异自检（直推 main / 漏�
   for (const [jobName, anchor] of [
     ['ci', '    uses: ./.github/workflows/ci.yml\n'],
     ['build-for3d-wasm', '    timeout-minutes: 25\n'],
-    ['build-r3d', '    timeout-minutes: 90\n'],
   ]) {
     assert.throws(
       () => assertReleaseTwoStageSecurity(base.replace(
@@ -2166,13 +2066,30 @@ test('release.yml：两段式安全守卫负向变异自检（直推 main / 漏�
       new RegExp(`${jobName} 不得读取或引用 NPM_TOKEN`),
     );
   }
-  // 6b) build-r3d 作业级 defaults.run.shell 偏离 bash → 必红
+  // 6b) 权利暂停负向变异：重新注入 build-r3d / rebuild_r3d / r3d-dist-* / 去掉 --skip-r3d → 必红
   assert.throws(
     () => assertReleaseTwoStageSecurity(base.replace(
-      '    defaults:\n      run:\n        shell: bash\n',
-      '    defaults:\n      run:\n        shell: pwsh\n',
+      '  release-dry-run:\n',
+      '  build-r3d:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo bad\n\n  release-dry-run:\n',
     )),
-    /build-r3d 作业级必须声明 defaults\.run\.shell: bash/,
+    /已关停 build-r3d/,
+    '重新注入 build-r3d 作业必红',
+  );
+  assert.throws(
+    () => assertReleaseTwoStageSecurity(base.replace(
+      '        default: prerelease\n',
+      '        default: prerelease\n      rebuild_r3d:\n        type: boolean\n        default: false\n',
+    )),
+    /rebuild_r3d/,
+    '重新注入 rebuild_r3d 触发输入必红',
+  );
+  assert.throws(
+    () => assertReleaseTwoStageSecurity(base.replace(
+      '          name: for3d-wasm\n',
+      '          name: r3d-dist-linux-x64\n',
+    )),
+    /r3d-dist/,
+    '重新注入 r3d-dist-* 产物上传或下载必红',
   );
   // 7) 去掉 guard 中对 changelog.d/ 散落片段的检查 → 必红
   assert.throws(
@@ -2204,16 +2121,14 @@ test('release.yml：两段式安全守卫负向变异自检（直推 main / 漏�
     /禁止 export GIT_CONFIG_\*/,
     '退回 export GIT_CONFIG_* 必红',
   );
-  // 10) build-r3d win32-x64 Defender 排除负向变异：移除步骤或漏掉 $env:RUNNER_TEMP → 必红
+  // 10) 权利暂停负向变异：在 release-dry-run 中重新注入 --meta-dir out/release/r3d-dist → 必红
   assert.throws(
-    () => assertReleaseTwoStageSecurity(base.replace('Add-MpPreference', 'Write-Output')),
-    /Windows Defender 排除目录/,
-    '移除 build-r3d Defender 排除必红',
-  );
-  assert.throws(
-    () => assertReleaseTwoStageSecurity(base.replace('$env:RUNNER_TEMP, ', '')),
-    /\$env:RUNNER_TEMP/,
-    'build-r3d Defender 排除漏掉 $env:RUNNER_TEMP 必红',
+    () => assertReleaseTwoStageSecurity(base.replace(
+      '            --skip-r3d \\',
+      '            --meta-dir out/release/r3d-dist \\',
+    )),
+    /禁止触发 r3d 公开打包或组装/,
+    '在 release.yml 重新注入 r3d-dist 组装必红',
   );
   // 11) item:2863 负向变异：
   //     - Stage B（publish-release）删 env.VERSION / 写错 step output / 删 check-release → 必红
@@ -5611,7 +5526,7 @@ test('ci.yml：push main 零 paths 过滤；env-smoke 汇总门名不变，无 c
   }
 });
 
-test('流水线不测 macOS：全部流程里只有 release.yml 编 macOS 版渲染程序那一路用 GitHub 的 macOS 机器；发版手册与自动生成的发版合并请求都写着由维护者在自己的 Mac 上测', () => {
+test('流水线不测 macOS：全部工作流零 GitHub macOS 机器（build-r3d 已权利暂停）；发版手册与自动生成的发版合并请求都写着由维护者在自己的 Mac 上测', () => {
   // 每用到一次记一条：runs-on 和矩阵里的任何 macos 字样；其余地方只认托管镜像名（由脚本算出来再传给 runs-on 也算）
   const macosUses = (file, text) => Object.entries(parseYaml(text, { strict: true, uniqueKeys: true }).jobs)
     .flatMap(([name, { 'runs-on': runsOn, strategy, ...rest }]) => [
@@ -5619,14 +5534,14 @@ test('流水线不测 macOS：全部流程里只有 release.yml 编 macOS 版渲
       ...JSON.stringify(rest).matchAll(/macos-(?:\d|latest)[\w.-]*/gi),
     ].map(([label]) => `${file} 的 ${name} 用 ${label}`));
   const uses = fs.readdirSync(path.join(REPO, '.github/workflows')).filter(f => /\.ya?ml$/.test(f)).flatMap(f => macosUses(f, read(`.github/workflows/${f}`)));
-  assert.deepEqual(uses, ['release.yml 的 build-r3d 用 macos-26'],
+  assert.deepEqual(uses, [],
     `流水线里用到 macOS 机器的地方变了，现在是：${uses.join('；') || '无'}。不要往流水线里加 GitHub 的 macOS 机器：它常排不上队，会把发版卡住。macOS 由维护者发版前在自己的 Mac 上测，要加测的内容写进 tools/smoke-packed-packages.mjs（docs/RELEASING.md 步骤 1）`);
 
-  // 守卫自己要会报错：矩阵里加一路、由脚本算出 macOS 镜像名、在准用的那个任务里再加一路，都得认出来
+  // 守卫自己要会报错：矩阵里加一路、由脚本算出 macOS 镜像名、在 release.yml 误加 macOS 机器，都得认出来
   for (const [file, from, to, want] of [
     ['ci.yml', 'os: [ubuntu-24.04, windows-2025]', 'os: [ubuntu-24.04, macos-26, windows-2025]', ['ci.yml 的 env-smoke-matrix 用 macos-26']],
     ['ci.yml', `windows_runs_on='["windows-2025"]'`, `windows_runs_on='["macos-latest"]'`, ['ci.yml 的 filter 用 macos-latest']],
-    ['release.yml', '          - platform: linux-x64\n', `          - platform: darwin-x64\n            runs_on: '["macos-15"]'\n          - platform: linux-x64\n`, ['release.yml 的 build-r3d 用 macos-26', 'release.yml 的 build-r3d 用 macos-15']],
+    ['release.yml', '    runs-on: ubuntu-24.04\n    timeout-minutes: 25', '    runs-on: macos-15\n    timeout-minutes: 25', ['release.yml 的 build-for3d-wasm 用 macos-15']],
   ]) {
     const text = read(`.github/workflows/${file}`), changed = text.replace(from, to);
     assert.notEqual(changed, text, `${file} 里找不到「${from}」，这条自检要跟着改`);

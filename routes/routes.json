@@ -15,7 +15,7 @@
       "title": "原生渲染入口",
       "entry": "engine/render/native.mjs",
       "tools": ["engine/native/prepare.mjs", "engine/render/native.mjs"],
-      "runtime": "beiming-r3d 仓内源码运行时 0.1.0-checkout（packages/r3d，Rust + Bevy），发版编好的由 beiming install r3d 装进默认缓存并自动找到；自己构建的由 node engine/native/runtime.mjs build 放到仓库外缓存，用环境变量 R3D_BIN 指向可执行文件",
+      "runtime": "beiming-r3d 仓内源码运行时 0.1.0-checkout（packages/r3d，Rust + Bevy）。权利核验期间已暂停公开归档分发与自动拉取（beiming install r3d 默认拒绝）；商业与默认出片请使用已清权 A/C/D 路线",
       "contract": "作品 film.tsx 只读 useCurrentFrame()；素材由 prepare 放进作品的 media/"
     },
     "offscreen": {
@@ -85,6 +85,8 @@
       "backends": ["native"],
       "defaultRenderer": "native",
       "renderers": ["native", "page"],
+      "distributionStatus": "suspended-rights-hold",
+      "autoInstall": false,
       "upstream": [
         {
           "name": "RAEA",
@@ -92,9 +94,11 @@
           "license": "FSL-1.1-ALv2",
           "pinned": "0.1.0-checkout",
           "distributed": false,
+          "distributionStatus": "suspended-rights-hold",
+          "autoInstall": false,
           "env": "R3D_BIN",
           "role": "原生 GPU 运行时（仓内源码位于 packages/r3d/，由 node engine/native/runtime.mjs build 构建到仓库外缓存，见 2026-12-07 决定 D21）；BNE 是本仓库在其之上的通用原生层",
-          "use": "按 2026-12-07 决定 D21 保留在仓内 packages/r3d/ 从源码构建，编译产物不入 git，由 engine/native/runtime.lock.json 锁定源码树哈希",
+          "use": "按 2026-12-07 决定 D21 保留在仓内 packages/r3d/ 供权利核验与源码审计，编译产物不入 git；权利核验期间已暂停公开归档分发与自动拉取，商业与默认出片请走已清权 A/C/D 路线",
           "internalDirs": ["examples/r3d", "docs/r3d", "packages/r3d"],
           "naming": "技术说明、署名与许可说明里如实写 RAEA；不得用作我方的产品名、路线名、目录名或文件名（D04 / D21）"
         },
@@ -136,7 +140,7 @@
           "requires": ["python", "chrome"] },
         { "stage": "check", "title": "预检：运行时版本与哈希、git 工作树、FFmpeg、素材哈希（不启动 GPU）",
           "run": ["beiming", "b", "preflight", "{dir}"],
-          "env": { "R3D_BIN": { "describe": "渲染程序用 beiming install r3d 装（装 npm 包或 beiming setup 时已自动装过），装好自动找到，不用设；自己编译的才填它的完整路径", "required": false } },
+          "env": { "R3D_BIN": { "describe": "权利核验期间已暂停公开归档分发与自动拉取（npm postinstall 与 beiming setup 均自动跳过，beiming install r3d 默认拒绝）；商业与默认出片请走已清权 A/C/D 路线，仅本地自编调试时填完整路径", "required": false } },
           "requires": ["r3d", "ffmpeg"] },
         { "stage": "check", "title": "改完后跑仓库规范检查",
           "run": ["npm", "run", "check:repo"] }

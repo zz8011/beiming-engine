@@ -311,7 +311,8 @@ test('resolveRuntime：源码树漂移、构建过期、缺清单、版本不符
 });
 
 test('命令行：已移除 fetch（exit 2）；status 未设 R3D_BIN（exit 3，两行 stderr）；hash 报告实时源码树', () => {
-  const env = { ...process.env };
+  const emptyCache = join(tmpdir(), `bm-runtime-empty-cache-${process.pid}`);
+  const env = { ...process.env, XDG_CACHE_HOME: emptyCache, LOCALAPPDATA: emptyCache };
   delete env.R3D_BIN;
   const oldFetch = spawnSync(process.execPath, [ENTRY, 'fetch', '--json'], { encoding: 'utf8', env, timeout: 30000 });
   assert.equal(oldFetch.status, EXIT.USAGE);

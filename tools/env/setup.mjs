@@ -43,7 +43,7 @@ const HELP = `北冥 · 一键建环境（幂等，可重复运行）
   2 浏览器   安装 playwright-core 1.63.0 配套的 chromium-headless-shell r1243（不会拉更新的版本）
   3 Python   在目录内建 .venv（Python 3.12）并按 requirements.lock 安装（带哈希校验，只用二进制轮子）；装完预先导入一次
   4 git      （做片目录）没有 git 仓库时 git init，B 路线要用；（仓库）有 .githooks/ 时设 core.hooksPath
-  5 渲染程序 （做片目录）B 路线用的，装包时没跟着装上就在这里补；装不上只提醒，不挡别的路线
+  5 渲染程序 （做片目录）B 路线原生运行时因权利核验已暂停自动拉取，自动跳过（skipped (rights-hold)），不影响 A/C/D 路线
 
 选项：
   --dry-run          只列出每一步会做什么，不下载、不写文件
@@ -255,12 +255,14 @@ async function stepPython(o, spec) {
   finishStep(s, 'done', `${uv ? 'uv' : 'pip'}：${v.found}${v.detail ? `；${v.detail}` : ''}`);
 }
 
-// 装 npm 包时本来会自动装；npm 12 起默认不跑依赖包的安装脚本，那一下网断了也装不上，都在这里补。
-// setup 是使用者自己敲的，流水线（CI）里也照装；不想装就设 BEIMING_SKIP_R3D_INSTALL
+// 权利核验期间已暂停自动拉取未清权 B 路线预编译归档（beiming-r3d）；本步骤以 skipped (rights-hold) 报告且不阻断 A/C/D 路线。
 export async function stepRenderer(o) {
-  const s = step('renderer', '原生渲染程序（只有 B 路线用；前面几步都做完了，不做 B 路线可以按 Ctrl-C 停在这里）');
+  const s = step('renderer', '原生渲染程序（B 路线因权利核验已暂停自动拉取，不影响 A/C/D 路线）');
   onCleanup(cleanupAll);   // 下到一半按 Ctrl-C，半截的安装包也清掉
   const r = await installRuntime({ postinstall: true, dryRun: !!o['dry-run'], timeoutMs: 120_000, env: { ...process.env, CI: '' } });
+  if (r.reason === 'rights-hold') {
+    return finishStep(s, 'skipped', 'skipped (rights-hold)：B 路线原生运行时因权利核验已暂停自动拉取，不影响 A/C/D 路线环境安装');
+  }
   if (r.status === 'cached') return finishStep(s, 'skipped', `已经装好：${r.version}`);
   if (r.status === 'dry-run') return finishStep(s, 'planned', `下载 ${r.source}`);
   if (r.reason === 'skip-env') return finishStep(s, 'skipped', 'BEIMING_SKIP_R3D_INSTALL');
