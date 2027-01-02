@@ -55,14 +55,16 @@ function fakeRuntime({ version = LOCK.version, sourceTree = LOCK.sourceTree, bod
   return { dir, exe, sha };
 }
 
-test('setup 装渲染程序：没有能下载的编好的包时只记成没装上，说清不影响别的路线，不让整个 setup 失败', async () => {
+test('setup 装渲染程序：权利暂停期间以 skipped (rights-hold) 跳过且零网络请求，不影响 A/C/D 路线', async () => {
   const cache = fs.mkdtempSync(path.join(os.tmpdir(), 'beiming-r3d-step-')), names = ['XDG_CACHE_HOME', 'LOCALAPPDATA', 'BEIMING_R3D_MIRROR', 'BEIMING_SKIP_R3D_INSTALL'];
   const old = names.map(n => process.env[n]);
   Object.assign(process.env, { XDG_CACHE_HOME: cache, LOCALAPPDATA: cache, BEIMING_R3D_MIRROR: 'http://127.0.0.1:9', BEIMING_SKIP_R3D_INSTALL: '' });
   try {
     const s = await stepRenderer({});
-    assert.equal(s.status, 'missing', s.detail);
-    assert.match(s.detail, /^不影响别的路线/);
+    assert.equal(s.status, 'skipped', s.detail);
+    assert.match(s.detail, /skipped \(rights-hold\)/);
+    assert.match(s.detail, /不影响 A\/C\/D 路线/);
+    assert.deepEqual(fs.readdirSync(cache), [], 'rights-hold 跳过期间不得写入缓存目录');
   } finally {
     names.forEach((n, i) => { if (old[i] === undefined) delete process.env[n]; else process.env[n] = old[i]; });
     await fsRetryRm(cache, { recursive: true, force: true });

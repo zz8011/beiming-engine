@@ -16,7 +16,12 @@ const ENTRIES = [
   'examples/r3d/tools/prepare.mjs', 'examples/r3d/tools/render.mjs', 'examples/r3d/tools/export-kun.mjs', 'examples/r3d/tools/export-kun-validate.mjs',
 ];
 const run = (args, env = process.env) => spawnSync(process.execPath, args, { cwd: ROOT, encoding: 'utf8', env, timeout: 60000 });
-const noRuntime = () => { const env = { ...process.env }; delete env.R3D_BIN; return env; };
+const EMPTY_CACHE = join(tmpdir(), `bm-contract-empty-cache-${process.pid}`);
+const noRuntime = () => {
+  const env = { ...process.env, XDG_CACHE_HOME: EMPTY_CACHE, LOCALAPPDATA: EMPTY_CACHE };
+  delete env.R3D_BIN;
+  return env;
+};
 // 只核对本次 --help 调用自己做了什么：预加载钩子记录每一次文件系统写操作与每一次起子进程，
 // 不看整仓 git status 前后差（并发跑别的测试时会在 films/、out/ 建临时目录，会被误算成这里产生的副作用）
 function withWriteSpy(t, baseEnv = noRuntime()) {

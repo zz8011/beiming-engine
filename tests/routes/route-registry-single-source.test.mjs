@@ -202,3 +202,26 @@ test('project.js 导出常量与 repo-check core/_shared.mjs 全部与唯一路�
   assert.deepEqual(normalizeRoute('beiming'), { id: 'a', legacy: true });
   assert.deepEqual(normalizeRoute('c-style'), { id: 'c', legacy: false });
 });
+
+test('B 路线权利暂停态校验：distributionStatus === suspended-rights-hold、autoInstall === false 且无自动装过误导文案', () => {
+  const { raw, error } = readRegistry(ROOT);
+  assert.equal(error, null);
+  const routeB = raw.routes.find(r => r.id === 'b');
+  assert.ok(routeB, 'routes/routes.json 缺少 B 路线');
+  assert.equal(routeB.distributionStatus, 'suspended-rights-hold', 'routes[b].distributionStatus 必须为 suspended-rights-hold');
+  assert.equal(routeB.autoInstall, false, 'routes[b].autoInstall 必须为 false');
+
+  const raea = routeB.upstream.find(u => u.name === 'RAEA');
+  assert.ok(raea, 'routes[b].upstream 缺少 RAEA 条目');
+  assert.equal(raea.distributed, false, 'RAEA.distributed 必须保持 false');
+  assert.equal(raea.distributionStatus, 'suspended-rights-hold', 'RAEA.distributionStatus 必须为 suspended-rights-hold');
+  assert.equal(raea.autoInstall, false, 'RAEA.autoInstall 必须为 false');
+
+  const nativeRuntimeText = String(raw.renderers?.native?.runtime ?? '');
+  assert.doesNotMatch(nativeRuntimeText, /装进默认缓存并自动找到|已自动装过/, 'renderers.native.runtime 不得包含自动安装误导文案');
+  assert.match(nativeRuntimeText, /暂停/, 'renderers.native.runtime 应明确说明权利暂停状态');
+
+  const bNextText = JSON.stringify(routeB.next ?? []);
+  assert.doesNotMatch(bNextText, /自动装过|装进默认缓存并自动找到/, 'routes[b].next 不得包含自动装过误导文案');
+  assert.match(bNextText, /暂停/, 'routes[b].next 应明确说明权利暂停状态与已清权 A/C/D 路线');
+});

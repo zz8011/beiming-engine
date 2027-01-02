@@ -1227,7 +1227,7 @@
     },
     "tests/native/install.test.mjs": {
       "timing": 4,
-      "rawFs": 27
+      "rawFs": 21
     },
     "tests/native/ktx2-bridge.test.mjs": {
       "rawFs": 1
