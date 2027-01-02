@@ -382,6 +382,13 @@ test('Wave 1B DOP Optics L2 负测：非法枚举、类型错配、顶层误放�
 
   // 7) optics 下未知字段（触发 optics.additionalProperties: false）
   assertDopFail(withOptics({ focal_length_mm: 50, unknown_dop_field: 'x' }), '/shots/0/optics');
+
+  // 8) S1 反放宽守卫：v2.6.0 未实现的 cut_intent / shared_clock_group 与任意未知键 foo_bar 均保持 fail-closed 拒收
+  assert.equal(DIRECTOR_SPEC_SCHEMA.additionalProperties, false);
+  assert.equal(DIRECTOR_SPEC_SCHEMA.$defs.shot.additionalProperties, false);
+  for (const extra of [{ cut_intent: 'hard_cut' }, { shared_clock_group: 'portal_cli_01' }, { foo_bar: 'unknown' }]) {
+    assertDopFail(baseSpec({ shots: [{ shot_id: 'S001', duration_sec: 2, render_tier: 'webgpu_final', ...extra }] }), '/shots/0');
+  }
 });
 
 test('PR-E0 + Wave 1B 样本分母守卫：正负样本均 > 0 并打印真实分母', (t) => {

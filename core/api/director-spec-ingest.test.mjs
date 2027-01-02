@@ -11,8 +11,9 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import test from 'node:test';
 import { fsRetryRm } from '../foundation/atomic-fs.mjs';
-import { CoreError } from '../kernel/errors.mjs';
+import { CoreError, formatErrorEnvelope } from '../kernel/errors.mjs';
 import { compileDirectorSpecToFilmIR } from '../kernel/director-spec.mjs';
+import { applyConfirmedDirectorSpecDowngrade, preflightDirectorSpecCompat } from '../kernel/director-spec-compat.mjs';
 import * as apiBarrel from './index.mjs';
 import { INGEST_RECEIPT_VERSION, MAX_SPEC_BYTES, acquireOutDirLock, ingestDirectorSpec, releaseOutDirLock } from './director-spec-ingest.mjs';
 import { assertValidPlan } from './stream-sink.mjs';
@@ -789,4 +790,106 @@ test('17. 回归（Codex R2）：大写 S001/S002 经 DirectorSpec 编译贯通 
     const mutated = { ...plan, shots: [{ ...plan.shots[0], id: badId }, plan.shots[1]] };
     assert.throws(() => assertValidPlan(mutated), /镜头 id/, `assertValidPlan 必须拒绝非法 shot_id=${badId}`);
   }
+});
+
+test('18. S1 方案 B：ingest 端未确认含 cut_intent/shared_clock_group 必须 fail-closed 拒收并返回结构化 compatPreflight，确认降级后可正常入库', async () => {
+  const raw = scripterPr50Fixture();
+  raw.shots[0].cut_intent = 'portal_occlusion';
+  raw.shots[0].shared_clock_group = 'portal_cli_01';
+
+  await withTempDir(async (dir) => {
+    const specPath = path.join(dir, 'director.spec.v2.json');
+    const outDir = path.join(dir, 'out');
+    writeFileSync(specPath, JSON.stringify(raw, null, 2));
+
+    // API 路径：fail-closed 拒收，携带完整 compatPreflight，且不得落盘
+    let caught;
+    try {
+      await ingestDirectorSpec(raw, { outDir });
+    } catch (err) {
+      caught = err;
+    }
+    assert.ok(caught instanceof CoreError);
+    assert.equal(caught.code, 'DIRECTORSPEC_SCHEMA_INVALID');
+    assert.equal(caught.httpStatus, 400);
+    assert.equal(caught.details?.compatPreflight?.targetEngineVersion, '2.6.0');
+    assert.equal(caught.details?.compatPreflight?.findings?.length, 2);
+    assert.equal(existsSync(outDir), false, '拒收时不得创建或写入 outDir');
+
+    // CLI --json 路径：非 0 退出码且 stderr JSON 含结构化 compatPreflight
+    const cliFail = await runIngestCli(['--input', specPath, '--out-dir', outDir, '--json']);
+    assert.notEqual(cliFail.code, 0);
+    const errPayload = JSON.parse(cliFail.stderr);
+    assert.equal(errPayload.ok, false);
+    assert.equal(errPayload.error.code, 'DIRECTORSPEC_SCHEMA_INVALID');
+    assert.equal(errPayload.compatPreflight.targetEngineVersion, '2.6.0');
+    assert.equal(errPayload.compatPreflight.findings.length, 2);
+    assert.equal(existsSync(outDir), false);
+
+    // 显式人工确认降级后，downgradedSpec 通过 ingestDirectorSpec 并正常原子落盘
+    const preflight = preflightDirectorSpecCompat(raw);
+    const downgraded = applyConfirmedDirectorSpecDowngrade(raw, {
+      targetEngineVersion: '2.6.0',
+      confirmedBy: 'director.lin',
+      confirmedAt: '2027-01-02T07:05:00.000Z',
+      reason: 'Confirmed fallback to v2.6.0 default hard cut & independent shot clocks.',
+      approvals: preflight.findings.map(f => ({
+        shotIndex: f.shotIndex,
+        shotId: f.shotId,
+        field: f.field,
+        downgradeOption: f.downgradeOptions[0].id,
+      })),
+    });
+    const okRes = await ingestDirectorSpec(downgraded.downgradedSpec, { outDir });
+    assert.equal(okRes.ok, true);
+    assert.equal(existsSync(path.join(outDir, 'ingest-receipt.json')), true);
+  });
+});
+
+test('19. 脱敏负测（Codex P2 #2）：含凭据的非法 cut_intent / shared_clock_group 值不经 API 错误与 CLI stderr 的 compatPreflight 泄漏', async () => {
+  const sensitiveKey = 'password';
+  const leaks = ['top-secret-password-999', 'sk-live-secret-888'];
+  const credentialBearingValue = () => ({ [sensitiveKey]: leaks[0], apiKey: leaks[1] });
+  const raw = scripterPr50Fixture();
+  raw.shots[0].cut_intent = credentialBearingValue();
+  raw.shots[0].shared_clock_group = credentialBearingValue();
+  const assertRedacted = (label, text) => {
+    for (const leak of leaks) assert.equal(text.includes(leak), false, `${label} 泄漏明文凭据`);
+    assert.ok(text.includes('[已脱敏]'), `${label} 应呈现脱敏标记`);
+  };
+
+  await withTempDir(async (dir) => {
+    const specPath = path.join(dir, 'director.spec.v2.json');
+    const outDir = path.join(dir, 'out');
+    writeFileSync(specPath, JSON.stringify(raw, null, 2));
+
+    let caught;
+    try {
+      await ingestDirectorSpec(raw, { outDir });
+    } catch (err) {
+      caught = err;
+    }
+    assert.ok(caught instanceof CoreError);
+    assert.equal(caught.code, 'DIRECTORSPEC_SCHEMA_INVALID');
+    assert.equal(caught.details?.compatPreflight?.findings?.length, 2);
+    assertRedacted('API CoreError.toJSON()', JSON.stringify(caught.toJSON()));
+    assertRedacted('API error.details.compatPreflight', JSON.stringify(caught.details.compatPreflight));
+    assertRedacted('formatErrorEnvelope()', JSON.stringify(formatErrorEnvelope('item4433-redaction', [caught])));
+
+    const asJson = await runIngestCli(['--input', specPath, '--out-dir', outDir, '--json']);
+    assert.notEqual(asJson.code, 0);
+    assert.equal(asJson.stdout, '');
+    const errPayload = JSON.parse(asJson.stderr);
+    assert.equal(errPayload.error.code, 'DIRECTORSPEC_SCHEMA_INVALID');
+    assert.equal(errPayload.compatPreflight.findings.length, 2);
+    assertRedacted('CLI --json stderr 原文', asJson.stderr);
+    assertRedacted('CLI --json 顶层 compatPreflight', JSON.stringify(errPayload.compatPreflight));
+
+    const asText = await runIngestCli(['--input', specPath, '--out-dir', outDir]);
+    assert.notEqual(asText.code, 0);
+    for (const leak of leaks) {
+      assert.equal(`${asText.stdout}${asText.stderr}`.includes(leak), false, 'CLI 人类可读输出泄漏明文凭据');
+    }
+    assert.equal(existsSync(outDir), false);
+  });
 });

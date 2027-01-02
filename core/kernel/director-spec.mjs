@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { CoreError, copyJson, plainRecord, pointer, unsafeKey } from './errors.mjs';
+import { attachCompatPreflight, preflightDirectorSpecCompat } from './director-spec-preflight.mjs';
 import { compileFilmIR, isSafeRelativeModulePath } from './film-ir.mjs';
 import { checkCreativeContracts, checkShotLookLock } from './creative-gate.mjs';
 import { OTIO_SCHEMA_VERSION, filmIrToOtio, isValidShotId } from './otio-spine.mjs';
@@ -235,7 +236,15 @@ function prepareSpec(spec, rawOptions = {}) {
   }
   if (!validateSchema(clean)) {
     const first = validateSchema.errors[0];
-    fail('DIRECTORSPEC_SCHEMA_INVALID', first.instancePath || '/', first.params, `${first.keyword}: ${first.message}`);
+    const compatPreflight = preflightDirectorSpecCompat(clean);
+    const err = new CoreError({
+      code: 'DIRECTORSPEC_SCHEMA_INVALID',
+      path: first.instancePath || '/',
+      received: first.params,
+      expected: `${first.keyword}: ${first.message}`,
+    });
+    if (!compatPreflight.compatible) attachCompatPreflight(err, compatPreflight);
+    throw err;
   }
   const nonBlank = (v, p) => { if (v !== undefined && !v.trim()) fail('DIRECTORSPEC_SCHEMA_INVALID', p, v, '非空非空白字符串'); };
   nonBlank(clean.project_title, '/project_title');

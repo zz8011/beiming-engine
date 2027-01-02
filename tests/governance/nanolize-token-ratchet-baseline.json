@@ -20,8 +20,8 @@
       "tokens": 3503
     },
     "core/api/director-spec-ingest.mjs": {
-      "loc": 508,
-      "tokens": 4641
+      "loc": 509,
+      "tokens": 4662
     },
     "core/api/doc-digest.mjs": {
       "loc": 36,
@@ -599,13 +599,21 @@
       "loc": 148,
       "tokens": 1806
     },
+    "core/kernel/director-spec-compat.mjs": {
+      "loc": 233,
+      "tokens": 1631
+    },
+    "core/kernel/director-spec-preflight.mjs": {
+      "loc": 134,
+      "tokens": 821
+    },
     "core/kernel/director-spec.mjs": {
-      "loc": 530,
-      "tokens": 7142
+      "loc": 539,
+      "tokens": 7191
     },
     "core/kernel/errors.mjs": {
-      "loc": 199,
-      "tokens": 2350
+      "loc": 203,
+      "tokens": 2351
     },
     "core/kernel/film-ir.mjs": {
       "loc": 416,
@@ -616,8 +624,8 @@
       "tokens": 620
     },
     "core/kernel/index.mjs": {
-      "loc": 15,
-      "tokens": 70
+      "loc": 16,
+      "tokens": 75
     },
     "core/kernel/interp.mjs": {
       "loc": 167,

@@ -496,7 +496,8 @@ async function runCli(argv) {
     return 0;
   } catch (err) {
     const core = err instanceof CoreError ? err : new CoreError({ code: 'INVALID_ARGUMENT', path: '/ingest', received: err?.code ?? err?.name ?? 'error', expected: '可写输出目录与合法 DirectorSpec 输入', message: err?.message ?? String(err) });
-    const payload = { ok: false, error: core.toJSON() };
+    const compatPreflight = core.details?.compatPreflight;
+    const payload = { ok: false, error: core.toJSON(), ...(compatPreflight ? { compatPreflight } : {}) };
     const out = asJson ? `${JSON.stringify(payload)}\n` : `DirectorSpec v2 ingest FAILED [${core.code}] ${core.path}: ${core.message}\n`;
     process.stderr.write(out);
     return core.exitCode || 1;
