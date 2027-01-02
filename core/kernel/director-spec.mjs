@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { CoreError, copyJson, plainRecord, pointer, unsafeKey } from './errors.mjs';
-import { attachCompatPreflight, preflightDirectorSpecCompat, registerDirectorSpecValidator } from './director-spec-compat.mjs';
+import { attachCompatPreflight, preflightDirectorSpecCompat } from './director-spec-preflight.mjs';
 import { compileFilmIR, isSafeRelativeModulePath } from './film-ir.mjs';
 import { checkCreativeContracts, checkShotLookLock } from './creative-gate.mjs';
 import { OTIO_SCHEMA_VERSION, filmIrToOtio, isValidShotId } from './otio-spine.mjs';
@@ -472,7 +472,6 @@ function compilePreparedToFilmIR({ clean, options: opts, fps, fpsText, size, sho
 
 /** 校验 DirectorSpec v2 并返回深冻结的规范化副本（零输入变异、Fail-Closed）。 */
 export const validateDirectorSpec = (spec, options = {}) => prepareSpec(spec, options).clean;
-registerDirectorSpecValidator(validateDirectorSpec);
 
 /** 确定性编译 DirectorSpec v2 -> 经 film-ir.mjs 真实校验的 FilmIR 计划（5 组导演字段落入 extensions，音频锚点落入 events）。 */
 export const compileDirectorSpecToFilmIR = (spec, options = {}) => compilePreparedToFilmIR(prepareSpec(spec, options));

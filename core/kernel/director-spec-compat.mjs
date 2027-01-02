@@ -1,48 +1,27 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
-// DirectorSpec v2 面向 beiming-engine@2.6.0 的显式兼容性预检拒收与留痕降级协议（方案 B，Fail-Closed，零静默丢字段）。
+// DirectorSpec v2 面向 beiming-engine@2.6.0 的显式人工确认留痕降级（方案 B 第二步，Fail-Closed，零静默丢字段）。
+// 预检与报告在 director-spec-preflight.mjs；这里静态引用完整 validateDirectorSpec，
+// 只导入本模块、不先导入 director-spec.mjs 时结果也完全一致（不存在仅 Schema 校验的降级路径）。
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
 import { CoreError, copyJson, plainRecord, pointer } from './errors.mjs';
-import { SchemaRegistry } from './schema.mjs';
+import { DIRECTOR_SPEC_VERSION, validateDirectorSpec } from './director-spec.mjs';
+import {
+  DIRECTOR_SPEC_TARGET_ENGINE_VERSION,
+  UNSUPPORTED_V2_6_0_SHOT_FIELDS,
+  attachCompatPreflight,
+  preflightDirectorSpecCompat,
+} from './director-spec-preflight.mjs';
 
-export const DIRECTOR_SPEC_TARGET_ENGINE_VERSION = '2.6.0';
-export const UNSUPPORTED_V2_6_0_SHOT_FIELDS = Object.freeze(['cut_intent', 'shared_clock_group']);
+export {
+  DIRECTOR_SPEC_TARGET_ENGINE_VERSION,
+  UNSUPPORTED_V2_6_0_SHOT_FIELDS,
+  attachCompatPreflight,
+  preflightDirectorSpecCompat,
+};
 
-const SCHEMA_VERSION = 'beiming.directorspec.v2';
 const UNSUPPORTED_FIELD_SET = new Set(UNSUPPORTED_V2_6_0_SHOT_FIELDS);
 const ISO_8601_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
-
-let registeredValidator = null;
-let fallbackSchemaValidator = null;
-
-/** 由 director-spec.mjs 注册严格校验器，避免文件级循环依赖。 */
-export function registerDirectorSpecValidator(validator) {
-  registeredValidator = validator;
-}
-
-function getFallbackValidator() {
-  if (!fallbackSchemaValidator) {
-    const schemaPath = fileURLToPath(new URL('./director-spec.schema.json', import.meta.url));
-    const schema = copyJson(JSON.parse(readFileSync(schemaPath, 'utf8')));
-    const compiled = new SchemaRegistry().compile(schema);
-    fallbackSchemaValidator = (spec) => {
-      const clean = deepSortFreeze(copyJson(spec));
-      if (!compiled(clean)) {
-        const first = compiled.errors[0];
-        throw new CoreError({
-          code: 'DIRECTORSPEC_SCHEMA_INVALID',
-          path: first.instancePath || '/',
-          received: first.params,
-          expected: `${first.keyword}: ${first.message}`,
-        });
-      }
-      return clean;
-    };
-  }
-  return fallbackSchemaValidator;
-}
 
 function deepFreeze(value) {
   if (value === null || typeof value !== 'object') return value;
@@ -52,14 +31,6 @@ function deepFreeze(value) {
   }
   for (const key of Object.keys(value)) deepFreeze(value[key]);
   return Object.freeze(value);
-}
-
-function deepSortFreeze(value) {
-  if (value === null || typeof value !== 'object') return value;
-  if (Array.isArray(value)) return Object.freeze(value.map(deepSortFreeze));
-  const out = {};
-  for (const key of Object.keys(value).sort()) out[key] = deepSortFreeze(value[key]);
-  return Object.freeze(out);
 }
 
 const canonicalJson = value => (value === null || typeof value !== 'object' ? JSON.stringify(value)
@@ -83,104 +54,6 @@ function assertSupportedTargetEngine(targetEngineVersion, path) {
       expected: DIRECTOR_SPEC_TARGET_ENGINE_VERSION,
     });
   }
-}
-
-function buildDowngradeOptions(field, value) {
-  if (field === 'cut_intent') {
-    if (value === 'hard_cut') {
-      return Object.freeze([Object.freeze({
-        id: 'drop_hard_cut_default',
-        label: '移除 cut_intent=hard_cut，按 v2.6.0 默认硬切执行',
-        semanticLoss: false,
-        summary: 'beiming-engine@2.6.0 镜头默认硬切，移除该字段后按默认硬切语义执行。',
-      })]);
-    }
-    if (value === 'portal_occlusion') {
-      return Object.freeze([Object.freeze({
-        id: 'drop_portal_occlusion_fallback_hard_cut',
-        label: '移除 cut_intent=portal_occlusion，降级为 v2.6.0 默认硬切（有语义损失）',
-        semanticLoss: true,
-        summary: '警告：beiming-engine@2.6.0 不会保留共享时钟与遮挡切镜语义，移除后将退化为普通硬切。',
-      })]);
-    }
-    return Object.freeze([Object.freeze({
-      id: 'drop_unsupported_cut_intent',
-      label: '移除 v2.6.0 不支持的 cut_intent 字段（有语义损失）',
-      semanticLoss: true,
-      summary: '警告：beiming-engine@2.6.0 不支持 shot.cut_intent 字段，移除后不会保留该切镜语义。',
-    })]);
-  }
-  return Object.freeze([Object.freeze({
-    id: 'drop_shared_clock_group_independent_clock',
-    label: '移除 shared_clock_group，降级为 v2.6.0 镜头独立时钟（有语义损失）',
-    semanticLoss: true,
-    summary: '警告：beiming-engine@2.6.0 不会保留共享时钟与遮挡切镜语义，移除后各镜头按独立时钟执行。',
-  })]);
-}
-
-function buildFindingReason(field, value) {
-  if (field === 'cut_intent') {
-    return `beiming-engine@${DIRECTOR_SPEC_TARGET_ENGINE_VERSION} 未实现 shot.cut_intent（收到 ${JSON.stringify(value)}），严格 Schema 保持 additionalProperties=false 并 fail-closed 拒收。`;
-  }
-  return `beiming-engine@${DIRECTOR_SPEC_TARGET_ENGINE_VERSION} 未实现 shot.shared_clock_group（收到 ${JSON.stringify(value)}），严格 Schema 保持 additionalProperties=false 并 fail-closed 拒收。`;
-}
-
-/** 将结构化预检报告挂到 CoreError 实例及其 toJSON() 输出（不放宽原有错误码与 HTTP 400 语义）。 */
-export function attachCompatPreflight(err, compatPreflight) {
-  const details = Object.freeze({ compatPreflight });
-  err.details = details;
-  err.toJSON = () => ({ ...CoreError.prototype.toJSON.call(err), details });
-  return err;
-}
-
-/**
- * 纯只读兼容性预检：扫描 spec.shots 自有属性中的 cut_intent / shared_clock_group。
- * 绝不修改入参；不吞掉非数组/非法 shots 类型（由严格 Schema 校验拒收）。
- */
-export function preflightDirectorSpecCompat(spec, options = {}) {
-  if (!plainRecord(options)) {
-    throw new CoreError({ code: 'DIRECTORSPEC_INVALID_OPTIONS', path: '/options', received: typeof options, expected: '预检选项对象' });
-  }
-  const targetEngineVersion = Object.hasOwn(options, 'targetEngineVersion')
-    ? ownProp(options, 'targetEngineVersion')
-    : DIRECTOR_SPEC_TARGET_ENGINE_VERSION;
-  assertSupportedTargetEngine(targetEngineVersion, '/targetEngineVersion');
-
-  const findings = [];
-  if (spec !== null && typeof spec === 'object' && !Array.isArray(spec) && Object.hasOwn(spec, 'shots')) {
-    const shots = ownProp(spec, 'shots');
-    if (Array.isArray(shots)) {
-      for (let i = 0; i < shots.length; i++) {
-        if (!Object.hasOwn(shots, i)) continue;
-        const shot = ownProp(shots, i);
-        if (shot === null || typeof shot !== 'object' || Array.isArray(shot)) continue;
-        const rawId = ownProp(shot, 'shot_id');
-        const shotId = typeof rawId === 'string' ? rawId : null;
-        for (const field of UNSUPPORTED_V2_6_0_SHOT_FIELDS) {
-          if (!Object.hasOwn(shot, field)) continue;
-          const rawValue = ownProp(shot, field);
-          const value = rawValue !== null && typeof rawValue === 'object' ? deepFreeze(structuredClone(rawValue)) : rawValue;
-          findings.push(Object.freeze({
-            shotIndex: i,
-            shotId,
-            instancePath: `/shots/${i}/${field}`,
-            field,
-            value,
-            reason: buildFindingReason(field, value),
-            downgradeOptions: buildDowngradeOptions(field, value),
-          }));
-        }
-      }
-    }
-  }
-
-  return Object.freeze({
-    compatible: findings.length === 0,
-    targetEngineVersion: DIRECTOR_SPEC_TARGET_ENGINE_VERSION,
-    schemaVersion: SCHEMA_VERSION,
-    requiresExplicitHumanConfirmation: findings.length > 0,
-    findings: Object.freeze(findings),
-  });
 }
 
 function validateConfirmation(confirmation, findings) {
@@ -297,7 +170,7 @@ function validateConfirmation(confirmation, findings) {
 
 /**
  * 受控留痕降级：仅在人工显式确认覆盖全部受影响 (shot, field) 后，克隆并仅删除已批准的
- * cut_intent / shared_clock_group 键，再经严格 validateDirectorSpec 校验（其他未知键仍被拒）。
+ * cut_intent / shared_clock_group 键，再经完整 validateDirectorSpec（Schema + 语义 + options）校验，其他未知键仍被拒。
  * 无预检问题时 fail-closed 抛 DIRECTORSPEC_DOWNGRADE_NOT_REQUIRED（禁止空降级）。
  */
 export function applyConfirmedDirectorSpecDowngrade(spec, confirmation, options = {}) {
@@ -335,13 +208,12 @@ export function applyConfirmedDirectorSpecDowngrade(spec, confirmation, options 
     }));
   }
 
-  const validator = registeredValidator ?? getFallbackValidator();
-  const downgradedSpec = validator(candidateSpec, options);
+  const downgradedSpec = validateDirectorSpec(candidateSpec, options);
   const downgradedSha256 = sha256Canonical(downgradedSpec);
 
   const downgradeRecord = Object.freeze({
     targetEngineVersion: DIRECTOR_SPEC_TARGET_ENGINE_VERSION,
-    schemaVersion: SCHEMA_VERSION,
+    schemaVersion: DIRECTOR_SPEC_VERSION,
     confirmedBy: verified.confirmedBy,
     confirmedAt: verified.confirmedAt,
     reason: verified.reason,

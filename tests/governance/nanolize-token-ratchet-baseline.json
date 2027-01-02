@@ -600,16 +600,20 @@
       "tokens": 1806
     },
     "core/kernel/director-spec-compat.mjs": {
-      "loc": 361,
-      "tokens": 2550
+      "loc": 233,
+      "tokens": 1631
+    },
+    "core/kernel/director-spec-preflight.mjs": {
+      "loc": 134,
+      "tokens": 821
     },
     "core/kernel/director-spec.mjs": {
-      "loc": 540,
-      "tokens": 7198
+      "loc": 539,
+      "tokens": 7191
     },
     "core/kernel/errors.mjs": {
-      "loc": 199,
-      "tokens": 2350
+      "loc": 203,
+      "tokens": 2351
     },
     "core/kernel/film-ir.mjs": {
       "loc": 416,

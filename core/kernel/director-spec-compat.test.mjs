@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 北冥引擎 Beiming Engine
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import * as kernelBarrel from './index.mjs';
-import { CoreError } from './errors.mjs';
+import { CoreError, formatErrorEnvelope } from './errors.mjs';
 import { DIRECTOR_SPEC_SCHEMA_PATH, DIRECTOR_SPEC_VERSION, validateDirectorSpec } from './director-spec.mjs';
 import {
   DIRECTOR_SPEC_TARGET_ENGINE_VERSION,
   UNSUPPORTED_V2_6_0_SHOT_FIELDS,
   applyConfirmedDirectorSpecDowngrade,
+  attachCompatPreflight,
   preflightDirectorSpecCompat,
 } from './director-spec-compat.mjs';
 
@@ -330,6 +332,126 @@ test('08. 并发稳定性与不可变性：并发执行多组降级产出确定�
   }
 });
 
+const COMPAT_MODULE_URL = new URL('./director-spec-compat.mjs', import.meta.url).href;
+
+function downgradeOutcome(spec, confirmation, options) {
+  try {
+    return { accepted: true, sha: applyConfirmedDirectorSpecDowngrade(spec, confirmation, options).downgradedSha256 };
+  } catch (err) {
+    return { accepted: false, code: err?.code ?? null, name: err?.constructor?.name ?? null };
+  }
+}
+
+/** 全新模块图里只导入 director-spec-compat.mjs，逐条执行确认降级并取回每条结果。 */
+function runStandaloneDowngrades(cases) {
+  const script = [
+    `const compat = await import(${JSON.stringify(COMPAT_MODULE_URL)});`,
+    'const outcomes = [];',
+    `for (const [spec, confirmation, options] of ${JSON.stringify(cases)}) {`,
+    '  let outcome;',
+    '  try {',
+    '    outcome = { accepted: true, sha: compat.applyConfirmedDirectorSpecDowngrade(spec, confirmation, options).downgradedSha256 };',
+    '  } catch (err) {',
+    '    outcome = { accepted: false, code: err?.code ?? null, name: err?.constructor?.name ?? null };',
+    '  }',
+    '  outcomes.push(outcome);',
+    '}',
+    "process.stdout.write(JSON.stringify(outcomes) + '\\n');",
+  ].join('\n');
+  const run = spawnSync(process.execPath, ['--input-type=module', '--eval', script], { encoding: 'utf8', timeout: 60_000 });
+  assert.equal(run.error, undefined, `独立导入子进程异常：${run.error?.message}`);
+  assert.equal(run.signal, null, `独立导入子进程被信号 ${run.signal} 终止：\n${run.stderr}`);
+  assert.equal(run.status, 0, `独立导入子进程退出码 ${run.status}：\n${run.stderr}`);
+  return JSON.parse(run.stdout);
+}
+
+test('10. 独立导入等价（Codex P2 #1）：只导入 director-spec-compat.mjs 时确认降级同样走完整 validateDirectorSpec 与 options', () => {
+  const hybrid = refClass => ({ required_3d_assets: [], blocking_zone: 'center', render_tier: 'hybrid_l1_ref', ref_class: refClass });
+  const withCutIntent = (shot0Extra = {}, mutate = () => {}) => {
+    const spec = scripterBaselineSpec({ cut_intent: 'hard_cut', ...shot0Extra });
+    mutate(spec);
+    return spec;
+  };
+  const cases = [
+    ['l3-hero', withCutIntent({ spatial_constraints: hybrid('l3_hero') }), { allowHybridTier: true }, 'DIRECTORSPEC_L3_HERO_BLOCKED'],
+    ['hybrid-disabled', withCutIntent({ spatial_constraints: hybrid('l1_blockout') }), {}, 'DIRECTORSPEC_HYBRID_TIER_DISABLED'],
+    ['hybrid-allowed', withCutIntent({ spatial_constraints: hybrid('l1_blockout') }), { allowHybridTier: true }, null],
+    ['story-digest', withCutIntent(), { storyContent: 'A different story that no longer matches the digest.' }, 'DIRECTORSPEC_STORY_DIGEST_MISMATCH'],
+    ['shot-id-case-collision', withCutIntent({}, spec => { spec.shots[1].shot_id = 's001'; }), {}, 'DIRECTORSPEC_SHOT_ID_COLLISION'],
+    ['frame-continuity', withCutIntent({}, spec => { spec.shots[1].duration_sec = 3; }), {}, 'DIRECTORSPEC_FRAME_CONTINUITY_ERROR'],
+    ['invalid-options', withCutIntent(), { tierBackends: [] }, 'DIRECTORSPEC_INVALID_OPTIONS'],
+    ['baseline', withCutIntent(), {}, null],
+  ].map(([name, spec, options, expectedCode]) => ({
+    name,
+    spec,
+    options,
+    expectedCode,
+    confirmation: makeConfirmation(preflightDirectorSpecCompat(spec).findings),
+  }));
+
+  const standalone = runStandaloneDowngrades(cases.map(c => [c.spec, c.confirmation, c.options]));
+  assert.equal(standalone.length, cases.length);
+  cases.forEach((c, i) => {
+    if (c.expectedCode) {
+      assert.equal(standalone[i].accepted, false, `${c.name}：独立导入不得放行`);
+      assert.equal(standalone[i].code, c.expectedCode, `${c.name}：独立导入必须抛 ${c.expectedCode}`);
+    } else {
+      assert.equal(standalone[i].accepted, true, `${c.name}：独立导入应通过完整校验，实际 ${JSON.stringify(standalone[i])}`);
+    }
+    assert.deepEqual(standalone[i], downgradeOutcome(c.spec, c.confirmation, c.options), `${c.name}：独立导入须与已加载 director-spec.mjs 的结果逐字段一致`);
+  });
+  negSamples += cases.filter(c => c.expectedCode).length;
+});
+
+const SENSITIVE_KEY = 'password';
+const LEAK_PASSWORD = 'top-secret-password-999';
+const LEAK_API_KEY = 'sk-live-secret-888';
+const credentialBearingValue = () => ({ [SENSITIVE_KEY]: LEAK_PASSWORD, apiKey: LEAK_API_KEY });
+
+test('11. 脱敏负测（Codex P2 #2）：含凭据的非法 cut_intent / shared_clock_group 值在预检报告、错误序列化与降级留痕里只以脱敏标记出现', () => {
+  const leaks = [LEAK_PASSWORD, LEAK_API_KEY];
+  const assertNoLeak = (label, text) => {
+    for (const leak of leaks) assert.equal(text.includes(leak), false, `${label} 泄漏明文凭据`);
+    negSamples += 1;
+  };
+  const assertRedacted = (label, text) => {
+    assertNoLeak(label, text);
+    assert.ok(text.includes('[已脱敏]'), `${label} 应呈现脱敏标记`);
+  };
+
+  const spec = scripterBaselineSpec({ cut_intent: credentialBearingValue(), shared_clock_group: credentialBearingValue() });
+  const original = JSON.stringify(spec);
+
+  const report = preflightDirectorSpecCompat(spec);
+  assert.equal(report.findings.length, 2);
+  assert.deepEqual(report.findings.map(f => f.value), [1, 2].map(() => ({ [SENSITIVE_KEY]: '[已脱敏]', apiKey: '[已脱敏]' })));
+  for (const [i, label] of ['预检报告整体', 'findings[0].reason', 'findings[1].reason'].entries()) {
+    assertRedacted(label, i === 0 ? JSON.stringify(report) : report.findings[i - 1].reason);
+  }
+  assert.equal(JSON.stringify(spec), original, '脱敏只作用于报告副本，入参原件不得被改写');
+  assert.ok(original.includes(LEAK_API_KEY), '样本非空：入参原件里确实带着明文凭据');
+
+  const err = assertCoreError(() => validateDirectorSpec(spec), 'DIRECTORSPEC_SCHEMA_INVALID');
+  assert.equal(err.details.compatPreflight.findings.length, 2);
+  assertRedacted('CoreError.toJSON()', JSON.stringify(err.toJSON()));
+  assertRedacted('error.details', JSON.stringify(err.details));
+  assertNoLeak('CoreError.message', err.message);
+  assertRedacted('formatErrorEnvelope()', JSON.stringify(formatErrorEnvelope('item4433-redaction', [err])));
+
+  const res = applyConfirmedDirectorSpecDowngrade(spec, makeConfirmation(report.findings));
+  assertRedacted('downgradeRecord 留痕', JSON.stringify(res.downgradeRecord));
+  assert.equal(res.originalSpec.shots[0].cut_intent[SENSITIVE_KEY], LEAK_PASSWORD, 'originalSpec 是调用方自己的文档，原样冻结返回');
+
+  // 错误序列化边界不信任传入方：手工塞进未脱敏报告，toJSON() 与 details 也只出脱敏版
+  const forged = attachCompatPreflight(new CoreError({ code: 'DIRECTORSPEC_SCHEMA_INVALID', path: '/shots/0/cut_intent' }), {
+    compatible: false,
+    findings: [{ field: 'cut_intent', value: credentialBearingValue(), reason: `收到 ${JSON.stringify(credentialBearingValue())}` }],
+  });
+  assertRedacted('手工挂载的报告 toJSON()', JSON.stringify(forged.toJSON()));
+  assertRedacted('手工挂载的报告 details', JSON.stringify(forged.details));
+});
+
+// 分母守卫必须排在文件最后：它统计的是前面各用例累加进 matrixSamples / negSamples 的样本数。
 test('09. 样本分母守卫：4 行矩阵与负测样本均非零', (t) => {
   assert.equal(matrixSamples, 4, `4 行矩阵样本必须为 4，实测=${matrixSamples}`);
   assert.ok(negSamples >= 25, `负测样本不足：${negSamples}`);

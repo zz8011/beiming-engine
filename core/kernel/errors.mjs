@@ -125,7 +125,11 @@ function printableText(value) {
   return redactAuthHeaderLines(redactText(json));
 }
 
-function printable(value, path = '', ancestors = new Set()) {
+/**
+ * 递归脱敏成可打印副本，与 CoreError 各字段同源：敏感键子树整体掩码，字符串走文本规则；
+ * 不触发访问器（记为 [访问器]），循环与超深记为 [省略]。绕过 CoreError 构造器的错误附加信息必须先过这一道。
+ */
+export function printable(value, path = '', ancestors = new Set()) {
   if (isSensitivePath(path)) return masked;
   if (typeof value === 'string') return printableText(value);
   if (typeof value === 'bigint') return String(value);
