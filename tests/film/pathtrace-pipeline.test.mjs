@@ -891,13 +891,13 @@ test('真打包器：burst 第 23 帧出错时前序帧 stdout 应答晚于 stde
     // 并且第 24 帧（id=25）的作业标记先于 id=23 到达，验证 stderrIndex 在 dropped 后锁定、id=23 照常入账而 id=24 不入账
     const wrapExec = orig => (cmd, args, o = {}) => {
       if (args[0] !== 'serve') return orig(cmd, args, o);
-      let held23 = null, flushed = false;
+      let held23 = null, flushed = false, caretSeen = false;
       const origOut = o.onStdoutLine, origErr = o.onStderrLine;
       const flushHeld = () => { if (held23 && !flushed) { flushed = true; origOut?.(held23); } };
       return orig(cmd, args, {
         ...o,
         onStdoutLine: (line, stopNow) => {
-          if (line.includes('"id":23,')) { held23 = line; return; }
+          if (line.includes('"id":23,')) { held23 = line; if (caretSeen) flushHeld(); return; }
           origOut?.(line, stopNow);
         },
         onStderrLine: (line, stopNow) => {
@@ -905,6 +905,7 @@ test('真打包器：burst 第 23 帧出错时前序帧 stdout 应答晚于 stde
           if (line.includes('^')) {
             const m = /"__beimingServeJob":"([0-9a-f]{32}):/.exec(o.input || '');
             if (m) origErr?.(`[game] [beiming-job:${m[1]}:25]`, stopNow);
+            caretSeen = true;
             flushHeld();
           }
         },
