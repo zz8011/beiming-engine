@@ -1734,7 +1734,7 @@ test('A13-31c Windows 收割器实测：根进程退出后毫秒级收掉独立�
   assert.equal(isPidAlive(orphan.childPid), true);
   // watchdog: Win32 收割器耗时上界防护（对比旧 PowerShell/CIM 路径），非精度断言尺子
   const start = Date.now();
-  assert.equal(await runWin32Reaper({ rootPid: orphan.root.pid, spawnedAtMs, rootExitedAtMs: orphan.exitedAtMs }), true);
+  assert.equal(await runWin32Reaper({ rootPid: orphan.root.pid, spawnedAtMs, rootExitedAtMs: orphan.exitedAtMs }), true, `孤儿树收割应成功（root=${orphan.root.pid}, child=${orphan.childPid}）`);
   // watchdog: Win32 收割器耗时上界防护（对比旧 PowerShell/CIM 路径），非精度断言尺子
   const elapsed = Date.now() - start;
   assert.equal(isPidAlive(orphan.childPid), false, `孤儿后代 ${orphan.childPid} 应已终止`);
@@ -1742,18 +1742,34 @@ test('A13-31c Windows 收割器实测：根进程退出后毫秒级收掉独立�
   assert.equal(isPidAlive(process.pid), true);
 
   const live = await spawnTree(true);
+  assert.ok(Number.isInteger(live.childPid) && live.childPid > 4, `live 子进程号应有效：${live.childPid}`);
   pids.push(live.root.pid, live.childPid);
-  assert.equal(await runWin32Reaper({ rootPid: live.root.pid, protectPid: live.childPid, spawnedAtMs: spawnedAtMs - 1000 }), true);
+  assert.equal(isPidAlive(live.childPid), true);
+  assert.equal(await runWin32Reaper({ rootPid: live.root.pid, protectPid: live.childPid, spawnedAtMs: spawnedAtMs - 1000 }), true, `受保护子进程分支应成功（root=${live.root.pid}, protect=${live.childPid}）`);
   assert.equal(isPidAlive(live.childPid), true, '受保护进程不应被收割');
-  assert.equal(await runWin32Reaper({ rootPid: live.root.pid, spawnedAtMs: spawnedAtMs - 60_000, rootExitedAtMs: spawnedAtMs - 1000 }), true);
+  assert.equal(await runWin32Reaper({ rootPid: live.root.pid, spawnedAtMs: spawnedAtMs - 60_000, rootExitedAtMs: spawnedAtMs - 1000 }), true, `超期根退出界限分支应成功（root=${live.root.pid}, child=${live.childPid}）`);
   assert.equal(isPidAlive(live.childPid), true, '晚于根进程退出时刻创建的子进程属于复用进程号的无关进程，不应被收割');
-  assert.equal(await runWin32Reaper({ rootPid: live.root.pid, spawnedAtMs: spawnedAtMs - 60_000 }), true);
+  assert.equal(await runWin32Reaper({ rootPid: live.root.pid, spawnedAtMs: spawnedAtMs - 60_000 }), true, `收割存活后代分支应成功（root=${live.root.pid}, child=${live.childPid}）`);
   for (let i = 0; i < 50 && isPidAlive(live.childPid); i += 1) await pause(20);
   assert.equal(
     isPidAlive(live.childPid),
     false,
     `真正的后代应被收割（root=${live.root.pid} alive=${isPidAlive(live.root.pid)}, child=${live.childPid}）`,
   );
+});
+
+test('A13-31d Windows 收割器最小权限归属核验与 PID 复用防误杀不变量：先按 QUERY_LIMITED 核验时间窗再申请 TERMINATE，窗外访问拒绝不误报失败', async () => {
+  const queryOpenIdx = WIN32_REAPER_SOURCE.indexOf('OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)');
+  const termOpenIdx = WIN32_REAPER_SOURCE.indexOf('OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | SYNCHRONIZE, false, pid)');
+  const windowCheckIdx = WIN32_REAPER_SOURCE.indexOf('IsOutOfWindow(ppid, creation, cutoff, deadline, created)');
+  assert.ok(queryOpenIdx !== -1, '必须先以 PROCESS_QUERY_LIMITED_INFORMATION 只读打开核验归属');
+  assert.ok(termOpenIdx !== -1, '确认归属后再打开 PROCESS_TERMINATE | SYNCHRONIZE 句柄');
+  assert.ok(windowCheckIdx !== -1, '必须以统一时间窗函数过滤过期/越界进程');
+  assert.ok(queryOpenIdx < windowCheckIdx && windowCheckIdx < termOpenIdx, '只读核验与时间窗过滤必须严格先于申请终止权限');
+  assert.match(WIN32_REAPER_SOURCE, /NtQuerySystemInformation/);
+  assert.match(WIN32_REAPER_SOURCE, /verifiedSelf != selfCreation/);
+  assert.match(WIN32_REAPER_SOURCE, /if \(creation2 != creation\)/);
+  assert.match(WIN32_REAPER_SOURCE, /SnapshotOnce\(\)/);
 });
 
 test('EXP-PR51-P2-2: win32CscCandidates 不隐式读 process.env，显式 env 参数透传至 ensureWin32Reaper', async (t) => {
