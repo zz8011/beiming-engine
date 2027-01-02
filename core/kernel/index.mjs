@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 export * from './creative-gate.mjs';
+export * from './director-spec-compat.mjs';
 export * from './director-spec.mjs';
 export * from './errors.mjs';
 export * from './film-ir.mjs';

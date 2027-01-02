@@ -13,6 +13,7 @@ import test from 'node:test';
 import { fsRetryRm } from '../foundation/atomic-fs.mjs';
 import { CoreError } from '../kernel/errors.mjs';
 import { compileDirectorSpecToFilmIR } from '../kernel/director-spec.mjs';
+import { applyConfirmedDirectorSpecDowngrade, preflightDirectorSpecCompat } from '../kernel/director-spec-compat.mjs';
 import * as apiBarrel from './index.mjs';
 import { INGEST_RECEIPT_VERSION, MAX_SPEC_BYTES, acquireOutDirLock, ingestDirectorSpec, releaseOutDirLock } from './director-spec-ingest.mjs';
 import { assertValidPlan } from './stream-sink.mjs';
@@ -789,4 +790,58 @@ test('17. 回归（Codex R2）：大写 S001/S002 经 DirectorSpec 编译贯通 
     const mutated = { ...plan, shots: [{ ...plan.shots[0], id: badId }, plan.shots[1]] };
     assert.throws(() => assertValidPlan(mutated), /镜头 id/, `assertValidPlan 必须拒绝非法 shot_id=${badId}`);
   }
+});
+
+test('18. S1 方案 B：ingest 端未确认含 cut_intent/shared_clock_group 必须 fail-closed 拒收并返回结构化 compatPreflight，确认降级后可正常入库', async () => {
+  const raw = scripterPr50Fixture();
+  raw.shots[0].cut_intent = 'portal_occlusion';
+  raw.shots[0].shared_clock_group = 'portal_cli_01';
+
+  await withTempDir(async (dir) => {
+    const specPath = path.join(dir, 'director.spec.v2.json');
+    const outDir = path.join(dir, 'out');
+    writeFileSync(specPath, JSON.stringify(raw, null, 2));
+
+    // API 路径：fail-closed 拒收，携带完整 compatPreflight，且不得落盘
+    let caught;
+    try {
+      await ingestDirectorSpec(raw, { outDir });
+    } catch (err) {
+      caught = err;
+    }
+    assert.ok(caught instanceof CoreError);
+    assert.equal(caught.code, 'DIRECTORSPEC_SCHEMA_INVALID');
+    assert.equal(caught.httpStatus, 400);
+    assert.equal(caught.details?.compatPreflight?.targetEngineVersion, '2.6.0');
+    assert.equal(caught.details?.compatPreflight?.findings?.length, 2);
+    assert.equal(existsSync(outDir), false, '拒收时不得创建或写入 outDir');
+
+    // CLI --json 路径：非 0 退出码且 stderr JSON 含结构化 compatPreflight
+    const cliFail = await runIngestCli(['--input', specPath, '--out-dir', outDir, '--json']);
+    assert.notEqual(cliFail.code, 0);
+    const errPayload = JSON.parse(cliFail.stderr);
+    assert.equal(errPayload.ok, false);
+    assert.equal(errPayload.error.code, 'DIRECTORSPEC_SCHEMA_INVALID');
+    assert.equal(errPayload.compatPreflight.targetEngineVersion, '2.6.0');
+    assert.equal(errPayload.compatPreflight.findings.length, 2);
+    assert.equal(existsSync(outDir), false);
+
+    // 显式人工确认降级后，downgradedSpec 通过 ingestDirectorSpec 并正常原子落盘
+    const preflight = preflightDirectorSpecCompat(raw);
+    const downgraded = applyConfirmedDirectorSpecDowngrade(raw, {
+      targetEngineVersion: '2.6.0',
+      confirmedBy: 'director.lin',
+      confirmedAt: '2027-01-02T07:05:00.000Z',
+      reason: 'Confirmed fallback to v2.6.0 default hard cut & independent shot clocks.',
+      approvals: preflight.findings.map(f => ({
+        shotIndex: f.shotIndex,
+        shotId: f.shotId,
+        field: f.field,
+        downgradeOption: f.downgradeOptions[0].id,
+      })),
+    });
+    const okRes = await ingestDirectorSpec(downgraded.downgradedSpec, { outDir });
+    assert.equal(okRes.ok, true);
+    assert.equal(existsSync(path.join(outDir, 'ingest-receipt.json')), true);
+  });
 });

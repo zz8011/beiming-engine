@@ -195,6 +195,7 @@
     "core/jobs/local-executor.mjs",
     "core/jobs/sqlite-store.mjs",
     "core/kernel/creative-gate.mjs",
+    "core/kernel/director-spec-compat.mjs",
     "core/kernel/director-spec.mjs",
     "core/kernel/director-spec.schema.json",
     "core/kernel/errors.mjs",
