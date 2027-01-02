@@ -35,9 +35,9 @@ test('建硬链：与源同一个 inode、源多一个链接计数，返回目�
   const dst = path.join(root, 'deliver.mp4');
   await write(src, 'AAAA');
   assert.equal(await link(src, dst, root), dst);
-  const [a, b] = await Promise.all([fs.stat(src), fs.stat(dst)]);
+  const [a, b] = await Promise.all([fs.stat(src, { bigint: true }), fs.stat(dst, { bigint: true })]);
   assert.equal(b.ino, a.ino);
-  assert.equal(a.nlink, 2);
+  assert.equal(a.nlink, 2n);
   assert.equal(await fs.readFile(dst, 'utf8'), 'AAAA');
   assert.deepEqual((await fs.readdir(root)).sort(), ['deliver.mp4', 'master.mp4']);
 });
@@ -190,6 +190,70 @@ test('建链后复核：link 实际落下的不是源文件的硬链（别的 in
   }
 });
 
+test('确定性负测：Windows NTFS 64 位 File ID 超过 Number.MAX_SAFE_INTEGER 截断折叠时，bigint:true 复核必拒收并撤除残片', async (t) => {
+  const root = await tmp(t);
+  const src = path.join(root, 'master.mp4');
+  const dst = path.join(root, 'deliver.mp4');
+  await write(src, 'MMMM');
+  // 模拟 Windows NTFS 64 位 File Reference Number：(SequenceNumber << 48) | MftRecordNumber
+  const srcIno = (0x0100n << 48n) | 100n;
+  const dstIno = (0x0100n << 48n) | 101n;
+  assert.notEqual(srcIno, dstIno);
+  assert.equal(Number(srcIno), Number(dstIno), '边界前提：双精度 Number 会把两枚不同 MFT 记录折叠到同一值');
+  const seenBigintFlags = [];
+  const lstatFn = async (p, opts) => {
+    if (p === src || p === dst) seenBigintFlags.push(Boolean(opts?.bigint));
+    const st = await fs.lstat(p, opts);
+    const override = p === src ? srcIno : p === dst ? dstIno : undefined;
+    if (override !== undefined) {
+      Object.defineProperty(st, 'ino', { value: opts?.bigint ? override : Number(override), configurable: true });
+    }
+    return st;
+  };
+  await assert.rejects(
+    link(src, dst, root, { platform: 'win32', linkFn: (s, d) => fs.copyFile(s, d), lstatFn, sleepFn: async () => {} }),
+    rejected('verify', 'ELINK_MISMATCH'),
+  );
+  assert.deepEqual(seenBigintFlags, [true, false, true], 'stat 与 verify 两阶段必须显式请求 bigint:true');
+  assert.equal(await exists(dst), false, '被拒收后不得保留复制文件残片');
+  assert.equal((await fs.stat(src, { bigint: true })).nlink, 1n);
+  assert.deepEqual(await fs.readdir(root), ['master.mp4']);
+});
+
+test('确定性负测（fail-closed 边界）：unsafe Number、ino=0 或 nlink=1 一律按 ELINK_MISMATCH 拒收并清理残片', async (t) => {
+  const root = await tmp(t);
+  const src = path.join(root, 'master.mp4');
+  const dst = path.join(root, 'deliver.mp4');
+  await write(src, 'MMMM');
+  const unsafeNum = Number((0x0100n << 48n) | 100n);
+  assert.equal(Number.isSafeInteger(unsafeNum), false);
+
+  const cases = [
+    ['lstat 忽略 bigint 返回不安全 Number', () => ({ ino: unsafeNum, dev: 1, nlink: 2 })],
+    ['文件系统返回 ino=0n（无有效 File ID）', () => ({ ino: 0n, dev: 1n, nlink: 2n })],
+    ['目标 nlink=1n（非同一文件的硬链计数）', () => ({ ino: 99999n, dev: 1n, nlink: 1n })],
+  ];
+  for (const [label, makeFields] of cases) {
+    const lstatFn = async (p, opts) => {
+      const st = await fs.lstat(p, opts);
+      if (p === src || p === dst) {
+        const fields = makeFields(p);
+        for (const [k, v] of Object.entries(fields)) {
+          Object.defineProperty(st, k, { value: v, configurable: true });
+        }
+      }
+      return st;
+    };
+    await assert.rejects(
+      link(src, dst, root, { linkFn: (s, d) => fs.copyFile(s, d), lstatFn }),
+      rejected('verify', 'ELINK_MISMATCH'),
+      label,
+    );
+    assert.equal(await exists(dst), false, `${label}：必须撤掉残片`);
+  }
+  assert.deepEqual(await fs.readdir(root), ['master.mp4']);
+});
+
 test('已中止的信号：建链前抛出中止原因，什么都不产生', async (t) => {
   const root = await tmp(t);
   const src = path.join(root, 'master.mp4');
@@ -211,9 +275,9 @@ test('24 个并发写者抢同一个目标名：恰好一个成功，其余全�
   const failures = results.filter((r) => r.status === 'rejected').map((r) => r.reason);
   assert.equal(failures.length, 23);
   for (const err of failures) assert.ok(rejected('link', 'EEXIST')(err), `非 EEXIST 的失败：${err?.message}`);
-  const [a, b] = await Promise.all([fs.stat(src), fs.stat(dst)]);
+  const [a, b] = await Promise.all([fs.stat(src, { bigint: true }), fs.stat(dst, { bigint: true })]);
   assert.equal(b.ino, a.ino);
-  assert.equal(a.nlink, 2);
+  assert.equal(a.nlink, 2n);
   assert.equal(await fs.readFile(dst, 'utf8'), 'MMMM');
   assert.deepEqual((await fs.readdir(root)).sort(), ['deliver.mp4', 'master.mp4']);
 });
@@ -225,7 +289,7 @@ test('24 个并发写者各链各的目标名：全部成功，每个都是源�
   const targets = Array.from({ length: 24 }, (_, i) => path.join(root, `d${i}.mp4`));
   const results = await Promise.allSettled(targets.map((dst) => link(src, dst, root)));
   assert.deepEqual(results.filter((r) => r.status === 'rejected'), []);
-  const ino = (await fs.stat(src)).ino;
-  for (const dst of targets) assert.equal((await fs.stat(dst)).ino, ino);
-  assert.equal((await fs.stat(src)).nlink, 25);
+  const ino = (await fs.stat(src, { bigint: true })).ino;
+  for (const dst of targets) assert.equal((await fs.stat(dst, { bigint: true })).ino, ino);
+  assert.equal((await fs.stat(src, { bigint: true })).nlink, 25n);
 });
