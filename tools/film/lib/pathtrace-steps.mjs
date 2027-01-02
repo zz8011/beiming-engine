@@ -361,7 +361,7 @@ async function runServeJobs(ctx, rt, presetsDir, jobs, label, { usageFile = null
   const onStderrLine = (line, stopNow) => {
     const marked = jobMarker.exec(line);
     if (marked) {
-      stderrIndex = jobIndex.get(Number(marked[1])) ?? stderrIndex;
+      if (!dropped) stderrIndex = jobIndex.get(Number(marked[1])) ?? stderrIndex;
       return;
     }
     if (!dropped) {
@@ -400,7 +400,19 @@ async function runServeJobs(ctx, rt, presetsDir, jobs, label, { usageFile = null
     try { msg = JSON.parse(line); } catch { return; }
     if (msg.ready && msg.adapter) adapter = msg.adapter;
     if (msg.ready && !frozen && !readySeen) readySeen = true;
-    if (msg.id === undefined || dropped || frozen) return;   // 停止/失败后清理期间晚到的应答一律不记，那几帧也不进缓存：下次重渲，用量才对得上
+    if (msg.id === undefined) return;
+    // 报错已由 stderr 作业标记锁定在 stderrIndex，排在它前面的作业必然早已渲染完成；
+    // 若双管乱序或流排空让它的 stdout 应答在 dropped/frozen 之后才读到，仍须补记进 results 与已核验用量，但不调 onFrame 写缓存
+    if (dropped) {
+      const idx = jobIndex.get(msg.id);
+      if (stderrIndex >= 0 && idx !== undefined && idx < stderrIndex && msg.ok === true && !results.has(msg.id)) {
+        results.set(msg.id, msg);
+        recountBefore(stderrIndex);
+        writeUsage(buildUsage(finalized));
+      }
+      return;
+    }
+    if (frozen) return;   // 停止/失败后清理期间晚到的应答一律不记，那几帧也不进缓存：下次重渲，用量才对得上
     if (msg.ok === false) {
       flushPendingReplies();
       results.set(msg.id, msg);

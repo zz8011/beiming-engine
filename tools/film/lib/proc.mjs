@@ -188,6 +188,41 @@ export async function killTree(pid, { graceMs = 2500, forceWaitMs = 2000 } = {})
 export const STOP_GRACE_MS = 10000;
 const childDone = child => child.exitCode !== null || child.signalCode !== null;
 
+// 子进程确认退出后，管道写端已关闭，等流把内核缓冲区里残余字节吐完再触发 onStopped/destroy，避免双管乱序丢尾行
+function drainChildStreams(child, maxWaitMs = 100) {
+  const streams = [child.stdout, child.stderr].filter(s => s && !s.destroyed && !s.readableEnded && !s.closed);
+  if (!streams.length) return Promise.resolve();
+  return new Promise(resolve => {
+    let left = streams.length;
+    let settled = false;
+    const cleanups = [];
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      for (const fn of cleanups) fn();
+      resolve();
+    };
+    const oneDone = () => {
+      if (--left <= 0) finish();
+    };
+    for (const s of streams) {
+      const onDone = () => {
+        s.off('end', onDone);
+        s.off('close', onDone);
+        s.off('error', onDone);
+        oneDone();
+      };
+      s.once('end', onDone);
+      s.once('close', onDone);
+      s.once('error', onDone);
+      cleanups.push(() => { s.off('end', onDone); s.off('close', onDone); s.off('error', onDone); });
+    }
+    const timer = setTimeout(finish, maxWaitMs);
+    timer.unref?.();
+  });
+}
+
 function waitExit(child, ms) {
   if (childDone(child)) return Promise.resolve(true);
   return new Promise(resolve => {
@@ -228,21 +263,25 @@ function stopEntry(entry, opts = {}) {
     const killGraceMs = opts.killGraceMs ?? entry.killGraceMs ?? 2500;
     const forceWaitMs = opts.forceWaitMs ?? entry.forceWaitMs ?? 2000;
     const killer = opts.killTree ?? entry.killTree ?? killTree;
+    const finishStop = async (graceful, exited) => {
+      if (exited) await drainChildStreams(child);
+      return notifyStopped({ label: entry.label, pid: child.pid ?? null, graceful, exited });
+    };
     if (childDone(child)) {
       const swept = child.pid ? await killer(child.pid, { graceMs: Math.min(killGraceMs, 1500), forceWaitMs }) : { count: 0, exited: true };
-      return notifyStopped({ label: entry.label, pid: child.pid ?? null, graceful: true, exited: Boolean(swept?.exited) });
+      return finishStop(true, Boolean(swept?.exited));
     }
     if (entry.ipcStop && !entry.ipcSent && child.connected) {
       entry.ipcSent = true;
       try { child.send({ type: 'stop' }); } catch { /* 通道已断 */ }
       if (await waitExit(child, graceMs)) {
         const swept = child.pid ? await killer(child.pid, { graceMs: Math.min(killGraceMs, 1500), forceWaitMs }) : { count: 0, exited: true };
-        return notifyStopped({ label: entry.label, pid: child.pid ?? null, graceful: true, exited: childDone(child) && Boolean(swept?.exited) });
+        return finishStop(true, childDone(child) && Boolean(swept?.exited));
       }
     }
     const tree = child.pid ? await killer(child.pid, { graceMs: killGraceMs, forceWaitMs }) : { count: 0, exited: true };
     const exited = tree?.exited ? await waitExit(child, forceWaitMs) : childDone(child);
-    return notifyStopped({ label: entry.label, pid: child.pid ?? null, graceful: false, exited: Boolean(tree?.exited) && exited });
+    return finishStop(false, Boolean(tree?.exited) && exited);
   })();
   entry.stopping = run;
   run.then(res => {
@@ -333,6 +372,8 @@ export function exec(cmd, args, o = {}) {
     };
     child.stdout.on('data', b => onData(b, false));
     child.stderr.on('data', b => onData(b, true));
+    child.stdout.on('end', () => passLines(onStdoutLine, '', true));
+    child.stderr.on('end', () => passLines(onStderrLine, '', true));
     if (input !== null) { child.stdin.on('error', () => {}); child.stdin.end(input); }
     const timers = [];
     if (timeoutSec > 0) timers.push(setTimeout(() => stop('timeout'), timeoutSec * 1000));
