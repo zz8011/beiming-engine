@@ -20,8 +20,11 @@ static class BeimingWin32Reaper {
   const uint PROCESS_TERMINATE = 0x1;
   const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
   const uint SYNCHRONIZE = 0x100000;
+  const int ERROR_ACCESS_DENIED = 5;
   const int ERROR_INVALID_PARAMETER = 87;
   const uint STILL_ACTIVE = 259;
+  const int SystemProcessInformation = 5;
+  const int STATUS_INFO_LENGTH_MISMATCH = unchecked((int)0xC0000004);
   const long UnixEpochFileTimeMs = 11644473600000L;
   static readonly IntPtr InvalidHandle = new IntPtr(-1);
 
@@ -49,8 +52,10 @@ static class BeimingWin32Reaper {
   [DllImport("kernel32.dll", SetLastError = true)] static extern uint WaitForSingleObject(IntPtr handle, uint ms);
   [DllImport("kernel32.dll", SetLastError = true)] static extern bool CloseHandle(IntPtr handle);
   [DllImport("kernel32.dll")] static extern uint GetCurrentProcessId();
+  [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+  [DllImport("ntdll.dll")] static extern int NtQuerySystemInformation(int infoClass, IntPtr buffer, int size, out int needed);
 
-  static Dictionary<uint, uint> Snapshot() {
+  static Dictionary<uint, uint> SnapshotOnce() {
     IntPtr snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     if (snap == InvalidHandle || snap == IntPtr.Zero) return null;
     Dictionary<uint, uint> parents = new Dictionary<uint, uint>();
@@ -64,6 +69,61 @@ static class BeimingWin32Reaper {
     }
     if (parents.Count == 0 || !parents.ContainsKey(GetCurrentProcessId())) return null;
     return parents;
+  }
+
+  static Dictionary<uint, uint> Snapshot() {
+    for (int attempt = 0; attempt < 3; attempt++) {
+      Dictionary<uint, uint> parents = SnapshotOnce();
+      if (parents != null) return parents;
+    }
+    return null;
+  }
+
+  static Dictionary<uint, long> SnapshotSysCreationTimes() {
+    long selfCreation, selfExit, selfKernel, selfUser;
+    if (!GetProcessTimes(GetCurrentProcess(), out selfCreation, out selfExit, out selfKernel, out selfUser)) return null;
+    int size = 256 * 1024;
+    IntPtr buf = IntPtr.Zero;
+    try {
+      for (int attempt = 0; attempt < 8; attempt++) {
+        buf = Marshal.AllocHGlobal(size);
+        int needed;
+        int status = NtQuerySystemInformation(SystemProcessInformation, buf, size, out needed);
+        if (status == 0) {
+          Dictionary<uint, long> times = new Dictionary<uint, long>();
+          int pidOffset = IntPtr.Size == 8 ? 80 : 68;
+          int offset = 0;
+          while (offset >= 0 && offset + pidOffset + IntPtr.Size <= size) {
+            int next = Marshal.ReadInt32(buf, offset);
+            long pidVal = Marshal.ReadIntPtr(buf, offset + pidOffset).ToInt64();
+            if (pidVal >= 0 && pidVal <= uint.MaxValue) {
+              times[(uint)pidVal] = Marshal.ReadInt64(buf, offset + 32);
+            }
+            if (next <= 0 || next > size - offset) break;
+            offset += next;
+          }
+          long verifiedSelf;
+          if (!times.TryGetValue(GetCurrentProcessId(), out verifiedSelf) || verifiedSelf != selfCreation) return null;
+          return times;
+        }
+        Marshal.FreeHGlobal(buf);
+        buf = IntPtr.Zero;
+        if (status != STATUS_INFO_LENGTH_MISMATCH) return null;
+        int nextSize = needed > size ? needed + 65536 : size * 2;
+        if (nextSize <= size || nextSize > 64 * 1024 * 1024) return null;
+        size = nextSize;
+      }
+      return null;
+    } finally {
+      if (buf != IntPtr.Zero) Marshal.FreeHGlobal(buf);
+    }
+  }
+
+  static bool IsOutOfWindow(uint ppid, long creation, long cutoff, Dictionary<uint, long> deadline, Dictionary<uint, long> created) {
+    long parentDeadline, parentCreation;
+    return (cutoff >= 0 && creation < cutoff)
+      || (deadline.TryGetValue(ppid, out parentDeadline) && creation > parentDeadline)
+      || (created.TryGetValue(ppid, out parentCreation) && creation < parentCreation);
   }
 
   static long ToFileTime(long unixMs) {
@@ -107,28 +167,78 @@ static class BeimingWin32Reaper {
           cur = up;
         }
         List<uint> fresh = new List<uint>();
+        Dictionary<uint, long> sysTimes = null;
+        bool sysQueried = false;
         bool grew = true;
         while (grew) {
           grew = false;
           foreach (KeyValuePair<uint, uint> item in parents) {
             uint pid = item.Key, ppid = item.Value;
             if (!seen.ContainsKey(ppid) || seen.ContainsKey(pid) || protect.ContainsKey(pid)) continue;
-            IntPtr handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | SYNCHRONIZE, false, pid);
-            if (handle == IntPtr.Zero) {
-              // ERROR_INVALID_PARAMETER 表示进程刚退出且已无句柄；其余错误（如拒绝访问）不得静默误报收割完成。
-              if (Marshal.GetLastWin32Error() != ERROR_INVALID_PARAMETER) failed = true;
+            // 先按只读最小权限核验创建时间归属，避免对进程号复用命中的系统/高权限无关进程提前请求 PROCESS_TERMINATE 触发 ERROR_ACCESS_DENIED。
+            IntPtr queryHandle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+            if (queryHandle == IntPtr.Zero) {
+              int err = Marshal.GetLastWin32Error();
+              if (err == ERROR_INVALID_PARAMETER) continue;
+              if (err == ERROR_ACCESS_DENIED) {
+                if (!sysQueried) {
+                  sysTimes = SnapshotSysCreationTimes();
+                  sysQueried = true;
+                }
+                long sysCreation;
+                if (sysTimes != null && sysTimes.TryGetValue(pid, out sysCreation) && sysCreation > 0
+                    && IsOutOfWindow(ppid, sysCreation, cutoff, deadline, created)) {
+                  continue;
+                }
+              }
+              failed = true;
               continue;
             }
-            long creation, exit, kernel, user, parentDeadline, parentCreation;
-            if (!GetProcessTimes(handle, out creation, out exit, out kernel, out user)) {
+            long creation, exit, kernel, user;
+            if (!GetProcessTimes(queryHandle, out creation, out exit, out kernel, out user)) {
+              uint exitCode;
+              if (!GetExitCodeProcess(queryHandle, out exitCode) || exitCode == STILL_ACTIVE) failed = true;
+              CloseHandle(queryHandle);
+              continue;
+            }
+            if (IsOutOfWindow(ppid, creation, cutoff, deadline, created)) {
+              CloseHandle(queryHandle);
+              continue;
+            }
+            uint qExitCode;
+            if (GetExitCodeProcess(queryHandle, out qExitCode) && qExitCode != STILL_ACTIVE) {
+              seen[pid] = true;
+              created[pid] = creation;
+              if (exit > 0) deadline[pid] = exit;
+              grew = true;
+              CloseHandle(queryHandle);
+              continue;
+            }
+            IntPtr handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | SYNCHRONIZE, false, pid);
+            if (handle == IntPtr.Zero) {
+              int err = Marshal.GetLastWin32Error();
+              uint exitCode;
+              if (err != ERROR_INVALID_PARAMETER && (!GetExitCodeProcess(queryHandle, out exitCode) || exitCode == STILL_ACTIVE)) {
+                failed = true;
+              } else {
+                long dummyC, exitNow, dummyK, dummyU;
+                seen[pid] = true;
+                created[pid] = creation;
+                if (GetProcessTimes(queryHandle, out dummyC, out exitNow, out dummyK, out dummyU) && exitNow > 0) deadline[pid] = exitNow;
+                grew = true;
+              }
+              CloseHandle(queryHandle);
+              continue;
+            }
+            CloseHandle(queryHandle);
+            long creation2, exit2, kernel2, user2;
+            if (!GetProcessTimes(handle, out creation2, out exit2, out kernel2, out user2)) {
               uint exitCode;
               if (!GetExitCodeProcess(handle, out exitCode) || exitCode == STILL_ACTIVE) failed = true;
               CloseHandle(handle);
               continue;
             }
-            if ((cutoff >= 0 && creation < cutoff)
-                || (deadline.TryGetValue(ppid, out parentDeadline) && creation > parentDeadline)
-                || (created.TryGetValue(ppid, out parentCreation) && creation < parentCreation)) {
+            if (creation2 != creation) {
               CloseHandle(handle);
               continue;
             }
